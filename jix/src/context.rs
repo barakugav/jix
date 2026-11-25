@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell, UnsafeCell};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use crate::codec::{CodecParams, Decoder, Encoder, FilterLayout};
 use crate::dtype::{Alignment, Dtype};
@@ -148,8 +149,19 @@ impl Context {
         } else {
             None
         };
+        // EXPERIMENTAL: start from the scratch buffers the previous thread context left behind,
+        // see `set_thread_pool_retain_bytes`.
+        let buffer_pool = if POOL_RETAIN_BYTES.load(Relaxed) > 0 {
+            THREAD_CTX
+                .try_with(|state| state.buffer_pool.take())
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
         ThreadCtx(Context {
             decompressor: UnsafeCell::new(decompressor),
+            buffer_pool: buffer_pool.unwrap_or_else(BufferPool::new),
             ..Context::new_with(read_params)
         })
     }
@@ -222,11 +234,33 @@ impl Default for Context {
 
 struct ThreadLocalState {
     decompressor: Cell<Option<zstd::bulk::Decompressor<'static>>>,
+    /// EXPERIMENTAL: the scratch buffers kept between thread contexts, see
+    /// [`set_thread_pool_retain_bytes`].
+    buffer_pool: Cell<Option<BufferPool>>,
 }
 thread_local! {
     static THREAD_CTX: ThreadLocalState = const { ThreadLocalState {
         decompressor: Cell::new(None),
+        buffer_pool: Cell::new(None),
     } };
+}
+
+/// EXPERIMENTAL: see [`set_thread_pool_retain_bytes`]. Global rather than per thread, so that
+/// with it off a thread context touches the thread-local exactly as before.
+static POOL_RETAIN_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+/// EXPERIMENTAL (a hack to measure buffer reuse, not a design): sets how many bytes of scratch
+/// buffers each thread keeps between the reads that create their own context ([`Array::get`],
+/// [`Array::to_ndarray`], the `to_buf_*` methods given `None`, ...).
+///
+/// `0`, the default, keeps none: every such read allocates its scratch buffers anew, as on main.
+/// Otherwise, when a thread context is dropped, its buffer pool is kept in the thread (its
+/// buffers trimmed to at most `bytes` in total), and the next thread context starts from it.
+pub fn set_thread_pool_retain_bytes(bytes: usize) {
+    POOL_RETAIN_BYTES.store(bytes, Relaxed);
+    if bytes == 0 {
+        let _ = THREAD_CTX.try_with(|state| drop(state.buffer_pool.take()));
+    }
 }
 #[repr(transparent)]
 struct ThreadCtx(Context);
@@ -252,6 +286,19 @@ impl Drop for ThreadCtx {
             fn return_thread_decompressor(context: &mut Context) {
                 let decompressor = context.decompressor.get_mut().take();
                 let _ = THREAD_CTX.try_with(|state| state.decompressor.replace(decompressor));
+            }
+        }
+
+        // EXPERIMENTAL: keep the scratch buffers for the next thread context.
+        let retain_bytes = POOL_RETAIN_BYTES.load(Relaxed);
+        if retain_bytes > 0 {
+            keep_thread_buffer_pool(&mut self.0, retain_bytes);
+
+            #[inline(never)]
+            fn keep_thread_buffer_pool(context: &mut Context, retain_bytes: usize) {
+                let buffer_pool = std::mem::replace(&mut context.buffer_pool, BufferPool::new());
+                buffer_pool.trim_to(retain_bytes);
+                let _ = THREAD_CTX.try_with(|state| state.buffer_pool.set(Some(buffer_pool)));
             }
         }
     }
