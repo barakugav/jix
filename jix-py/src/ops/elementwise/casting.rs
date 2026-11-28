@@ -53,85 +53,92 @@ pub fn cast<'py>(
 }
 #[inline(never)]
 pub(crate) fn cast_impl(array: ArrayAny, dtype: &Dtype) -> PyResult<ArrayAny> {
-    if array.dtype() == dtype {
+    let arr_dtype = array.dtype();
+    if arr_dtype == dtype {
         return Ok(array); // no-op, same dtype
     }
-    if let Some((src, dst)) = array.dtype().try_to_scalar().zip(dtype.try_to_scalar()) {
-        use jix_core::scalar::{Complex, bool8, f16};
+    let Some((src, dst)) = arr_dtype.try_to_scalar().zip(dtype.try_to_scalar()) else {
+        return Err(PyTypeError::new_err(format!(
+            "Unsupported cast from {} to {}",
+            arr_dtype, dtype
+        )));
+    };
+    use jix_core::scalar::{Complex, bool8, f16};
 
-        if src.is_integer() && dst.is_integer() && src.itemsize() == dst.itemsize() {
-            let array = array.transmute_elements_dyn(dtype.clone());
-            return Ok(array.into_any());
-        }
-
-        macro_rules! cast_typed {
-            ($src_type:ty, $dst_type:ty) => {{
-                let array = array.into_typed::<$src_type>().unwrap();
-                let array =
-                    jix_core::ops::Cast::<_, $dst_type>::new_array(array).into_py_result()?;
-                return Ok(array.into_any_dyn());
-            }};
-        }
-        macro_rules! cast_num {
-            ($src_type:ty) => {
-                match dst {
-                    ScalarKind::I8 => cast_typed!($src_type, i8),
-                    ScalarKind::I16 => cast_typed!($src_type, i16),
-                    ScalarKind::I32 => cast_typed!($src_type, i32),
-                    ScalarKind::I64 => cast_typed!($src_type, i64),
-                    ScalarKind::U8 => cast_typed!($src_type, u8),
-                    ScalarKind::U16 => cast_typed!($src_type, u16),
-                    ScalarKind::U32 => cast_typed!($src_type, u32),
-                    ScalarKind::U64 => cast_typed!($src_type, u64),
-                    ScalarKind::F16 => cast_typed!($src_type, f16),
-                    ScalarKind::F32 => cast_typed!($src_type, f32),
-                    ScalarKind::F64 => cast_typed!($src_type, f64),
-                    ScalarKind::ComplexF32 => cast_typed!($src_type, Complex<f32>),
-                    ScalarKind::ComplexF64 => cast_typed!($src_type, Complex<f64>),
-                    ScalarKind::Bool8 => cast_typed!($src_type, bool8),
-                }
-            };
-        }
-        macro_rules! cast_complex {
-            ($src_type:ty) => {
-                match dst {
-                    ScalarKind::I8 => {}
-                    ScalarKind::I16 => {}
-                    ScalarKind::I32 => {}
-                    ScalarKind::I64 => {}
-                    ScalarKind::U8 => {}
-                    ScalarKind::U16 => {}
-                    ScalarKind::U32 => {}
-                    ScalarKind::U64 => {}
-                    ScalarKind::F16 => {}
-                    ScalarKind::F32 => {}
-                    ScalarKind::F64 => {}
-                    ScalarKind::ComplexF32 => cast_typed!($src_type, Complex<f32>),
-                    ScalarKind::ComplexF64 => cast_typed!($src_type, Complex<f64>),
-                    ScalarKind::Bool8 => cast_typed!($src_type, bool8),
-                }
-            };
-        }
-        match src {
-            ScalarKind::I8 => cast_num!(i8),
-            ScalarKind::I16 => cast_num!(i16),
-            ScalarKind::I32 => cast_num!(i32),
-            ScalarKind::I64 => cast_num!(i64),
-            ScalarKind::U8 => cast_num!(u8),
-            ScalarKind::U16 => cast_num!(u16),
-            ScalarKind::U32 => cast_num!(u32),
-            ScalarKind::U64 => cast_num!(u64),
-            ScalarKind::F16 => cast_num!(f16),
-            ScalarKind::F32 => cast_num!(f32),
-            ScalarKind::F64 => cast_num!(f64),
-            ScalarKind::ComplexF32 => cast_complex!(Complex<f32>),
-            ScalarKind::ComplexF64 => cast_complex!(Complex<f64>),
-            ScalarKind::Bool8 => cast_num!(bool8),
-        };
+    if src.is_integer() && dst.is_integer() && src.itemsize() == dst.itemsize() {
+        let array = array.transmute_elements_dyn(dtype.clone());
+        return Ok(array.into_any());
     }
-    Err(PyTypeError::new_err(format!(
-        "Unsupported cast from {} to {}",
-        array.dtype(),
-        dtype
-    )))
+
+    macro_rules! cast_typed {
+        ($array:ident, $dst_type:ty) => {{
+            let array = jix_core::ops::Cast::<_, $dst_type>::new_array($array);
+            array.map(|arr| arr.into_any_dyn())
+        }};
+    }
+    macro_rules! cast_num {
+        ($src_type:ty) => {{
+            let array = array.into_typed::<$src_type>().unwrap();
+            match dst {
+                ScalarKind::I8 => cast_typed!(array, i8),
+                ScalarKind::I16 => cast_typed!(array, i16),
+                ScalarKind::I32 => cast_typed!(array, i32),
+                ScalarKind::I64 => cast_typed!(array, i64),
+                ScalarKind::U8 => cast_typed!(array, u8),
+                ScalarKind::U16 => cast_typed!(array, u16),
+                ScalarKind::U32 => cast_typed!(array, u32),
+                ScalarKind::U64 => cast_typed!(array, u64),
+                ScalarKind::F16 => cast_typed!(array, f16),
+                ScalarKind::F32 => cast_typed!(array, f32),
+                ScalarKind::F64 => cast_typed!(array, f64),
+                ScalarKind::ComplexF32 => cast_typed!(array, Complex<f32>),
+                ScalarKind::ComplexF64 => cast_typed!(array, Complex<f64>),
+                ScalarKind::Bool8 => cast_typed!(array, bool8),
+            }
+        }};
+    }
+    macro_rules! cast_complex {
+        ($src_type:ty) => {{
+            let array = array.into_typed::<$src_type>().unwrap();
+            match dst {
+                ScalarKind::I8
+                | ScalarKind::I16
+                | ScalarKind::I32
+                | ScalarKind::I64
+                | ScalarKind::U8
+                | ScalarKind::U16
+                | ScalarKind::U32
+                | ScalarKind::U64
+                | ScalarKind::F16
+                | ScalarKind::F32
+                | ScalarKind::F64 => {
+                    return Err(PyTypeError::new_err(format!(
+                        "Unsupported cast from {} to {}",
+                        array.dtype(),
+                        dtype
+                    )));
+                }
+                ScalarKind::ComplexF32 => cast_typed!(array, Complex<f32>),
+                ScalarKind::ComplexF64 => cast_typed!(array, Complex<f64>),
+                ScalarKind::Bool8 => cast_typed!(array, bool8),
+            }
+        }};
+    }
+    let arr = match src {
+        ScalarKind::I8 => cast_num!(i8),
+        ScalarKind::I16 => cast_num!(i16),
+        ScalarKind::I32 => cast_num!(i32),
+        ScalarKind::I64 => cast_num!(i64),
+        ScalarKind::U8 => cast_num!(u8),
+        ScalarKind::U16 => cast_num!(u16),
+        ScalarKind::U32 => cast_num!(u32),
+        ScalarKind::U64 => cast_num!(u64),
+        ScalarKind::F16 => cast_num!(f16),
+        ScalarKind::F32 => cast_num!(f32),
+        ScalarKind::F64 => cast_num!(f64),
+        ScalarKind::ComplexF32 => cast_complex!(Complex<f32>),
+        ScalarKind::ComplexF64 => cast_complex!(Complex<f64>),
+        ScalarKind::Bool8 => cast_num!(bool8),
+    };
+    arr.into_py_result()
 }
