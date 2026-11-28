@@ -83,7 +83,7 @@ impl<ExtraArgs> OpFnDescriptor<1, ExtraArgs> {
 
         Self::new_args(input_desc, move |inputs, extra_args| {
             let [input] = inputs;
-            let input = input.into_typed::<T>().unwrap();
+            let input = input_into_typed(input);
             f(input, extra_args)
         })
     }
@@ -110,12 +110,11 @@ impl OpFnDescriptor<2, ()> {
     {
         let f = move |inputs: [ArrayAny; 2]| {
             let [input1, input2] = inputs;
-            let input1 = input1.into_typed::<T1>().unwrap();
-            let input2 = input2.into_typed::<T2>().unwrap();
+            let (input1, input2) = inputs2_into_typed::<T1, T2>(input1, input2);
             f(input1, input2)
         };
 
-        let allowed_cast: [CastKind; 2] = match allowed_cast.into() {
+        let allowed_cast = match allowed_cast.into() {
             ItemOrTuple::Item(cast) => [cast; 2],
             ItemOrTuple::Sequence(items) => items.try_into().unwrap(),
         };
@@ -147,7 +146,7 @@ impl OpFnDescriptor<3, ()> {
             allowed_cast,
         });
         Self::new_args(input_desc, move |inputs, ()| {
-            let [a, b, c] = inputs.map(|input| input.into_typed::<T>().unwrap());
+            let [a, b, c] = inputs_into_typed(inputs);
             f(a, b, c)
         })
     }
@@ -173,9 +172,7 @@ impl<ExtraArgs> OpFnDescriptor<2, ExtraArgs> {
             },
         ];
         Self::new_args(input_desc, move |inputs, extra_args| {
-            let [input1, input2] = inputs;
-            let input1 = input1.into_typed::<T>().unwrap();
-            let input2 = input2.into_typed::<T>().unwrap();
+            let [input1, input2] = inputs_into_typed(inputs);
             f(input1, input2, extra_args)
         })
     }
@@ -308,4 +305,23 @@ impl OpDescriptor<3, ()> {
     pub(crate) fn dispatch3(&self, a: Operand, b: Operand, c: Operand) -> PyResult<ArrayAny> {
         Self::dispatch(self, [a, b, c])
     }
+}
+
+#[inline(never)]
+fn input_into_typed<T: Dtyped>(input1: ArrayAny) -> ArrayAny<T> {
+    input1.into_typed::<T>().unwrap()
+}
+#[inline(never)]
+fn inputs2_into_typed<T1: Dtyped, T2: Dtyped>(
+    input1: ArrayAny,
+    input2: ArrayAny,
+) -> (ArrayAny<T1>, ArrayAny<T2>) {
+    (
+        input_into_typed::<T1>(input1),
+        input_into_typed::<T2>(input2),
+    )
+}
+#[inline(never)]
+fn inputs_into_typed<T: Dtyped, const N: usize>(inputs: [ArrayAny; N]) -> [ArrayAny<T>; N] {
+    inputs.map(|input| input_into_typed::<T>(input))
 }
