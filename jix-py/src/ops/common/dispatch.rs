@@ -33,6 +33,14 @@ pub(crate) struct OpFnInputDescriptor {
     dtype: ScalarKind,
     allowed_cast: CastKind,
 }
+impl OpFnInputDescriptor {
+    pub(crate) fn new<T: Dtyped>(allowed_cast: CastKind) -> Self {
+        Self {
+            dtype: const { const { &T::DTYPE }.try_to_scalar().unwrap() },
+            allowed_cast,
+        }
+    }
+}
 
 impl<const IN_N: usize, ExtraArgs> OpDescriptor<IN_N, ExtraArgs> {
     pub(crate) fn new(name: &'static str, fns: Vec<OpFnDescriptor<IN_N, ExtraArgs>>) -> Self {
@@ -76,10 +84,7 @@ impl<ExtraArgs> OpFnDescriptor<1, ExtraArgs> {
     where
         T: Dtyped,
     {
-        let input_desc = [OpFnInputDescriptor {
-            dtype: T::DTYPE.try_to_scalar().unwrap(),
-            allowed_cast,
-        }];
+        let input_desc = [OpFnInputDescriptor::new::<T>(allowed_cast)];
 
         Self::new_args(input_desc, move |inputs, extra_args| {
             let [input] = inputs;
@@ -120,14 +125,8 @@ impl OpFnDescriptor<2, ()> {
         };
         let [allowed_cast1, allowed_cast2] = allowed_cast;
         let input_desc = [
-            OpFnInputDescriptor {
-                dtype: T1::DTYPE.try_to_scalar().unwrap(),
-                allowed_cast: allowed_cast1,
-            },
-            OpFnInputDescriptor {
-                dtype: T2::DTYPE.try_to_scalar().unwrap(),
-                allowed_cast: allowed_cast2,
-            },
+            OpFnInputDescriptor::new::<T1>(allowed_cast1),
+            OpFnInputDescriptor::new::<T2>(allowed_cast2),
         ];
 
         Self::new_args(input_desc, move |inputs, _| f(inputs))
@@ -141,10 +140,7 @@ impl OpFnDescriptor<3, ()> {
     where
         T: Dtyped,
     {
-        let input_desc = [(); 3].map(|()| OpFnInputDescriptor {
-            dtype: T::DTYPE.try_to_scalar().unwrap(),
-            allowed_cast,
-        });
+        let input_desc = [(); 3].map(|()| OpFnInputDescriptor::new::<T>(allowed_cast));
         Self::new_args(input_desc, move |inputs, ()| {
             let [a, b, c] = inputs_into_typed(inputs);
             f(a, b, c)
@@ -162,14 +158,8 @@ impl<ExtraArgs> OpFnDescriptor<2, ExtraArgs> {
         T: Dtyped,
     {
         let input_desc = [
-            OpFnInputDescriptor {
-                dtype: T::DTYPE.try_to_scalar().unwrap(),
-                allowed_cast,
-            },
-            OpFnInputDescriptor {
-                dtype: T::DTYPE.try_to_scalar().unwrap(),
-                allowed_cast,
-            },
+            OpFnInputDescriptor::new::<T>(allowed_cast),
+            OpFnInputDescriptor::new::<T>(allowed_cast),
         ];
         Self::new_args(input_desc, move |inputs, extra_args| {
             let [input1, input2] = inputs_into_typed(inputs);
