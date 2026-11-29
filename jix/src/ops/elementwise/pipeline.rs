@@ -60,6 +60,7 @@ pub(crate) trait ElementwisePipelineImpl<T> {
         simd: S,
     ) -> [T; N];
 
+    #[inline(always)]
     fn to_buf(
         &mut self,
         index: &Index<'_>,
