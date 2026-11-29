@@ -124,93 +124,120 @@ impl<S: StorageBase, K> ReductionOp<S, K> {
         S: Storage,
         K: ReductionOpKernel<S::Item, Output: Dtyped>,
     {
-        check_dtype_size_nonzero(&K::Output::DTYPE)?;
-        let input_ndim = array.shape().len();
-        let mut is_reduced = dim_arr(input_ndim, |_| false);
-        for i in 0..dims.len() {
-            let d = dims.get(i);
-            ensure!(
-                d < input_ndim,
-                InvalidArgument,
-                "dim {d} out of bounds for array of ndim {input_ndim}"
-            );
-
-            ensure!(!is_reduced[d], InvalidArgument, "duplicate dim {d}");
-            is_reduced[d] = true;
-        }
         debug_assert!(
             !K::NEEDS_INDICES || dims.len() <= 1,
             "index-tracking reductions support a single reduced dim"
         );
 
-        if !K::SUPPORTS_EMPTY
-            && array
-                .shape()
-                .iter()
-                .zip(is_reduced.as_ref())
-                .any(|(&s, &reduced)| reduced && s == 0)
-        {
-            bail!(
-                InvalidArgument,
-                "reduction on empty dimension not supported"
-            );
-        }
+        // out of line, non generic. reduce binary size
+        #[inline(never)]
+        fn new_impl(
+            input_shape: &[u64],
+            inner_spec: ArraySpec<'_>,
+            dims: &dyn DimsArg,
+            output_dtype: &Dtype,
+            state_size: usize,
+            supports_empty: bool,
+        ) -> Result<(
+            DimArray<bool>,
+            DimDyn,
+            ArrayCacheId,
+            CacheScope,
+            ArraySpecDynamic,
+        )> {
+            check_dtype_size_nonzero(output_dtype)?;
+            let input_ndim = input_shape.len();
+            let mut is_reduced = dim_arr(input_ndim, |_| false);
+            for i in 0..dims.len() {
+                let d = dims.get(i);
+                ensure!(
+                    d < input_ndim,
+                    InvalidArgument,
+                    "dim {d} out of bounds for array of ndim {input_ndim}"
+                );
 
-        let dim_new2orig = is_reduced
-            .as_ref()
-            .iter()
-            .enumerate()
-            .filter_map(|(dim, &reduced)| reduced.not().then_some(dim))
-            .collect::<DimArray<_>>();
-        let shape = dim_new2orig
-            .iter()
-            .map(|&dim| array.shape()[dim])
-            .collect::<DimArray<_>>();
-        let shape = DimDyn::from_slice(&shape);
-        let item_bytes = (K::Output::DTYPE.itemsize() as usize).max(size_of::<K::State>());
-        check_shape_overflow(shape.as_slice(), item_bytes as _)?;
+                ensure!(!is_reduced[d], InvalidArgument, "duplicate dim {d}");
+                is_reduced[d] = true;
+            }
 
-        let inner_spec = array.spec();
-        let reduced_prod = (0..input_ndim)
-            .filter(|&dim| is_reduced[dim])
-            .map(|dim| array.shape()[dim])
-            .product::<u64>();
-        let element_cost = (inner_spec.element_cost() as f64 * (reduced_prod as f64 + 4.0)) as f32;
-        let dim_orig2new = |d: usize| (d - (0..d).filter(|&j| is_reduced[j]).count()) as DimIdx;
-        let read_shape_scale_weight = inner_spec
-            .read_shape_scale_weight()
-            .iter()
-            .enumerate()
-            .filter_map(|(d, &w)| (!is_reduced[d]).then_some(w))
-            .collect();
-        let read_layout_order = inner_spec
-            .read_layout_order()
-            .iter()
-            .filter(|&&d| !is_reduced[d as usize])
-            .map(|&d| dim_orig2new(d as usize))
-            .collect();
-        let encoder_params = inner_spec.encoder_params().cloned();
-        let mut spec = ArraySpecDynamic::new(
-            dim_new2orig
+            if !supports_empty
+                && input_shape
+                    .iter()
+                    .zip(is_reduced.as_ref())
+                    .any(|(&s, &reduced)| reduced && s == 0)
+            {
+                bail!(
+                    InvalidArgument,
+                    "reduction on empty dimension not supported"
+                );
+            }
+
+            let dim_new2orig = is_reduced
+                .as_ref()
                 .iter()
-                .map(|&dim| inner_spec.block_shape()[dim])
-                .collect(),
-            inner_spec
-                .block_shape_fixed_dims()
-                .into_iter()
                 .enumerate()
-                .filter_map(|(dim, c)| is_reduced[dim].not().then_some(c))
-                .collect(),
-            element_cost,
-            read_shape_scale_weight,
-            read_layout_order,
-            encoder_params,
-        );
+                .filter_map(|(dim, &reduced)| reduced.not().then_some(dim))
+                .collect::<DimArray<_>>();
+            let shape = dim_new2orig
+                .iter()
+                .map(|&dim| input_shape[dim])
+                .collect::<DimArray<_>>();
+            let shape = DimDyn::from_slice(&shape);
+            let item_bytes = (output_dtype.itemsize() as usize).max(state_size);
+            check_shape_overflow(shape.as_slice(), item_bytes as _)?;
 
-        let cache_id = ArrayCacheId::new();
-        spec.add_cache_ids_from([&inner_spec]);
-        let cache_scope = spec.with_cache_scope();
-        spec.add_cache_id(cache_id);
+            let reduced_prod = (0..input_ndim)
+                .filter(|&dim| is_reduced[dim])
+                .map(|dim| input_shape[dim])
+                .product::<u64>();
+            let element_cost =
+                (inner_spec.element_cost() as f64 * (reduced_prod as f64 + 4.0)) as f32;
+            let dim_orig2new = |d: usize| (d - (0..d).filter(|&j| is_reduced[j]).count()) as DimIdx;
+            let read_shape_scale_weight = inner_spec
+                .read_shape_scale_weight()
+                .iter()
+                .enumerate()
+                .filter_map(|(d, &w)| (!is_reduced[d]).then_some(w))
+                .collect();
+            let read_layout_order = inner_spec
+                .read_layout_order()
+                .iter()
+                .filter(|&&d| !is_reduced[d as usize])
+                .map(|&d| dim_orig2new(d as usize))
+                .collect();
+            let encoder_params = inner_spec.encoder_params().cloned();
+            let mut spec = ArraySpecDynamic::new(
+                dim_new2orig
+                    .iter()
+                    .map(|&dim| inner_spec.block_shape()[dim])
+                    .collect(),
+                inner_spec
+                    .block_shape_fixed_dims()
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(dim, c)| is_reduced[dim].not().then_some(c))
+                    .collect(),
+                element_cost,
+                read_shape_scale_weight,
+                read_layout_order,
+                encoder_params,
+            );
+
+            let cache_id = ArrayCacheId::new();
+            spec.add_cache_ids_from([&inner_spec]);
+            let cache_scope = spec.with_cache_scope();
+            spec.add_cache_id(cache_id);
+
+            Ok((is_reduced, shape, cache_id, cache_scope, spec))
+        }
+        let (is_reduced, shape, cache_id, cache_scope, spec) = new_impl(
+            array.shape(),
+            array.spec(),
+            &dims,
+            Dtype::new_ref::<K::Output>(),
+            size_of::<K::State>(),
+            K::SUPPORTS_EMPTY,
+        )?;
 
         Ok(Self {
             kernel,
