@@ -2,14 +2,13 @@ use std::sync::LazyLock;
 
 use jix_core::dtype::Dtyped;
 use jix_core::scalar::{Complex, bool8, f16};
-use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 
 use crate::PyArray;
 use crate::ops::common::{
     CastKind, OpDescriptor, OpFnDescriptor, Operand, Rank, Scalar, broadcast_operands, define_op2,
 };
-use crate::util::{IntoAnyDyn, IntoPyResult};
+use crate::util::IntoAnyDyn;
 
 define_op2!(
     /// Element-wise equality test (`a == b`).
@@ -339,7 +338,7 @@ pub fn isclose<'py>(
         atol: Scalar,
     }
 
-    fn cast_tol<T>(scalar: Scalar) -> PyResult<T>
+    fn cast_tol<T>(scalar: Scalar) -> Result<T, jix_core::Error>
     where
         bool8: jix_core::scalar::Cast<T>,
         u64: jix_core::scalar::Cast<T>,
@@ -352,7 +351,8 @@ pub fn isclose<'py>(
             Scalar::Int(v) => <i64 as jix_core::scalar::Cast<T>>::cast(v),
             Scalar::Float(v) => <f64 as jix_core::scalar::Cast<T>>::cast(v),
             Scalar::Complex(_) => {
-                return Err(PyTypeError::new_err(
+                return Err(jix_core::Error::new(
+                    jix_core::error::ErrorKind::UnsupportedDtype,
                     "a complex can't be cast to a real type for rtol or atol",
                 ));
             }
@@ -370,7 +370,7 @@ pub fn isclose<'py>(
         OpFnDescriptor::new2_args::<T>(CastKind::Safe, |a, b, args: ApproxEqualArgs| {
             let rtol = cast_tol::<T>(args.rtol)?;
             let atol = cast_tol::<T>(args.atol)?;
-            let res = jix_core::ops::ApproxEq::new_array(a, b, rtol, atol).into_py_result()?;
+            let res = jix_core::ops::ApproxEq::new_array(a, b, rtol, atol)?;
             Ok(res.into_any_dyn())
         })
     }
@@ -397,7 +397,7 @@ pub fn isclose<'py>(
                     im: <f64 as jix_core::scalar::Cast<F>>::cast(complex.im),
                 },
             };
-            let res = jix_core::ops::ApproxEq::new_array(a, b, rtol, atol).into_py_result()?;
+            let res = jix_core::ops::ApproxEq::new_array(a, b, rtol, atol)?;
             Ok(res.into_any_dyn())
         })
     }

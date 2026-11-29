@@ -10,7 +10,7 @@ use crate::ops::common::{
     has_float16_input,
 };
 use crate::type_hint::ItemOrTuple;
-use crate::util::{Func, IterExt};
+use crate::util::{Func, IntoPyResult, IterExt};
 
 /// Runtime dtype-dispatch table for an op with `IN_N` array inputs.
 ///
@@ -26,7 +26,11 @@ pub(crate) struct OpDescriptor<const IN_N: usize, ExtraArgs> {
     cast_untyped_float_to_f64: bool,
 }
 pub(crate) struct OpFnDescriptor<const IN_N: usize, ExtraArgs> {
-    f: Box<dyn Func<([ArrayAny; IN_N], ExtraArgs), Output = PyResult<ArrayAny>> + Send + Sync>,
+    f: Box<
+        dyn Func<([ArrayAny; IN_N], ExtraArgs), Output = Result<ArrayAny, jix_core::Error>>
+            + Send
+            + Sync,
+    >,
     input_desc: [OpFnInputDescriptor; IN_N],
 }
 pub(crate) struct OpFnInputDescriptor {
@@ -68,7 +72,10 @@ impl<const IN_N: usize, ExtraArgs> OpDescriptor<IN_N, ExtraArgs> {
 impl<const IN_N: usize, ExtraArgs> OpFnDescriptor<IN_N, ExtraArgs> {
     fn new_args(
         input_desc: [OpFnInputDescriptor; IN_N],
-        f: impl Fn([ArrayAny; IN_N], ExtraArgs) -> PyResult<ArrayAny> + Send + Sync + 'static,
+        f: impl Fn([ArrayAny; IN_N], ExtraArgs) -> Result<ArrayAny, jix_core::Error>
+        + Send
+        + Sync
+        + 'static,
     ) -> Self {
         Self {
             input_desc,
@@ -79,7 +86,7 @@ impl<const IN_N: usize, ExtraArgs> OpFnDescriptor<IN_N, ExtraArgs> {
 impl<ExtraArgs> OpFnDescriptor<1, ExtraArgs> {
     pub(crate) fn new1_args<T>(
         allowed_cast: CastKind,
-        f: impl Fn(ArrayAny<T>, ExtraArgs) -> PyResult<ArrayAny> + Send + Sync + 'static,
+        f: impl Fn(ArrayAny<T>, ExtraArgs) -> Result<ArrayAny, jix_core::Error> + Send + Sync + 'static,
     ) -> Self
     where
         T: Dtyped,
@@ -96,7 +103,7 @@ impl<ExtraArgs> OpFnDescriptor<1, ExtraArgs> {
 impl OpFnDescriptor<1, ()> {
     pub(crate) fn new1<T>(
         allowed_cast: CastKind,
-        f: impl Fn(ArrayAny<T>) -> PyResult<ArrayAny> + Send + Sync + 'static,
+        f: impl Fn(ArrayAny<T>) -> Result<ArrayAny, jix_core::Error> + Send + Sync + 'static,
     ) -> Self
     where
         T: Dtyped,
@@ -107,7 +114,10 @@ impl OpFnDescriptor<1, ()> {
 impl OpFnDescriptor<2, ()> {
     pub(crate) fn new2<T1, T2>(
         allowed_cast: impl Into<ItemOrTuple<CastKind>>,
-        f: impl Fn(ArrayAny<T1>, ArrayAny<T2>) -> PyResult<ArrayAny> + Send + Sync + 'static,
+        f: impl Fn(ArrayAny<T1>, ArrayAny<T2>) -> Result<ArrayAny, jix_core::Error>
+        + Send
+        + Sync
+        + 'static,
     ) -> Self
     where
         T1: Dtyped,
@@ -135,7 +145,10 @@ impl OpFnDescriptor<2, ()> {
 impl OpFnDescriptor<3, ()> {
     pub(crate) fn new3<T>(
         allowed_cast: CastKind,
-        f: impl Fn(ArrayAny<T>, ArrayAny<T>, ArrayAny<T>) -> PyResult<ArrayAny> + Send + Sync + 'static,
+        f: impl Fn(ArrayAny<T>, ArrayAny<T>, ArrayAny<T>) -> Result<ArrayAny, jix_core::Error>
+        + Send
+        + Sync
+        + 'static,
     ) -> Self
     where
         T: Dtyped,
@@ -152,7 +165,10 @@ impl<ExtraArgs> OpFnDescriptor<2, ExtraArgs> {
     /// Both inputs must have the same dtype `T`.
     pub(crate) fn new2_args<T>(
         allowed_cast: CastKind,
-        f: impl Fn(ArrayAny<T>, ArrayAny<T>, ExtraArgs) -> PyResult<ArrayAny> + Send + Sync + 'static,
+        f: impl Fn(ArrayAny<T>, ArrayAny<T>, ExtraArgs) -> Result<ArrayAny, jix_core::Error>
+        + Send
+        + Sync
+        + 'static,
     ) -> Self
     where
         T: Dtyped,
@@ -227,7 +243,7 @@ impl<const IN_N: usize, ExtraArgs> OpDescriptor<IN_N, ExtraArgs> {
                     .try_collect_array()?
                     .unwrap();
 
-                return op_fn.f.call((inputs, extra_args));
+                return op_fn.f.call((inputs, extra_args)).into_py_result();
             }
         }
 

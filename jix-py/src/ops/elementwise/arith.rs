@@ -227,8 +227,7 @@ macro_rules! unary_shortcut_desc {
                 crate::ops::common::OpFnDescriptor::new2::<$a_ty, $b_ty>(
                     crate::ops::common::CastKind::Safe,
                     |$x, _b| {
-                        let res = { $f }.map(crate::util::IntoAnyDyn::into_any_dyn);
-                        <_ as crate::util::IntoPyResult<_>>::into_py_result(res)
+                        { $f }.map(crate::util::IntoAnyDyn::into_any_dyn)
                     },
                 ),
             )*

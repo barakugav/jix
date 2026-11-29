@@ -7,9 +7,8 @@ macro_rules! define_op1_desc {
         vec![
             $(
                 crate::ops::common::OpFnDescriptor::new1::<$ty>(crate::ops::common::CastKind::$cast_kind, |a| {
-                    let res = jix_core::ops::$CoreOp::new_array(a)
-                        .map(crate::util::IntoAnyDyn::into_any_dyn);
-                    <_ as crate::util::IntoPyResult<_>>::into_py_result(res)
+                    jix_core::ops::$CoreOp::new_array(a)
+                        .map(crate::util::IntoAnyDyn::into_any_dyn)
                 }),
             )*
         ]
@@ -41,9 +40,8 @@ macro_rules! define_op1_desc {
         $cast_kind:ident
     ) => {
         crate::ops::common::OpFnDescriptor::<1, $extra_args_struct>::new1_args::<$ty>(crate::ops::common::CastKind::$cast_kind, |a, $args| {
-            let res = jix_core::ops::$CoreOp::new_array(a, $($accessor),*)
-                .map(crate::util::IntoAnyDyn::into_any_dyn);
-            <_ as crate::util::IntoPyResult<_>>::into_py_result(res)
+            jix_core::ops::$CoreOp::new_array(a, $($accessor),*)
+                .map(crate::util::IntoAnyDyn::into_any_dyn)
         })
     };
 }
@@ -138,8 +136,8 @@ macro_rules! define_op2_desc {
         crate::ops::common::OpFnDescriptor::new2::<$a_ty, $b_ty>(
             [crate::ops::common::CastKind::$a_cast, crate::ops::common::CastKind::$b_cast],
             |a, b| {
-                let res = jix_core::ops::$CoreOp::new_array(a, b).map(crate::util::IntoAnyDyn::into_any_dyn);
-                <_ as crate::util::IntoPyResult<_>>::into_py_result(res)
+                jix_core::ops::$CoreOp::new_array(a, b)
+                    .map(crate::util::IntoAnyDyn::into_any_dyn)
             },
         )
     };
