@@ -8,7 +8,7 @@ use crate::storage::cache_id::{ArrayCacheId, ArrayCacheIdMap, ArrayCacheIdSet};
 use crate::storage::params::{ReadParams, ReadSize};
 use crate::storage::{Index, OutBuf, OutBufInner, StridedBuf, write_out_buf_slot};
 use crate::util::buf_pool::{BufferPool, PoolBuf};
-use crate::util::{DimArray, SliceExt};
+use crate::util::{DimArray, Func, SliceExt};
 use crate::{Array, DimDyn, StorageBase};
 
 /// A context with reusable buffers and a long-lived decoder instance.
@@ -268,7 +268,7 @@ impl ReadContext {
         index: &Index<'_>,
         dtype: &Dtype,
         out: OutBuf<'_, 'a>,
-        read_fn: &dyn CachedReadFn<'a>,
+        read_fn: &dyn for<'b> Func<(OutBuf<'b, 'a>,), Output = Result<()>>,
     ) -> Result<()> {
         let mut cache_guard = self.read_cache.borrow_mut();
         // Check if cache is enabled for this array ID
@@ -277,7 +277,7 @@ impl ReadContext {
             .filter(|c| c.arrays_to_cache.contains(id));
         let Some(cache) = cache else {
             drop(cache_guard); // before calling unknown `read()`
-            return read_fn.read(out);
+            return read_fn.call((out,));
         };
         // Search for a matching cache entry for this array ID and index
         if let Some(entry) = cache.map.get(id) {
@@ -302,10 +302,10 @@ impl ReadContext {
         drop(cache_guard); // before calling unknown `read()`
         let slot = match out.0 {
             // user provided an output buffer, we can't hold a ref to it in cache
-            OutBufInner::Push(_) => return read_fn.read(out),
+            OutBufInner::Push(_) => return read_fn.call((out,)),
             OutBufInner::Pull(slot) => slot,
         };
-        read_fn.read(OutBuf::pull(slot))?;
+        read_fn.call((OutBuf::pull(slot),))?;
         let buf = slot
             .take()
             .expect("a pull read puts its buffer in the slot");
@@ -384,20 +384,6 @@ impl ReadContext {
         let enabled = self.is_cache_enabled.get();
         debug_assert!(enabled == self.read_cache.borrow().is_some());
         enabled
-    }
-}
-
-// could be replaced by `Fn`, but a trait generate less binary
-trait CachedReadFn<'a> {
-    fn read(&self, out: OutBuf<'_, 'a>) -> Result<()>;
-}
-impl<'a, F> CachedReadFn<'a> for F
-where
-    F: Fn(OutBuf<'_, 'a>) -> Result<()>,
-{
-    #[inline(always)]
-    fn read(&self, out: OutBuf<'_, 'a>) -> Result<()> {
-        self(out)
     }
 }
 

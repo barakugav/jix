@@ -476,6 +476,21 @@ impl std::fmt::Display for StorageFormatter<'_> {
     }
 }
 
+/// Like a regular `Fn`, but doesnt implement FnOnce and FnMut, which reduce binary size.
+pub(crate) trait Func<Args> {
+    type Output;
+    fn call(&self, args: Args) -> Self::Output;
+}
+impl<F, A, O> Func<A> for F
+where
+    F: Fn(A) -> O,
+{
+    type Output = O;
+    fn call(&self, args: A) -> O {
+        self(args)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use pyo3::prelude::*;

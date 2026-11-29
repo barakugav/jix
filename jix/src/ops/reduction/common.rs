@@ -5,7 +5,7 @@ use fearless_simd::{Level as SimdLevel, Simd, SimdBase};
 
 use crate::Dim;
 use crate::ops::prelude::*;
-use crate::util::{array2_map_inline, const_max, const_min, prev_power_of_two};
+use crate::util::{Func, array2_map_inline, const_max, const_min, prev_power_of_two};
 
 pub(crate) struct ReductionOp<S: StorageBase, K> {
     kernel: K,
@@ -281,9 +281,11 @@ where
                 Alignment::of::<K::State>(),
                 &self.is_reduced,
                 K::NEEDS_FINALIZE,
-                &|args| reduce_tile::<S::Item, K>(&self.kernel, args),
-                &|args| finalize_states_inner_loop::<S::Item, K>(&self.kernel, args),
-                &|out, len, out_stride| {
+                &|args: ReduceTileArgs<'_>| reduce_tile::<S::Item, K>(&self.kernel, args),
+                &|args: Finalize1DArgs| {
+                    finalize_states_inner_loop::<S::Item, K>(&self.kernel, args)
+                },
+                &|out: *mut u8, len: usize, out_stride: usize| {
                     finalize_states_empty_inner_loop(&self.kernel, out, len, out_stride)
                 },
                 index,
@@ -323,9 +325,9 @@ fn read_data_dispatch(
     kernel_state_alignof: Alignment,
     is_reduced: &[bool],
     needs_finalize: bool,
-    reduce_tile_fn: &dyn Fn(ReduceTileArgs<'_>),
-    finalize_state_fn: &dyn Fn(Finalize1DArgs),
-    finalize_state_empty_fn: &dyn Fn(*mut u8, usize, usize),
+    reduce_tile_fn: &dyn for<'a> Func<(ReduceTileArgs<'a>,), Output = ()>,
+    finalize_state_fn: &dyn Func<(Finalize1DArgs,), Output = ()>,
+    finalize_state_empty_fn: &dyn Func<(*mut u8, usize, usize), Output = ()>,
     index: &Index<'_>,
     context: &ReadContext,
     out: OutBuf<'_, '_>,
@@ -366,9 +368,9 @@ fn read_data_impl<InnerD>(
     kernel_state_alignof: Alignment,
     is_reduced: &[bool],
     needs_finalize: bool,
-    reduce_tile_fn: &dyn Fn(ReduceTileArgs<'_>),
-    finalize_state_fn: &dyn Fn(Finalize1DArgs),
-    finalize_state_empty_fn: &dyn Fn(*mut u8, usize, usize),
+    reduce_tile_fn: &dyn for<'a> Func<(ReduceTileArgs<'a>,), Output = ()>,
+    finalize_state_fn: &dyn Func<(Finalize1DArgs,), Output = ()>,
+    finalize_state_empty_fn: &dyn Func<(*mut u8, usize, usize), Output = ()>,
     index: &Index<'_>,
     context: &ReadContext,
     out: OutBuf<'_, '_>,
@@ -606,14 +608,14 @@ where
             let tile_state_base =
                 unsafe { PtrMutNoalias::from_slice(state_buf.get_unchecked_mut(state_offset..)) };
 
-            reduce_tile_fn(ReduceTileArgs {
+            reduce_tile_fn.call((ReduceTileArgs {
                 tile_shape: tile_size.as_ref(),
                 items: &items,
                 states_buf: tile_state_base,
                 state_strides: state_strides_inner.as_ref(),
                 tile_base_reduced_idx,
                 reduced_shape_logical_strides: reduced_shape_logical_strides.as_ref(),
-            });
+            },));
             context.return_buf_strided(items);
         }
     }
@@ -680,7 +682,8 @@ where
     );
 }
 
-type FoldInnerLoops<'a> = dyn Fn(FoldInnerLoopArgs<'_>, FoldInnerLoopFlags) + 'a;
+type FoldInnerLoops<'a> =
+    dyn for<'b> Func<(FoldInnerLoopArgs<'b>, FoldInnerLoopFlags), Output = ()> + 'a;
 
 #[derive(Clone, Copy)]
 struct FoldInnerLoopFlags {
@@ -775,7 +778,7 @@ fn reduce_tile_impl(
 
         let base_item_idx = tile_base_reduced_idx + base_item_idx;
 
-        inner_loop(
+        inner_loop.call((
             FoldInnerLoopArgs {
                 inner_len: inner_len as usize,
                 items: items_buf,
@@ -786,7 +789,7 @@ fn reduce_tile_impl(
                 base_item_idx,
             },
             flags,
-        );
+        ));
     });
 }
 
@@ -1173,8 +1176,8 @@ fn finalize_states(
     state_layout: (Itemsize, Alignment),
     output_layout: (Itemsize, Alignment),
     needs_finalize: bool,
-    finalize_run: &dyn Fn(Finalize1DArgs),
-    empty_run: &dyn Fn(*mut u8, usize, usize),
+    finalize_run: &dyn Func<(Finalize1DArgs,), Output = ()>,
+    empty_run: &dyn Func<(*mut u8, usize, usize), Output = ()>,
 ) {
     let FinalizeStateArgs {
         out_shape,
@@ -1204,20 +1207,20 @@ fn finalize_states(
         iter.foreach_inner_1d(|offsets, len, inner_strides| {
             let [out_offset, state_offset] = offsets;
             let [out_stride, state_stride] = inner_strides;
-            finalize_run(Finalize1DArgs {
+            finalize_run.call((Finalize1DArgs {
                 state: unsafe { state_buf.add(state_offset) },
                 state_stride,
                 out: unsafe { out_buf.add(out_offset) },
                 out_stride,
                 len,
                 full_reduction_size,
-            });
+            },));
         });
     } else {
         // Empty reduction: write the empty-stream result to every output.
         let iter = NdIterUnordered::new(out_shape, [out_buf_strides], [output_layout]);
         iter.foreach_inner_1d(|[offset], len, [inner_stride]| {
-            empty_run(unsafe { out_buf.add(offset) }, len, inner_stride);
+            empty_run.call((unsafe { out_buf.add(offset) }, len, inner_stride));
         });
     }
 }

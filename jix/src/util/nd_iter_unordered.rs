@@ -2,7 +2,7 @@ use std::cmp::Ordering;
 
 use crate::dtype::{Alignment, Itemsize};
 use crate::util::iter::NdIter;
-use crate::util::{Idx, array_from_fn_inline};
+use crate::util::{FuncMut, Idx, array_from_fn_inline};
 use crate::{Dim, DimArray, DimDyn, DimIdx, Dimension, dim_arr};
 
 /// Drive a 1-d inner loop over every element of `N_OPERANDS` identically-shaped strided n-d
@@ -245,8 +245,10 @@ impl<I: Idx, const N_OPERANDS: usize> NdIterUnordered<I, N_OPERANDS> {
         if STATIC_DISPATCH {
             nd_iter_unordered_nd_walk(&self.shape, strides, inner_loop);
         } else {
-            let dyn_inner_loop: &mut dyn FnMut(_, _, _) = &mut inner_loop;
-            nd_iter_unordered_nd_walk(&self.shape, strides, dyn_inner_loop);
+            let inner_loop: &mut dyn FuncMut<(_, _, _), Output = ()> = &mut inner_loop;
+            nd_iter_unordered_nd_walk(&self.shape, strides, |offsets, len, inner_strides| {
+                inner_loop.call_mut((offsets, len, inner_strides))
+            });
         }
     }
 }

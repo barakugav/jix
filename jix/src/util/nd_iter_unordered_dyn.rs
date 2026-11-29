@@ -1,6 +1,6 @@
 use crate::dtype::{Alignment, Itemsize};
 use crate::util::iter::NdIter;
-use crate::util::{Idx, dims_sort_by};
+use crate::util::{FuncMut, Idx, dims_sort_by};
 use crate::{Dim, DimArray, DimDyn, DimIdx, Dimension, dim_arr};
 
 /// [`NdIterUnordered`](crate::util::NdIterUnordered) with the operand count known only at runtime.
@@ -207,7 +207,7 @@ impl<I: Idx> NdIterUnorderedDyn<I> {
 fn nd_iter_unordered_nd_walk<I: Idx, OuterD: Dimension>(
     shape: &[I],
     strides: &[DimArray<I>],
-    inner_loop: &mut dyn FnMut(&[I], I, &[I]),
+    inner_loop: &mut dyn for<'a> FuncMut<(&'a [I], I, &'a [I]), Output = ()>,
 ) {
     let ndim = shape.len();
     let inner_len = shape[ndim - 1];
@@ -226,7 +226,7 @@ fn nd_iter_unordered_nd_walk<I: Idx, OuterD: Dimension>(
                     *offset += *outer_stride;
                 }
             }
-            inner_loop(&offsets, inner_len, &inner_strides);
+            inner_loop.call_mut((&offsets, inner_len, &inner_strides));
         }
     } else {
         // Flat inner 1-d run over the innermost dim [ndim-1]; the outer `NdIter` walks the outer
@@ -240,7 +240,7 @@ fn nd_iter_unordered_nd_walk<I: Idx, OuterD: Dimension>(
         NdIter::builder(outer_shape)
             .with_strides_offset_multi_dyn_ext(outer_strides, offsets)
             .build()
-            .for_each(|_, offsets| inner_loop(offsets, inner_len, &inner_strides));
+            .for_each(|_, offsets| inner_loop.call_mut((offsets, inner_len, &inner_strides)));
     }
 }
 

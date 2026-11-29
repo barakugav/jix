@@ -21,7 +21,7 @@ use crate::storage::{
     ArraySpec, CompactParams, ElementType, Index, OutBuf, StridedBuf, check_out_buf,
 };
 use crate::util::iter::NdIter;
-use crate::util::{NdCopier, PtrMutNoalias, PtrNoalias, calc_block_end, default_strides};
+use crate::util::{Func, NdCopier, PtrMutNoalias, PtrNoalias, calc_block_end, default_strides};
 use crate::{Dim, DimDyn, DimVec, Dimension, ReadContext, StorageBase, TypeDyn};
 
 /// Heap-allocated, block-compressed nd-array storage.
@@ -379,7 +379,9 @@ where
                 shape: self.shape(),
                 dtype: self.blocks.dtype(),
                 block_shape: self.block_shape(),
-                read_block_fn: &|block_idx, dst| self.blocks.read_block(block_idx, dst, context),
+                read_block_fn: &|block_idx: u64, dst: &mut [u8]| {
+                    self.blocks.read_block(block_idx, dst, context)
+                },
             },
             index,
             out,
@@ -410,7 +412,7 @@ struct DynStorage<'a> {
     shape: &'a [u64],
     dtype: &'a Dtype,
     block_shape: &'a [BlockSize],
-    read_block_fn: &'a dyn Fn(u64, &mut [u8]) -> Result<()>,
+    read_block_fn: &'a dyn for<'b> Func<(u64, &'b mut [u8]), Output = Result<()>>,
 }
 #[inline(never)]
 fn read_data_slow<ActualD: Dimension>(
@@ -440,7 +442,7 @@ fn read_data_slow<ActualD: Dimension>(
 
     // Fast path for (unaligned) single-block read
     if let Some(single_block_idx) = single_block_idx {
-        (storage.read_block_fn)(single_block_idx, tmp_buf)?;
+        storage.read_block_fn.call((single_block_idx, tmp_buf))?;
 
         // Byte offset into `tmp_buf` of the requested region's first element.
         let active_start = (0..ndim)
@@ -510,7 +512,7 @@ fn read_data_slow<ActualD: Dimension>(
             &mut tmp_buf[..]
         };
 
-        (storage.read_block_fn)(block_global_id, read_dst)?;
+        storage.read_block_fn.call((block_global_id, read_dst))?;
 
         if !direct {
             let active_start = (0..ndim)

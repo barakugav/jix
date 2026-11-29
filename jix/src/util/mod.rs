@@ -814,6 +814,50 @@ pub(crate) const fn const_max(a: usize, b: usize) -> usize {
     if a > b { a } else { b }
 }
 
+/// Like a regular `Fn`, but doesnt implement FnOnce and FnMut, which reduce binary size.
+pub(crate) trait Func<Args> {
+    type Output;
+    fn call(&self, args: Args) -> Self::Output;
+}
+
+/// Like a regular `FnMut`, but doesnt implement FnOnce and Fn, which reduces binary size.
+pub(crate) trait FuncMut<Args> {
+    type Output;
+    fn call_mut(&mut self, args: Args) -> Self::Output;
+}
+
+macro_rules! impl_func {
+    ($($arg:ident)*) => {
+        impl<F, O, $($arg),*> crate::util::Func<($($arg,)*)> for F
+        where
+            F: Fn($($arg),*) -> O,
+        {
+            type Output = O;
+            #[allow(non_snake_case)]
+            #[inline(always)]
+            fn call(&self, ($($arg,)*): ($($arg,)*)) -> O {
+                self($($arg),*)
+            }
+        }
+        impl<F, O, $($arg),*> crate::util::FuncMut<($($arg,)*)> for F
+        where
+            F: FnMut($($arg),*) -> O,
+        {
+            type Output = O;
+            #[allow(non_snake_case)]
+            #[inline(always)]
+            fn call_mut(&mut self, ($($arg,)*): ($($arg,)*)) -> O {
+                self($($arg),*)
+            }
+        }
+    };
+}
+impl_func!(A0);
+impl_func!(A0 A1);
+impl_func!(A0 A1 A2);
+impl_func!(A0 A1 A2 A3);
+impl_func!(A0 A1 A2 A3 A4);
+
 #[cfg(test)]
 mod tests {
     use super::{

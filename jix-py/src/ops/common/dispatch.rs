@@ -10,7 +10,7 @@ use crate::ops::common::{
     has_float16_input,
 };
 use crate::type_hint::ItemOrTuple;
-use crate::util::IterExt;
+use crate::util::{Func, IterExt};
 
 /// Runtime dtype-dispatch table for an op with `IN_N` array inputs.
 ///
@@ -26,7 +26,7 @@ pub(crate) struct OpDescriptor<const IN_N: usize, ExtraArgs> {
     cast_untyped_float_to_f64: bool,
 }
 pub(crate) struct OpFnDescriptor<const IN_N: usize, ExtraArgs> {
-    f: Box<dyn Fn([ArrayAny; IN_N], ExtraArgs) -> PyResult<ArrayAny> + Send + Sync>,
+    f: Box<dyn Func<([ArrayAny; IN_N], ExtraArgs), Output = PyResult<ArrayAny>> + Send + Sync>,
     input_desc: [OpFnInputDescriptor; IN_N],
 }
 pub(crate) struct OpFnInputDescriptor {
@@ -64,7 +64,7 @@ impl<const IN_N: usize, ExtraArgs> OpFnDescriptor<IN_N, ExtraArgs> {
     ) -> Self {
         Self {
             input_desc,
-            f: Box::new(f),
+            f: Box::new(move |(inputs, extra_args)| f(inputs, extra_args)),
         }
     }
 }
@@ -237,7 +237,7 @@ impl<const IN_N: usize, ExtraArgs> OpDescriptor<IN_N, ExtraArgs> {
                     .try_collect_array()?
                     .unwrap();
 
-                return (op_fn.f)(inputs, extra_args);
+                return op_fn.f.call((inputs, extra_args));
             }
         }
 
