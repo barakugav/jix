@@ -30,18 +30,27 @@ pub(crate) trait Op2Kernel<T1, T2> {
     }
 }
 impl<S1, S2, K> Op2<S1, S2, K> {
+    #[inline(never)]
     pub(crate) fn new(a: S1, b: S2, kernel: K, swapped_operand_order: bool) -> Result<Self>
     where
         S1: Storage,
         S2: Storage,
         K: Op2Kernel<S1::Item, S2::Item, Output: Dtyped>,
     {
-        check_dtype_size_nonzero(&K::Output::DTYPE)?;
-        {
-            let (mut a_shape, mut b_shape) = (a.shape(), b.shape());
-            if swapped_operand_order {
-                std::mem::swap(&mut a_shape, &mut b_shape);
-            }
+        // out of line, non generic, reduce binary size
+        #[inline(never)]
+        fn new_impl<'a>(
+            a: (&'a [u64], ArraySpec<'a>),
+            b: (&'a [u64], ArraySpec<'a>),
+            output_dtype: &Dtype,
+            swapped_operand_order: bool,
+        ) -> Result<(ArrayCacheId, ArraySpecDynamic)> {
+            check_dtype_size_nonzero(output_dtype)?;
+            let ((a_shape, a_spec), (b_shape, b_spec)) = if swapped_operand_order {
+                (b, a)
+            } else {
+                (a, b)
+            };
             ensure!(
                 a_shape == b_shape,
                 InvalidArgument,
@@ -49,14 +58,8 @@ impl<S1, S2, K> Op2<S1, S2, K> {
                 a_shape,
                 b_shape
             );
-            check_shape_overflow(a_shape, K::Output::DTYPE.itemsize() as _)?;
-        }
-        let cache_id = ArrayCacheId::new();
-        let spec = {
-            let (mut a_spec, mut b_spec) = (a.spec(), b.spec());
-            if swapped_operand_order {
-                std::mem::swap(&mut a_spec, &mut b_spec);
-            }
+            check_shape_overflow(a_shape, output_dtype.itemsize() as _)?;
+            let cache_id = ArrayCacheId::new();
             let (element_cost, read_shape_scale_weight, read_layout_order) =
                 combine_elementwise_hints(&[
                     (
@@ -89,8 +92,15 @@ impl<S1, S2, K> Op2<S1, S2, K> {
             ]));
             spec.add_cache_ids_from([&a_spec, &b_spec]);
             spec.add_cache_id(cache_id);
-            spec
-        };
+            Ok((cache_id, spec))
+        }
+        let (cache_id, spec) = new_impl(
+            (a.shape(), a.spec()),
+            (b.shape(), b.spec()),
+            Dtype::new_ref::<K::Output>(),
+            swapped_operand_order,
+        )?;
+
         Ok(Self {
             a,
             b,
