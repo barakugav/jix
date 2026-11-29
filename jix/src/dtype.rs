@@ -848,9 +848,23 @@ impl Dtype {
 
     /// The scalar kind, if this is a scalar dtype with no inner shape.
     #[inline(always)]
-    pub fn try_to_scalar(&self) -> Option<ScalarKind> {
-        let scalar = self.scalar_kind()?;
-        (Self::new_scalar(scalar) == *self).then_some(scalar)
+    pub const fn try_to_scalar(&self) -> Option<ScalarKind> {
+        let DtypeInner::Scalar {
+            kind,
+            itemsize,
+            alignment,
+            shape,
+        } = &self.0
+        else {
+            return None;
+        };
+        if !shape.is_empty()
+            || *itemsize != kind.itemsize()
+            || alignment.as_usize() != kind.alignment().as_usize()
+        {
+            return None;
+        }
+        Some(*kind)
     }
 
     /// Set the inner shape of the dtype, updating the itemsize to
