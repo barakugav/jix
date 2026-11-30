@@ -377,11 +377,11 @@ mod tests {
     }
 
     macro_rules! test_roundtrip {
-        ($ty:ty, $fn_name:ident) => {
+        ($T:ty, $fn_name:ident) => {
             #[test]
             fn $fn_name() {
-                crate::codec::filter::tests::run_bytes_proptest::<$ty>(|data| {
-                    crate::codec::filter::tests::test_roundtrip::<ByteShuffleFilter, $ty>(data);
+                crate::codec::filter::tests::run_bytes_proptest::<$T>(|data| {
+                    crate::codec::filter::tests::test_roundtrip::<ByteShuffleFilter, $T>(data);
                 });
             }
         };
@@ -403,11 +403,11 @@ mod tests {
     test_roundtrip!(Complex<f64>, complex_f64_roundtrip);
 
     macro_rules! test_agrees_with_reference {
-        ($ty:ty, $fn_name:ident) => {
+        ($T:ty, $fn_name:ident) => {
             #[test]
             fn $fn_name() {
-                crate::codec::filter::tests::run_bytes_proptest::<$ty>(|data| {
-                    test_agrees_with_reference::<$ty>(data);
+                crate::codec::filter::tests::run_bytes_proptest::<$T>(|data| {
+                    test_agrees_with_reference::<$T>(data);
                 });
             }
         };

@@ -77,8 +77,8 @@ pub(crate) trait Idx:
     }
 }
 macro_rules! impl_idx_for_primitive {
-    ($t:ty) => {
-        impl Idx for $t {
+    ($T:ty) => {
+        impl Idx for $T {
             const ZERO: Self = 0;
             const ONE: Self = 1;
 
@@ -88,7 +88,7 @@ macro_rules! impl_idx_for_primitive {
             }
             #[inline(always)]
             fn from_u64(n: u64) -> Self {
-                n as $t
+                n as $T
             }
 
             #[inline(always)]

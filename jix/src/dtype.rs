@@ -1221,9 +1221,9 @@ pub unsafe trait Dtyped: Copy + Send + Sync + Sized + 'static {
 pub use jix_macros::Dtyped;
 
 macro_rules! impl_dtyped_scalar {
-    ($ty:ty, $kind:ident) => {
-        unsafe impl Dtyped for $ty {
-            const DTYPE: Dtype = Dtype::new_scalar(ScalarKind::$kind);
+    ($T:ty, $Kind:ident) => {
+        unsafe impl Dtyped for $T {
+            const DTYPE: Dtype = Dtype::new_scalar(ScalarKind::$Kind);
         }
     };
 }

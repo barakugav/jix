@@ -1354,33 +1354,33 @@ pub(crate) trait SimdTestValues: Copy + Sized {
     }
 }
 macro_rules! impl_simd_test_values_float {
-    ($($t:ident),*) => {$(
-        impl SimdTestValues for $t {
+    ($($T:ident),*) => {$(
+        impl SimdTestValues for $T {
             fn edge_cases() -> Vec<Self> {
                 // Around the last non-integers: 2^23 for f32, 2^52 for f64.
-                let big = (1u64 << ($t::MANTISSA_DIGITS - 1)) as $t;
+                let big = (1u64 << ($T::MANTISSA_DIGITS - 1)) as $T;
                 vec![
                     0.0, -0.0, 0.5, -0.5, 1.5, -1.5, 2.5, -2.5, 0.49999997, -0.49999997, 1.0, -1.0,
-                    big - 0.5, -(big - 0.5), big, big + 1.0, 1e30, -1e30, $t::MAX, $t::MIN,
-                    $t::MIN_POSITIVE, $t::MIN_POSITIVE / 4.0, $t::INFINITY, $t::NEG_INFINITY,
-                    $t::NAN, -$t::NAN,
+                    big - 0.5, -(big - 0.5), big, big + 1.0, 1e30, -1e30, $T::MAX, $T::MIN,
+                    $T::MIN_POSITIVE, $T::MIN_POSITIVE / 4.0, $T::INFINITY, $T::NEG_INFINITY,
+                    $T::NAN, -$T::NAN,
                 ]
             }
             fn ordinary(i: usize) -> Self {
-                (i as $t - 20.3) * 0.37
+                (i as $T - 20.3) * 0.37
             }
         }
     )*};
 }
 impl_simd_test_values_float!(f32, f64);
 macro_rules! impl_simd_test_values_int {
-    ($($t:ident),*) => {$(
-        impl SimdTestValues for $t {
+    ($($T:ident),*) => {$(
+        impl SimdTestValues for $T {
             fn edge_cases() -> Vec<Self> {
-                vec![$t::MIN, $t::MAX, 0, 1, (0 as $t).wrapping_sub(1), $t::MIN + 1, $t::MAX - 1, 2, 7]
+                vec![$T::MIN, $T::MAX, 0, 1, (0 as $T).wrapping_sub(1), $T::MIN + 1, $T::MAX - 1, 2, 7]
             }
             fn ordinary(i: usize) -> Self {
-                (i as i64 * 37 - 100) as $t
+                (i as i64 * 37 - 100) as $T
             }
         }
     )*};

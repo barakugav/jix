@@ -247,8 +247,8 @@ pub(crate) mod traits {
 
     macro_rules! impl_arith {
         (
-            $Trait:ident::$f:ident, $op:tt, $wrapping_f:ident, [$($scalar:ty),*],
-            simd: $f_bulk:ident, [$($simd:ty),*]
+            $Trait:ident::$f:ident, $op:tt, $wrapping_f:ident, [$($Scalar:ty),*],
+            simd: $f_bulk:ident, [$($Simd:ty),*]
         ) => {
             impl_scalar_op2!(
                 impl $Trait for [f32, f64] {
@@ -257,13 +257,13 @@ pub(crate) mod traits {
                 }
             );
             impl_scalar_op2!(
-                impl $Trait for [$($simd),*] {
+                impl $Trait for [$($Simd),*] {
                     fn $f = |a, b| a.$wrapping_f(b),
                     fn $f_bulk = |a, b| a $op b,
                 }
             );
             impl_scalar_op2!(
-                impl $Trait for [$($scalar),*] {
+                impl $Trait for [$($Scalar),*] {
                     fn $f = |a, b| a.$wrapping_f(b),
                 }
             );
@@ -766,9 +766,9 @@ mod tests {
 
         fn check<S: Simd>(simd: S) {
             macro_rules! case {
-                ($kernel:ident, $t:ty, $f:expr) => {
-                    let xs = <$t>::simd_test_values(0);
-                    let what = concat!(stringify!($kernel), " ", stringify!($t));
+                ($kernel:ident, $T:ty, $f:expr) => {
+                    let xs = <$T>::simd_test_values(0);
+                    let what = concat!(stringify!($kernel), " ", stringify!($T));
                     assert_same_elements(
                         $kernel.apply_bulk(xs, &mut Default::default(), simd),
                         |i| $f(xs[i]),
@@ -924,9 +924,9 @@ mod tests {
 
         fn check<S: Simd>(simd: S) {
             macro_rules! case {
-                ($kernel:ident, $t:ty, $f:expr) => {
-                    let (a, b) = (<$t>::simd_test_values(0), <$t>::simd_test_values(5));
-                    let what = concat!(stringify!($kernel), " ", stringify!($t));
+                ($kernel:ident, $T:ty, $f:expr) => {
+                    let (a, b) = (<$T>::simd_test_values(0), <$T>::simd_test_values(5));
+                    let what = concat!(stringify!($kernel), " ", stringify!($T));
                     assert_same_elements(
                         $kernel.apply_bulk(a, b, &mut Default::default(), simd),
                         |i| $f(a[i], b[i]),

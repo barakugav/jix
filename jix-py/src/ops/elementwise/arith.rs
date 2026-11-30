@@ -4,7 +4,7 @@ use pyo3::prelude::*;
 use crate::PyArray;
 use crate::ops::common::{
     CastKind, OpDescriptor, OpFnDescriptor, Operand, Rank, Scalar, broadcast_operands, define_op1,
-    define_op1_desc, define_op1_table, define_op2, define_op2_table, input_into_typed,
+    define_op1_table, define_op2, define_op2_table, dispatch_entries1, input_into_typed,
 };
 use crate::util::IntoAnyDyn;
 
@@ -47,10 +47,10 @@ use crate::util::IntoAnyDyn;
 #[pyo3::pyfunction]
 pub fn negative<'py>(array: &Bound<'py, PyAny>) -> PyResult<PyArray> {
     macro_rules! neg_unsigned {
-        ($ty:ty, $signed:ty) => {
-            OpFnDescriptor::new1::<$ty>(CastKind::None, |[a], _args: ()| {
-                let a = input_into_typed::<$ty>(a);
-                Ok((-a.cast::<$signed>()).into_any_dyn())
+        ($T:ty, $Signed:ty) => {
+            OpFnDescriptor::new1::<$T>(CastKind::None, |[a], _args: ()| {
+                let a = input_into_typed::<$T>(a);
+                Ok((-a.cast::<$Signed>()).into_any_dyn())
             })
         };
     }
@@ -61,15 +61,15 @@ pub fn negative<'py>(array: &Bound<'py, PyAny>) -> PyResult<PyArray> {
             neg_unsigned!(u16, i16),
             neg_unsigned!(u32, i32),
             neg_unsigned!(u64, i64),
-            define_op1_desc!(@one Neg, i8, Safe),
-            define_op1_desc!(@one Neg, i16, Safe),
-            define_op1_desc!(@one Neg, i32, Safe),
-            define_op1_desc!(@one Neg, i64, Safe),
-            define_op1_desc!(@one Neg, f16, Safe),
-            define_op1_desc!(@one Neg, f32, Safe),
-            define_op1_desc!(@one Neg, f64, Safe),
-            define_op1_desc!(@one Neg, Complex<f32>, Safe),
-            define_op1_desc!(@one Neg, Complex<f64>, Safe),
+            dispatch_entries1!(@entry Neg, i8, Safe),
+            dispatch_entries1!(@entry Neg, i16, Safe),
+            dispatch_entries1!(@entry Neg, i32, Safe),
+            dispatch_entries1!(@entry Neg, i64, Safe),
+            dispatch_entries1!(@entry Neg, f16, Safe),
+            dispatch_entries1!(@entry Neg, f32, Safe),
+            dispatch_entries1!(@entry Neg, f64, Safe),
+            dispatch_entries1!(@entry Neg, Complex<f32>, Safe),
+            dispatch_entries1!(@entry Neg, Complex<f64>, Safe),
         ],
     );
     let array = Operand::from_any(array)?;
@@ -231,22 +231,22 @@ define_op1!(
 );
 
 macro_rules! unary_shortcut_desc {
-    (|$x:ident| $f:expr, [$(($a_ty:ty, $b_ty:ty)),* $(,)?]) => {
+    (|$x:ident| $f:expr, [$(($A:ty, $B:ty)),* $(,)?]) => {
         [
             $(
-                crate::ops::common::OpFnDescriptor::new2::<$a_ty, $b_ty>(
+                crate::ops::common::OpFnDescriptor::new2::<$A, $B>(
                     [crate::ops::common::CastKind::Safe; 2],
                     |inputs, _args: ()| {
                         let ($x, _b) =
-                            crate::ops::common::inputs2_into_typed::<$a_ty, $b_ty>(inputs);
+                            crate::ops::common::inputs2_into_typed::<$A, $B>(inputs);
                         { $f }.map(crate::util::IntoAnyDyn::into_any_dyn)
                     },
                 ),
             )*
         ]
     };
-    (|$x:ident| $f:expr, [$($ty:ty),* $(,)?]) => {
-        unary_shortcut_desc!(|$x| $f, [$(($ty, $ty)),*])
+    (|$x:ident| $f:expr, [$($T:ty),* $(,)?]) => {
+        unary_shortcut_desc!(|$x| $f, [$(($T, $T)),*])
     };
 }
 

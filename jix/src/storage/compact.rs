@@ -661,8 +661,8 @@ pub trait CompactArrayMethods {
 }
 
 macro_rules! impl_compact_array_methods {
-    ([$($gen:tt)*] $storage:ty) => {
-        impl<$($gen)*> crate::storage::CompactArrayMethods for crate::Array<$storage> {
+    ([$($gen:tt)*] $S:ty) => {
+        impl<$($gen)*> crate::storage::CompactArrayMethods for crate::Array<$S> {
             #[inline]
             fn block_shape(&self) -> &[crate::storage::BlockSize] {
                 self.storage.0.block_shape()

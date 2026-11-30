@@ -365,11 +365,11 @@ mod tests {
     use crate::util::buf_pool::BufferPool;
 
     macro_rules! test_roundtrip {
-        ($ty:ty, $fn_name:ident) => {
+        ($T:ty, $fn_name:ident) => {
             #[test]
             fn $fn_name() {
-                crate::codec::filter::tests::run_bytes_proptest::<$ty>(|data| {
-                    crate::codec::filter::tests::test_roundtrip::<BitShuffleFilter, $ty>(data);
+                crate::codec::filter::tests::run_bytes_proptest::<$T>(|data| {
+                    crate::codec::filter::tests::test_roundtrip::<BitShuffleFilter, $T>(data);
                 });
             }
         };
@@ -484,11 +484,11 @@ mod tests {
     }
 
     macro_rules! test_agrees_with_trivial {
-        ($ty:ty, $fn_name:ident) => {
+        ($T:ty, $fn_name:ident) => {
             #[test]
             fn $fn_name() {
-                crate::codec::filter::tests::run_bytes_proptest::<$ty>(|data| {
-                    test_agrees_with_trivial::<$ty>(data);
+                crate::codec::filter::tests::run_bytes_proptest::<$T>(|data| {
+                    test_agrees_with_trivial::<$T>(data);
                 });
             }
         };

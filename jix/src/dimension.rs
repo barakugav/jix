@@ -228,12 +228,12 @@ impl<const NDIM: usize> Dim<NDIM> {
 macro_rules! impl_dim {
     (
         $dim:literal,
-        $(nd_dim = $nd_dim:ty,)?
-        index = { $index:ty, |$to_index_in:ident| $to_index:expr }
+        $(nd_dim = $NdDim:ty,)?
+        index = { $Index:ty, |$to_index_in:ident| $to_index:expr }
     ) => {
         impl Dimension for Dim<$dim> {
             const NDIM: Option<usize> = Some($dim);
-            type Index<'a> = $index;
+            type Index<'a> = $Index;
             type Vec<T> = [T; $dim];
 
             #[inline(always)]
@@ -278,7 +278,7 @@ macro_rules! impl_dim {
             }
         }
         impl ndarray::IntoDimension for Dim<$dim> {
-            type Dim = crate::util::or_else!($({ $nd_dim })? or { ndarray::Dim<[usize; $dim]> });
+            type Dim = crate::util::or_else!($({ $NdDim })? or { ndarray::Dim<[usize; $dim]> });
 
             #[inline(always)]
             fn into_dimension(self) -> Self::Dim {
@@ -425,7 +425,7 @@ macro_rules! impl_into_dimension_tuple {
 
     (@count ) => { 0 };
     (@count $head:tt $($tail:tt)*) => { 1 + impl_into_dimension_tuple!(@count $($tail)*) };
-    (@replace $_t:tt $sub:ty) => { $sub };
+    (@replace $_t:tt $T:ty) => { $T };
 }
 
 impl IntoDimension for () {

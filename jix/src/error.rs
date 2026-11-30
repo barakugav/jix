@@ -105,19 +105,19 @@ impl std::error::Error for Error {
 pub(crate) type Result<T, E = Error> = std::result::Result<T, E>;
 
 macro_rules! error {
-    ($kind:ident, $($arg:tt)*) => {
-        crate::Error::new(crate::error::ErrorKind::$kind, format!($($arg)*))
+    ($Kind:ident, $($arg:tt)*) => {
+        crate::Error::new(crate::error::ErrorKind::$Kind, format!($($arg)*))
     };
 }
 macro_rules! bail {
-    ($kind:ident, $($arg:tt)*) => {
-        return Err(crate::error::error!($kind, $($arg)*))
+    ($Kind:ident, $($arg:tt)*) => {
+        return Err(crate::error::error!($Kind, $($arg)*))
     };
 }
 macro_rules! ensure {
-    ($cond:expr, $kind:ident, $($arg:tt)*) => {
+    ($cond:expr, $Kind:ident, $($arg:tt)*) => {
         if !$cond {
-            crate::error::bail!($kind, $($arg)*);
+            crate::error::bail!($Kind, $($arg)*);
         }
     };
 }

@@ -1326,12 +1326,12 @@ macro_rules! define_reduction_op {
     (
         $(#[$meta:meta])*
         $Op:ident,
-        $Kernel:ident $( { $($extra_arg:ident: $extra_ty:ty),+ $(,)? } )?,
+        $Kernel:ident $( { $($extra_arg:ident: $Extra:ty),+ $(,)? } )?,
         where { $($where_:tt)+ }
-        output = $output_ty:ty,
+        output = $Output:ty,
         single_dim $(,)?
     ) => {
-        struct $Kernel { $($($extra_arg: $extra_ty),+)? }
+        struct $Kernel { $($($extra_arg: $Extra),+)? }
 
         $(#[$meta])*
         pub struct $Op<S>(crate::ops::reduction::common::ReductionOp<S, $Kernel>)
@@ -1343,13 +1343,13 @@ macro_rules! define_reduction_op {
             $($where_)+
         {
             #[doc = concat!("Constructs a [`", stringify!($Op), "`] storage. See the struct docs for semantics and examples.")]
-            pub fn new(array: S, dim: usize $($(, $extra_arg: $extra_ty)+)?) -> crate::error::Result<Self> {
+            pub fn new(array: S, dim: usize $($(, $extra_arg: $Extra)+)?) -> crate::error::Result<Self> {
                 let kernel = $Kernel { $($($extra_arg,)+)? };
                 Ok(Self(crate::ops::reduction::common::ReductionOp::new(array, kernel, &[dim])?))
             }
 
             #[doc = concat!("Constructs an array with [`", stringify!($Op), "`] storage. See the storage struct docs for semantics and examples.")]
-            pub fn new_array(array: crate::Array<S>, dim: usize $($(, $extra_arg: $extra_ty)+)?) -> crate::error::Result<crate::Array<Self>> {
+            pub fn new_array(array: crate::Array<S>, dim: usize $($(, $extra_arg: $Extra)+)?) -> crate::error::Result<crate::Array<Self>> {
                 Self::new(array.into_storage(), dim $($(, $extra_arg)+)?).map(crate::Array::from_storage)
             }
         }
@@ -1363,7 +1363,7 @@ macro_rules! define_reduction_op {
         where
             $($where_)+
         {
-            type ElementType = $output_ty;
+            type ElementType = $Output;
             crate::storage::impl_array_storage_forward!(<S>);
 
             fn info(&self) -> ArrayStorageInfo<'_> {
@@ -1377,11 +1377,11 @@ macro_rules! define_reduction_op {
     (
         $(#[$meta:meta])*
         $Op:ident,
-        $Kernel:ident $( { $($extra_arg:ident: $extra_ty:ty),+ $(,)? } )?,
+        $Kernel:ident $( { $($extra_arg:ident: $Extra:ty),+ $(,)? } )?,
         where { $($where_:tt)+ }
-        output = $output_ty:ty $(,)?
+        output = $Output:ty $(,)?
     ) => {
-        struct $Kernel { $($($extra_arg: $extra_ty),+)? }
+        struct $Kernel { $($($extra_arg: $Extra),+)? }
 
         $(#[$meta])*
         pub struct $Op<S: crate::StorageBase>(crate::ops::reduction::common::ReductionOp<S, $Kernel>);
@@ -1391,13 +1391,13 @@ macro_rules! define_reduction_op {
             $($where_)+
         {
             #[doc = concat!("Constructs a [`", stringify!($Op), "`] storage. See the struct docs for semantics and examples.")]
-            pub fn new(array: S, dims: impl crate::ops::DimsArg $($(, $extra_arg: $extra_ty)+)?) -> crate::error::Result<Self> {
+            pub fn new(array: S, dims: impl crate::ops::DimsArg $($(, $extra_arg: $Extra)+)?) -> crate::error::Result<Self> {
                 let kernel = $Kernel { $($($extra_arg,)+)? };
                 Ok(Self(crate::ops::reduction::common::ReductionOp::new(array, kernel, dims)?))
             }
 
             #[doc = concat!("Constructs an array with [`", stringify!($Op), "`] storage. See the storage struct docs for semantics and examples.")]
-            pub fn new_array(array: crate::Array<S>, dims: impl crate::ops::DimsArg $($(, $extra_arg: $extra_ty)+)?) -> crate::error::Result<crate::Array<Self>> {
+            pub fn new_array(array: crate::Array<S>, dims: impl crate::ops::DimsArg $($(, $extra_arg: $Extra)+)?) -> crate::error::Result<crate::Array<Self>> {
                 Self::new(array.into_storage(), dims $($(, $extra_arg)+)?).map(crate::Array::from_storage)
             }
         }
@@ -1411,7 +1411,7 @@ macro_rules! define_reduction_op {
         where
             $($where_)+
         {
-            type ElementType = $output_ty;
+            type ElementType = $Output;
             crate::storage::impl_array_storage_forward!(<S>);
 
             fn info(&self) -> ArrayStorageInfo<'_> {
@@ -1431,12 +1431,12 @@ macro_rules! define_array_reduction_method {
     (
         $method:ident: $Op:ident,
         where { $($where_:tt)+ }
-        $(, extra_args = ($($extra_arg:ident: $extra_ty:ty),*))?,
+        $(, extra_args = ($($extra_arg:ident: $Extra:ty),*))?,
         single_dim $(,)?
     ) => {
         #[doc = concat!("Applies the [`", stringify!($Op), "`] operation, see the op struct docs for details.")]
         #[track_caller]
-        pub fn $method(self, dim: usize $($(, $extra_arg: $extra_ty)*)?) -> crate::Array<$Op<S>>
+        pub fn $method(self, dim: usize $($(, $extra_arg: $Extra)*)?) -> crate::Array<$Op<S>>
         where $($where_)+
         {
             $Op::new_array(self, dim $($(, $extra_arg)*)?).unwrap()
@@ -1447,12 +1447,12 @@ macro_rules! define_array_reduction_method {
     (
         $method:ident: $Op:ident,
         where { $($where_:tt)+ }
-        $(, extra_args = ($($extra_arg:ident: $extra_ty:ty),*))?
+        $(, extra_args = ($($extra_arg:ident: $Extra:ty),*))?
         $(,)?
     ) => {
         #[doc = concat!("Applies the [`", stringify!($Op), "`] operation, see the op struct docs for details.")]
         #[track_caller]
-        pub fn $method(self, dim: impl DimsArg $($(, $extra_arg: $extra_ty)*)?) -> crate::Array<$Op<S>>
+        pub fn $method(self, dim: impl DimsArg $($(, $extra_arg: $Extra)*)?) -> crate::Array<$Op<S>>
         where
             $($where_)+
         {
@@ -1514,8 +1514,8 @@ pub(crate) mod tests {
     /// Implements [`ReductionCompare`] with exact comparison, see
     /// [`assert_array_matches`](crate::util::assert_array_matches).
     macro_rules! reduction_compare_exact {
-        ($($t:ty),* $(,)?) => {$(
-            impl ReductionCompare for $t {
+        ($($T:ty),* $(,)?) => {$(
+            impl ReductionCompare for $T {
                 fn assert_matches<S: crate::StorageBase>(actual: &Array<S>, expected: &ArrayD<Self>) {
                     crate::util::assert_array_matches(actual, expected);
                 }

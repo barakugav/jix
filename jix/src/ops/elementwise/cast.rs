@@ -37,15 +37,15 @@ pub(crate) mod traits {
     }
 
     macro_rules! impl_cast {
-        ($src_type:ident => $dst_type:ident, bulk=$bulk:tt) => {
-            impl Cast<$dst_type> for $src_type {
+        ($Src:ident => $Dst:ident, bulk=$bulk:tt) => {
+            impl Cast<$Dst> for $Src {
                 #[inline(always)]
-                fn cast(self) -> $dst_type {
+                fn cast(self) -> $Dst {
                     #![allow(clippy::redundant_locals)]
-                    impl_cast!(@scalar $src_type => $dst_type, self)
+                    impl_cast!(@scalar $Src => $Dst, self)
                 }
 
-                impl_cast!(@bulk $src_type => $dst_type, bulk=$bulk);
+                impl_cast!(@bulk $Src => $Dst, bulk=$bulk);
             }
         };
 
@@ -54,10 +54,10 @@ pub(crate) mod traits {
         (@scalar f64 => f16, $value:expr) => { f16::from_f64($value) };
         //   f16 -> f32 -> f64 is correct but may be slower;  prefer to_f64
         (@scalar f16 => f64, $value:expr) => { ($value).to_f64() };
-        (@scalar $src_type:ident => $dst_type:ident, $value:expr) => {{
+        (@scalar $Src:ident => $Dst:ident, $value:expr) => {{
             let value = $value;
-            let value = impl_cast!(@scalar_from $src_type, value);
-            let value = impl_cast!(@scalar_to $dst_type, value);
+            let value = impl_cast!(@scalar_from $Src, value);
+            let value = impl_cast!(@scalar_to $Dst, value);
             value
         }};
         (@scalar_from bool8,       $value:expr) => { bool::from($value) as i8 };
@@ -70,8 +70,8 @@ pub(crate) mod traits {
         (@scalar_to   f16,         $value:expr) => { f16::from_f32(($value) as f32) };
         (@scalar_to   $type:ident, $value:expr) => { ($value) as $type };
 
-        (@bulk $src_type:ident => $dst_type:ident, bulk=("disabled")) => {};
-        (@bulk $src_type:ident => $dst_type:ident,
+        (@bulk $Src:ident => $Dst:ident, bulk=("disabled")) => {};
+        (@bulk $Src:ident => $Dst:ident,
             bulk=([$($step:ident $(($T:ident))?),*] $(only_on($($level:ident)|+))?)
         ) => {
             #[inline(always)]
@@ -79,7 +79,7 @@ pub(crate) mod traits {
             fn cast_bulk<const N: usize, S: fearless_simd::Simd>(
                 xs: [Self; N],
                 simd: S,
-            ) -> [$dst_type; N] {
+            ) -> [$Dst; N] {
                 #[allow(unused_imports)]
                 use {
                     crate::util::ArrayExt,
@@ -88,16 +88,16 @@ pub(crate) mod traits {
                 };
                 $(
                     if !matches!(simd::simd_level(simd), $(simd::SimdLevel::$level)|+) {
-                        return xs.map_inline(#[inline(always)] |x| <Self as Cast<$dst_type>>::cast(x));
+                        return xs.map_inline(#[inline(always)] |x| <Self as Cast<$Dst>>::cast(x));
                     }
                 )?
                 simd::map_vectors_different_width::<
-                    $src_type, $dst_type,
+                    $Src, $Dst,
                     N,
                     { 1 $(* impl_cast!(@vectors_in $step))* },
                     { 1 $(* impl_cast!(@vectors_out $step))* },
                     S,
-                >(xs, #[inline(always)] |x| <Self as Cast<$dst_type>>::cast(x), #[inline(always)] |v| {
+                >(xs, #[inline(always)] |x| <Self as Cast<$Dst>>::cast(x), #[inline(always)] |v| {
                     $(let v = impl_cast!(@step $step $(($T))?, v);)*
                     v
                 }, simd)
@@ -123,11 +123,11 @@ pub(crate) mod traits {
         // TODO much faster: self.to_bits() & 0x7fff != 0
         (f16) => { impl_cast!(f16 => bool8, bulk=("disabled")); };
         (bool8) => { impl_cast!(bool8 => bool8, bulk=("disabled")); };
-        ($src_type:ident) => {
-            impl Cast<bool8> for $src_type {
+        ($Src:ident) => {
+            impl Cast<bool8> for $Src {
                 #[inline(always)]
                 fn cast(self) -> bool8 {
-                    bool8::from(self != (0 as $src_type))
+                    bool8::from(self != (0 as $Src))
                 }
 
                 #[inline(always)]
@@ -136,8 +136,8 @@ pub(crate) mod traits {
                     simd: S,
                 ) -> [bool8; N] {
                     use fearless_simd::SimdBase;
-                    type V<S> = <$src_type as simd::SimdElementExt>::V<S>;
-                    let zero = <V<S> as SimdBase<S>>::splat(simd, 0 as $src_type);
+                    type V<S> = <$Src as simd::SimdElementExt>::V<S>;
+                    let zero = <V<S> as SimdBase<S>>::splat(simd, 0 as $Src);
                     crate::scalar::simd::map_vectors_to_bools::<Self, N, S>(
                         xs,
                         #[inline(always)] |x| <Self as Cast<bool8>>::cast(x),
@@ -150,41 +150,41 @@ pub(crate) mod traits {
     }
 
     macro_rules! impl_cast_num {
-        ($src_type:ident {
+        ($Src:ident {
             $(
-                $($dst_type:ident),+:
+                $($Dst:ident),+:
                     bulk=$bulk:tt $(only_on($($level:ident)|+))?;
             )*
         }) => {
             $(impl_cast_num!(
-                @group $src_type, [$($dst_type),+],
+                @group $Src, [$($Dst),+],
                 bulk=($bulk $(only_on($($level)|+))?));
             )*
 
             #[cfg(feature = "half")]
-            impl_cast!($src_type => f16, bulk=("disabled"));
+            impl_cast!($Src => f16, bulk=("disabled"));
 
-            impl_cast_to_bool!($src_type);
+            impl_cast_to_bool!($Src);
 
             #[cfg(all(feature = "half", feature = "num-complex"))]
-            impl_cast_num!(@impl_to_complex, $src_type, Complex<f16>);
+            impl_cast_num!(@impl_to_complex, $Src, Complex<f16>);
             #[cfg(feature = "num-complex")]
-            impl_cast_num!(@impl_to_complex, $src_type, Complex<f32>);
+            impl_cast_num!(@impl_to_complex, $Src, Complex<f32>);
             #[cfg(feature = "num-complex")]
-            impl_cast_num!(@impl_to_complex, $src_type, Complex<f64>);
+            impl_cast_num!(@impl_to_complex, $Src, Complex<f64>);
         };
 
-        (@group $src_type:ident, [$($dst_type:ident),+], bulk=$bulk:tt) => {
-            $(impl_cast!($src_type => $dst_type, bulk=$bulk);)+
+        (@group $Src:ident, [$($Dst:ident),+], bulk=$bulk:tt) => {
+            $(impl_cast!($Src => $Dst, bulk=$bulk);)+
         };
 
-        (@impl_to_complex, $src_type:ident, Complex<$dst_type:ident>) => {
-            impl Cast<Complex<$dst_type>> for $src_type {
+        (@impl_to_complex, $Src:ident, Complex<$Dst:ident>) => {
+            impl Cast<Complex<$Dst>> for $Src {
                 #[inline(always)]
-                fn cast(self) -> Complex<$dst_type> {
+                fn cast(self) -> Complex<$Dst> {
                     Complex {
-                        re: <_ as crate::scalar::Cast<$dst_type>>::cast(self),
-                        im: <_ as crate::scalar::Cast<$dst_type>>::cast(0.0),
+                        re: <_ as crate::scalar::Cast<$Dst>>::cast(self),
+                        im: <_ as crate::scalar::Cast<$Dst>>::cast(0.0),
                     }
                 }
             }
@@ -283,13 +283,13 @@ pub(crate) mod traits {
 
     #[cfg(feature = "num-complex")]
     macro_rules! impl_cast_complex_to_complex {
-        ($src_type:ident, $dst_type:ident) => {
-            impl Cast<Complex<$dst_type>> for Complex<$src_type> {
+        ($Src:ident, $Dst:ident) => {
+            impl Cast<Complex<$Dst>> for Complex<$Src> {
                 #[inline(always)]
-                fn cast(self) -> Complex<$dst_type> {
+                fn cast(self) -> Complex<$Dst> {
                     Complex {
-                        re: <_ as crate::scalar::Cast<$dst_type>>::cast(self.re),
-                        im: <_ as crate::scalar::Cast<$dst_type>>::cast(self.im),
+                        re: <_ as crate::scalar::Cast<$Dst>>::cast(self.re),
+                        im: <_ as crate::scalar::Cast<$Dst>>::cast(self.im),
                     }
                 }
             }
@@ -297,13 +297,13 @@ pub(crate) mod traits {
     }
     #[cfg(feature = "num-complex")]
     macro_rules! impl_cast_complex {
-        ($src_type:ident) => {
+        ($Src:ident) => {
             #[cfg(feature = "half")]
-            impl_cast_complex_to_complex!($src_type, f16);
-            impl_cast_complex_to_complex!($src_type, f32);
-            impl_cast_complex_to_complex!($src_type, f64);
+            impl_cast_complex_to_complex!($Src, f16);
+            impl_cast_complex_to_complex!($Src, f32);
+            impl_cast_complex_to_complex!($Src, f64);
 
-            impl Cast<bool8> for Complex<$src_type> {
+            impl Cast<bool8> for Complex<$Src> {
                 #[inline(always)]
                 fn cast(self) -> bool8 {
                     bool8::from(
@@ -524,24 +524,24 @@ mod tests {
                 }
             }
         };
-        (bool8 => $dst:ty) => {
-            impl CastTo<$dst> for bool8 {
-                fn cast_to(self) -> $dst {
-                    bool::from(self) as i8 as $dst
+        (bool8 => $Dst:ty) => {
+            impl CastTo<$Dst> for bool8 {
+                fn cast_to(self) -> $Dst {
+                    bool::from(self) as i8 as $Dst
                 }
             }
         };
-        ($src:ty => bool8) => {
-            impl CastTo<bool8> for $src {
+        ($Src:ty => bool8) => {
+            impl CastTo<bool8> for $Src {
                 fn cast_to(self) -> bool8 {
-                    bool8::from(self != (0 as $src))
+                    bool8::from(self != (0 as $Src))
                 }
             }
         };
-        ($src:ty => $dst:ty) => {
-            impl CastTo<$dst> for $src {
-                fn cast_to(self) -> $dst {
-                    self as $dst
+        ($Src:ty => $Dst:ty) => {
+            impl CastTo<$Dst> for $Src {
+                fn cast_to(self) -> $Dst {
+                    self as $Dst
                 }
             }
         };
@@ -568,8 +568,8 @@ mod tests {
         use super::*;
         // f16 cannot use `as` for conversions; go through f32
         macro_rules! impl_cast_to_f16 {
-        ($($src:ty),+) => {
-            $(impl CastTo<f16> for $src {
+        ($($Src:ty),+) => {
+            $(impl CastTo<f16> for $Src {
                 fn cast_to(self) -> f16 { f16::from_f32(self as f32) }
             })+
         }
@@ -586,9 +586,9 @@ mod tests {
             }
         }
         macro_rules! impl_cast_from_f16 {
-            ($($dst:ty),+) => {
-                $(impl CastTo<$dst> for f16 {
-                    fn cast_to(self) -> $dst { self.to_f32() as $dst }
+            ($($Dst:ty),+) => {
+                $(impl CastTo<$Dst> for f16 {
+                    fn cast_to(self) -> $Dst { self.to_f32() as $Dst }
                 })+
             }
         }
@@ -640,18 +640,18 @@ mod tests {
     // One proptest function per (src -> dst) cast pair: random shape, random block shape,
     // full read + random sub-range reads via assert_array_matches.
     macro_rules! test_cast_pair {
-        ($src:ty, $dst:ty) => {
+        ($Src:ty, $Dst:ty) => {
             paste::paste! {
                 proptest::proptest! {
                     #[test]
-                    fn [<cast_ $src:lower _to_ $dst:lower>](
-                        (nd, za) in crate::util::array_strategy_from_shape::<$src>(
+                    fn [<cast_ $Src:lower _to_ $Dst:lower>](
+                        (nd, za) in crate::util::array_strategy_from_shape::<$Src>(
                             crate::util::shape_strategy(),
-                            <$src as crate::util::ScalarStrategy>::any_strategy(),
+                            <$Src as crate::util::ScalarStrategy>::any_strategy(),
                         )
                     ) {
-                        let result = za.cast::<$dst>();
-                        let expected = nd.mapv(|x| CastTo::<$dst>::cast_to(x));
+                        let result = za.cast::<$Dst>();
+                        let expected = nd.mapv(|x| CastTo::<$Dst>::cast_to(x));
                         crate::util::assert_array_matches(&result, &expected);
                     }
                 }

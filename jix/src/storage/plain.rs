@@ -833,9 +833,9 @@ pub trait PlainArrayMethods {
 }
 
 macro_rules! impl_plain_array_methods {
-    ([$($gen:tt)*] $storage:ty, $element_type:ty $(, .$field:tt)?) => {
-        impl<$($gen)*> crate::storage::PlainArrayMethods for crate::Array<$storage> {
-            type ElementType = $element_type;
+    ([$($gen:tt)*] $S:ty, $ET:ty $(, .$field:tt)?) => {
+        impl<$($gen)*> crate::storage::PlainArrayMethods for crate::Array<$S> {
+            type ElementType = $ET;
 
             #[inline]
             fn as_ptr(&self) -> *const u8 {

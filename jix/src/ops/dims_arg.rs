@@ -118,7 +118,7 @@ macro_rules! impl_dims_tuple {
         }
     };
 
-    (@replace $_t:tt $sub:ty) => { $sub };
+    (@replace $_t:tt $T:ty) => { $T };
     (@count ) => { 0 };
     (@count $head:tt $($tail:tt)*) => { 1 + impl_dims_tuple!(@count $($tail)*) };
 }

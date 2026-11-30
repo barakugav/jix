@@ -357,13 +357,13 @@ macro_rules! define_array_op2_method {
             $Op::new_array(self, other).unwrap()
         }
     };
-    ($method:ident : $Op:ident, $($Trait:ident)::+, fixed_rhs_type = $rhs_type:ty) => {
+    ($method:ident : $Op:ident, $($Trait:ident)::+, fixed_rhs_type = $Rhs:ty) => {
         #[doc = concat!("Applies the [`", stringify!($Op), "`] operation, see the op struct docs for details.")]
         #[track_caller]
         pub fn $method<S2>(self, other: crate::Array<S2>) -> crate::Array<$Op<S, S2>>
         where
             S: crate::Storage,
-            S2: crate::Storage<Item = $rhs_type>,
+            S2: crate::Storage<Item = $Rhs>,
             S::Item: $($Trait)::+<Output: crate::dtype::Dtyped>,
         {
             $Op::new_array(self, other).unwrap()

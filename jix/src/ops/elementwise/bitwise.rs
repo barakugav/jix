@@ -178,11 +178,11 @@ pub(crate) mod traits {
     // A negative count reinterpreted unsigned is past every bit width: LLVM vectorizes that test
     // better than a `try_from` of the signed count (up to 37% faster for `i8`).
     macro_rules! impl_shift_count {
-        ($($t:ty => $u:ty),*) => {$(
-            impl ShiftCount for $t {
+        ($($T:ty => $U:ty),*) => {$(
+            impl ShiftCount for $T {
                 #[inline(always)]
                 fn shift_count(self) -> u32 {
-                    (self as $u).try_into().unwrap_or(u32::MAX)
+                    (self as $U).try_into().unwrap_or(u32::MAX)
                 }
             }
         )*};
@@ -567,14 +567,14 @@ mod tests {
 
         fn check<S: Simd>(simd: S) {
             macro_rules! case {
-                ($kernel:ident, $ta:ty, $tb:ty, $f:expr) => {
-                    let (a, b) = (<$ta>::simd_test_values(0), <$tb>::simd_test_values(5));
+                ($kernel:ident, $A:ty, $B:ty, $f:expr) => {
+                    let (a, b) = (<$A>::simd_test_values(0), <$B>::simd_test_values(5));
                     let what = concat!(
                         stringify!($kernel),
                         " ",
-                        stringify!($ta),
+                        stringify!($A),
                         " ",
-                        stringify!($tb)
+                        stringify!($B)
                     );
                     assert_same_elements(
                         $kernel.apply_bulk(a, b, &mut Default::default(), simd),
@@ -584,9 +584,9 @@ mod tests {
                 };
             }
             macro_rules! case1 {
-                ($kernel:ident, $t:ty, $f:expr) => {
-                    let xs = <$t>::simd_test_values(0);
-                    let what = concat!(stringify!($kernel), " ", stringify!($t));
+                ($kernel:ident, $T:ty, $f:expr) => {
+                    let xs = <$T>::simd_test_values(0);
+                    let what = concat!(stringify!($kernel), " ", stringify!($T));
                     assert_same_elements(
                         $kernel.apply_bulk(xs, &mut Default::default(), simd),
                         |i| $f(xs[i]),
@@ -611,11 +611,11 @@ mod tests {
                 ($kernel:ident, $f:ident) => {
                     shifts!(@width $kernel, $f, i32, u32);
                 };
-                (@width $kernel:ident, $f:ident, $i:ty, $u:ty) => {
-                    case!($kernel, $i, $i, |x: $i, y: $i| x.$f(y as u32));
-                    case!($kernel, $i, $u, |x: $i, y: $u| x.$f(y as u32));
-                    case!($kernel, $u, $u, |x: $u, y: $u| x.$f(y as u32));
-                    case!($kernel, $u, $i, |x: $u, y: $i| x.$f(y as u32));
+                (@width $kernel:ident, $f:ident, $I:ty, $U:ty) => {
+                    case!($kernel, $I, $I, |x: $I, y: $I| x.$f(y as u32));
+                    case!($kernel, $I, $U, |x: $I, y: $U| x.$f(y as u32));
+                    case!($kernel, $U, $U, |x: $U, y: $U| x.$f(y as u32));
+                    case!($kernel, $U, $I, |x: $U, y: $I| x.$f(y as u32));
                 };
             }
             simd.vectorize(|| {
@@ -623,8 +623,8 @@ mod tests {
                 ints!(case!(BitOrKernel, |x, y| x | y));
                 ints!(case!(BitXorKernel, |x, y| x ^ y));
                 macro_rules! not {
-                    ($kernel:ident, $t:ty, $_t:ty, $f:expr) => {
-                        case1!($kernel, $t, |x: $t| !x)
+                    ($kernel:ident, $T:ty, $_T:ty, $f:expr) => {
+                        case1!($kernel, $T, |x: $T| !x)
                     };
                 }
                 ints!(not!(NotKernel, ()));
@@ -677,17 +677,17 @@ mod tests {
         use crate::scalar::{Shl, Shr};
 
         macro_rules! check {
-            ([$($ta:ty),*], $tbs:tt) => {$(check!(@a $ta, $tbs);)*};
-            (@a $ta:ty, [$($tb:ty),*]) => {$(
-                let bits = <$ta>::BITS as i128;
-                for a in [0, 1, 5, <$ta>::MAX, <$ta>::MIN, <$ta>::MAX / 3] {
+            ([$($A:ty),*], $tbs:tt) => {$(check!(@a $A, $tbs);)*};
+            (@a $A:ty, [$($B:ty),*]) => {$(
+                let bits = <$A>::BITS as i128;
+                for a in [0, 1, 5, <$A>::MAX, <$A>::MIN, <$A>::MAX / 3] {
                     for n in [0, 1, bits - 1, bits, bits + 1, 63, 64, 100, -1, -64, 1 << 32] {
-                        let Ok(b) = <$tb>::try_from(n) else { continue };
+                        let Ok(b) = <$B>::try_from(n) else { continue };
                         let shifts = (0..bits).contains(&n);
                         let shl = if shifts { a << n } else { 0 };
                         let sign = if (a as i128) < 0 { !0 } else { 0 };
                         let shr = if shifts { a >> n } else { sign };
-                        let what = format!("{a}: {} by {b}: {}", stringify!($ta), stringify!($tb));
+                        let what = format!("{a}: {} by {b}: {}", stringify!($A), stringify!($B));
                         assert_eq!(Shl::shl(a, b), shl, "<< {what}");
                         assert_eq!(Shr::shr(a, b), shr, ">> {what}");
                     }

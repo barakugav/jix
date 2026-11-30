@@ -71,14 +71,14 @@ pub(crate) fn cast_impl(array: ArrayAny, dtype: &Dtype) -> PyResult<ArrayAny> {
     }
 
     macro_rules! cast_typed {
-        ($array:ident, $dst_type:ty) => {{
-            let array = jix_core::ops::Cast::<_, $dst_type>::new_array($array);
+        ($array:ident, $Dst:ty) => {{
+            let array = jix_core::ops::Cast::<_, $Dst>::new_array($array);
             array.map(|arr| arr.into_any_dyn())
         }};
     }
     macro_rules! cast_num {
-        ($src_type:ty) => {{
-            let array = array.into_typed::<$src_type>().unwrap();
+        ($Src:ty) => {{
+            let array = array.into_typed::<$Src>().unwrap();
             match dst {
                 ScalarKind::I8 => cast_typed!(array, i8),
                 ScalarKind::I16 => cast_typed!(array, i16),
@@ -98,8 +98,8 @@ pub(crate) fn cast_impl(array: ArrayAny, dtype: &Dtype) -> PyResult<ArrayAny> {
         }};
     }
     macro_rules! cast_complex {
-        ($src_type:ty) => {{
-            let array = array.into_typed::<$src_type>().unwrap();
+        ($Src:ty) => {{
+            let array = array.into_typed::<$Src>().unwrap();
             match dst {
                 ScalarKind::I8
                 | ScalarKind::I16

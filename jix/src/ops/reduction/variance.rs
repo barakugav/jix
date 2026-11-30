@@ -75,18 +75,18 @@ pub(crate) mod traits {
     }
     macro_rules! impl_variance {
         (
-            $item_ty:ty => $output_ty:ty,
-            MeanT = $mean_ty:ty,
+            $Item:ty => $Output:ty,
+            MeanT = $Mean:ty,
             is_complex = $is_complex:ident,
         ) => {
-            impl Variance for $item_ty {
-                type Output = $output_ty;
-                type State = VarianceState<$mean_ty>;
+            impl Variance for $Item {
+                type Output = $Output;
+                type State = VarianceState<$Mean>;
 
                 #[inline(always)]
                 fn init() -> Self::State {
                     VarianceState {
-                        mean: <i32 as crate::scalar::Cast<$mean_ty>>::cast(0),
+                        mean: <i32 as crate::scalar::Cast<$Mean>>::cast(0),
                         m2: 0.0,
                         count: 0,
                     }
@@ -94,7 +94,7 @@ pub(crate) mod traits {
                 #[inline(always)]
                 fn update(mut state: Self::State, item: Self) -> Self::State {
                     state.count += 1;
-                    let x = <_ as crate::scalar::Cast<$mean_ty>>::cast(item);
+                    let x = <_ as crate::scalar::Cast<$Mean>>::cast(item);
                     let delta = x - state.mean;
                     state.mean += delta / state.count as f64;
                     let delta2 = x - state.mean;
@@ -108,7 +108,7 @@ pub(crate) mod traits {
                     simd: S,
                 ) -> [Self::State; N] {
                     use crate::util::array_from_fn_inline;
-                    let x = items.map_inline(#[inline(always)] |x| <_ as crate::scalar::Cast<$mean_ty>>::cast(x));
+                    let x = items.map_inline(#[inline(always)] |x| <_ as crate::scalar::Cast<$Mean>>::cast(x));
                     let count = states.map_inline(#[inline(always)] |s| s.count + 1);
                     let count_f = count.map_inline(#[inline(always)] |c| c as f64);
                     let old_mean = states.map_inline(#[inline(always)] |s| s.mean);
@@ -138,7 +138,7 @@ pub(crate) mod traits {
                     // deviation of the means (real: delta^2; complex: |delta|^2).
                     let delta = b.mean - a.mean;
                     let delta_b = delta
-                        * <f64 as crate::scalar::Cast<$mean_ty>>::cast(nb as f64 / n as f64);
+                        * <f64 as crate::scalar::Cast<$Mean>>::cast(nb as f64 / n as f64);
                     let mean = a.mean + delta_b;
                     let m2 = a.m2
                         + b.m2

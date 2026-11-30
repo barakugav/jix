@@ -1800,17 +1800,17 @@ pub(crate) fn resolve_array_params(
         )));
     }
     macro_rules! extract_arg {
-        ($key:expr, $ty:ty) => {
+        ($key:expr, $T:ty) => {
             kwargs
                 .remove($key)
                 .and_then(|v| {
                     let v = v.bind(py);
                     (!v.is_none()).then(|| {
-                        v.extract::<$ty>().map_err(|e| {
+                        v.extract::<$T>().map_err(|e| {
                             PyTypeError::new_err(format!(
                                 "{} must be of type {}: {e}",
                                 $key,
-                                stringify!($ty)
+                                stringify!($T)
                             ))
                         })
                     })

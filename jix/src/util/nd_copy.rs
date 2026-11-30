@@ -744,11 +744,11 @@ mod tests {
     // matrix. One dtype is tested per distinct `scalar_fn` specialization - dtypes that share a
     // byte layout (e.g. `i32`/`f32` both hit the `u32` path) would exercise identical copy code.
     macro_rules! copy_tests {
-        ( $( $(#[$m:meta])* $name:ident : $ty:ty ),* $(,)? ) => {
+        ( $( $(#[$m:meta])* $name:ident : $T:ty ),* $(,)? ) => {
             $( paste::paste! {
                 $(#[$m])*
                 #[test]
-                fn [<copy_ $name>]() { check_all_dims::<$ty>(); }
+                fn [<copy_ $name>]() { check_all_dims::<$T>(); }
             } )*
         };
     }

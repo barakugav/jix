@@ -580,14 +580,14 @@ mod tests {
     // full reads, and random sub-range reads via assert_array_matches.
     // The condition, x, and y arrays all share the same random shape.
     macro_rules! test_select_dtype {
-        ($dtype:ty) => {
+        ($T:ty) => {
             paste::paste! {
                 proptest::proptest! {
                     #[test]
-                    fn [<select_ $dtype>](
-                        (nd_cond, nd_x, nd_y, za_cond, za_x, za_y) in strategy2::<$dtype>()
+                    fn [<select_ $T>](
+                        (nd_cond, nd_x, nd_y, za_cond, za_x, za_y) in strategy2::<$T>()
                     ) {
-                        let expected_vals: Vec<$dtype> = nd_cond
+                        let expected_vals: Vec<$T> = nd_cond
                             .iter()
                             .zip(nd_x.iter().zip(nd_y.iter()))
                             .map(|(&c, (&xi, &yi))| if c.into() { xi } else { yi })
@@ -973,17 +973,17 @@ mod tests {
     // all-operands-contiguous, so each width is checked in all three interesting destination
     // layouts: contiguous+aligned, strided (gap) and contiguous-but-unaligned.
     macro_rules! test_select_strided_dtype {
-        ($dtype:ty, $f:expr) => {
+        ($T:ty, $f:expr) => {
             paste::paste! {
                 #[test]
-                fn [<select_strided_output_ $dtype>]() {
+                fn [<select_strided_output_ $T>]() {
                     let (cond, x, y) = strided_inputs($f);
                     check_select_strided(&cond, &x, &y, 1, 0); // contiguous, aligned
                     check_select_strided(&cond, &x, &y, 2, 0); // gap between slots
                     check_select_strided(&cond, &x, &y, 3, 0);
-                    if size_of::<$dtype>() > 1 {
+                    if size_of::<$T>() > 1 {
                         // Base one byte off an 8-aligned address: the strides stay
-                        // itemsize-multiples but no `$dtype` access is aligned.
+                        // itemsize-multiples but no `$T` access is aligned.
                         check_select_strided(&cond, &x, &y, 1, 1);
                         check_select_strided(&cond, &x, &y, 2, 1);
                     }

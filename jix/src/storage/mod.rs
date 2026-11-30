@@ -83,14 +83,14 @@ use crate::ops::ElementwisePipeline;
 use crate::{ElementType, ReadContext, TypeDyn};
 
 macro_rules! impl_array_storage_smart_ptr {
-    (<$($gen:tt),*>, $ptr:ty) => {
-        impl_array_storage_smart_ptr!(<$($gen),*>, $ptr, {
+    (<$($gen:tt),*>, $Ptr:ty) => {
+        impl_array_storage_smart_ptr!(<$($gen),*>, $Ptr, {
             crate::ops::impl_element_type_change_default!();
         });
     };
-    (<$($gen:tt),*>, $ptr:ty, { $($change_items:tt)* }) => {
-        impl<$($gen),*> crate::storage::ArrayStorageImpl for $ptr where S: StorageBase {}
-        impl<$($gen),*> StorageBase for $ptr where S: StorageBase {
+    (<$($gen:tt),*>, $Ptr:ty, { $($change_items:tt)* }) => {
+        impl<$($gen),*> crate::storage::ArrayStorageImpl for $Ptr where S: StorageBase {}
+        impl<$($gen),*> StorageBase for $Ptr where S: StorageBase {
             type ElementType = S::ElementType;
 
             #[inline(always)]
