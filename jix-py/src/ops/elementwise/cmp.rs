@@ -1,5 +1,3 @@
-use std::sync::LazyLock;
-
 use jix_core::dtype::Dtyped;
 use jix_core::scalar::{Complex, bool8, f16};
 use pyo3::prelude::*;
@@ -7,6 +5,7 @@ use pyo3::prelude::*;
 use crate::PyArray;
 use crate::ops::common::{
     CastKind, OpDescriptor, OpFnDescriptor, Operand, Rank, Scalar, broadcast_operands, define_op2,
+    inputs_into_typed,
 };
 use crate::util::IntoAnyDyn;
 
@@ -359,7 +358,7 @@ pub fn isclose<'py>(
         })
     }
 
-    fn float_descriptor<T>() -> OpFnDescriptor<2, ApproxEqualArgs>
+    const fn float_descriptor<T>() -> OpFnDescriptor<2, ApproxEqualArgs>
     where
         T: Dtyped + jix_core::scalar::ApproxEq<AbsoluteTolerance = T, RelativeTolerance = T>,
         bool8: jix_core::scalar::Cast<T>,
@@ -367,7 +366,8 @@ pub fn isclose<'py>(
         i64: jix_core::scalar::Cast<T>,
         f64: jix_core::scalar::Cast<T>,
     {
-        OpFnDescriptor::new2_args::<T>(CastKind::Safe, |a, b, args: ApproxEqualArgs| {
+        OpFnDescriptor::new2::<T, T>([CastKind::Safe; 2], |inputs, args| {
+            let [a, b] = inputs_into_typed::<T, 2>(inputs);
             let rtol = cast_tol::<T>(args.rtol)?;
             let atol = cast_tol::<T>(args.atol)?;
             let res = jix_core::ops::ApproxEq::new_array(a, b, rtol, atol)?;
@@ -375,7 +375,7 @@ pub fn isclose<'py>(
         })
     }
 
-    fn complex_descriptor<F>() -> OpFnDescriptor<2, ApproxEqualArgs>
+    const fn complex_descriptor<F>() -> OpFnDescriptor<2, ApproxEqualArgs>
     where
         F: Copy + Send + Sync + 'static,
         Complex<F>: Dtyped
@@ -385,7 +385,8 @@ pub fn isclose<'py>(
         i64: jix_core::scalar::Cast<F>,
         f64: jix_core::scalar::Cast<F>,
     {
-        OpFnDescriptor::new2_args::<Complex<F>>(CastKind::Safe, |a, b, args: ApproxEqualArgs| {
+        OpFnDescriptor::new2::<Complex<F>, Complex<F>>([CastKind::Safe; 2], |inputs, args| {
+            let [a, b] = inputs_into_typed::<Complex<F>, 2>(inputs);
             let rtol = cast_tol::<F>(args.rtol)?;
             let atol = match args.atol {
                 Scalar::Bool(_) | Scalar::UInt(_) | Scalar::Int(_) | Scalar::Float(_) => {
@@ -414,30 +415,25 @@ pub fn isclose<'py>(
         )
     });
     let table = if typed_float {
-        static DISPATCH_TABLE: LazyLock<OpDescriptor<2, ApproxEqualArgs>> = LazyLock::new(|| {
-            OpDescriptor::new(
-                "isclose",
-                vec![
-                    float_descriptor::<f16>(),
-                    float_descriptor::<f32>(),
-                    float_descriptor::<f64>(),
-                    complex_descriptor::<f32>(),
-                    complex_descriptor::<f64>(),
-                ],
-            )
-            .cast_untyped_float_to_f64(true)
-        });
+        static DISPATCH_TABLE: OpDescriptor<2, ApproxEqualArgs> = OpDescriptor::new(
+            "isclose",
+            &[
+                float_descriptor::<f16>(),
+                float_descriptor::<f32>(),
+                float_descriptor::<f64>(),
+                complex_descriptor::<f32>(),
+                complex_descriptor::<f64>(),
+            ],
+        )
+        .cast_untyped_float_to_f64(true);
         &DISPATCH_TABLE
     } else {
         // Without a typed float operand, compare in f64, not in the narrowest float
-        static DISPATCH_TABLE_F64: LazyLock<OpDescriptor<2, ApproxEqualArgs>> =
-            LazyLock::new(|| {
-                OpDescriptor::new(
-                    "isclose",
-                    vec![float_descriptor::<f64>(), complex_descriptor::<f64>()],
-                )
-                .cast_untyped_float_to_f64(true)
-            });
+        static DISPATCH_TABLE_F64: OpDescriptor<2, ApproxEqualArgs> = OpDescriptor::new(
+            "isclose",
+            &[float_descriptor::<f64>(), complex_descriptor::<f64>()],
+        )
+        .cast_untyped_float_to_f64(true);
         &DISPATCH_TABLE_F64
     };
     let res = table.dispatch_args(

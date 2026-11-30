@@ -48,16 +48,15 @@ macro_rules! define_reduction_op {
                 dims: crate::util::DimArray<usize>,
                 $($($extra_arg: $extra_ty),*)?
             }
-            static DISPATCH_TABLE: ::std::sync::LazyLock<crate::ops::common::OpDescriptor<1, DispatchArgs>> = ::std::sync::LazyLock::new(|| {
+            static DISPATCH_TABLE: crate::ops::common::OpDescriptor<1, DispatchArgs> =
                 crate::ops::common::OpDescriptor::new(
                     stringify!($name),
-                    crate::ops::common::define_op1_desc!(
+                    &crate::ops::common::define_op1_desc!(
                         $CoreOp,
                         extra_args = DispatchArgs as args { args.dims.as_slice() $($(, args.$extra_arg)+)? },
                         $($dispatch)*
                     ),
-                )
-            });
+                );
 
             let array = crate::ops::as_array::any_to_core_array(array)?;
             let dim = dim.map(|a| a.into_dim_array()).transpose()?;
@@ -96,16 +95,15 @@ macro_rules! define_reduction_op {
             struct DispatchArgs {
                 dim: usize,
             }
-            static DISPATCH_TABLE: ::std::sync::LazyLock<crate::ops::common::OpDescriptor<1, DispatchArgs>> = ::std::sync::LazyLock::new(|| {
+            static DISPATCH_TABLE: crate::ops::common::OpDescriptor<1, DispatchArgs> =
                 crate::ops::common::OpDescriptor::new(
                     stringify!($name),
-                    crate::ops::common::define_op1_desc!(
+                    &crate::ops::common::define_op1_desc!(
                         $CoreOp,
                         extra_args = DispatchArgs as args { args.dim },
                         $($dispatch)*
                     ),
-                )
-            });
+                );
 
             let array = crate::ops::as_array::any_to_core_array(array)?;
             let dim = crate::util::normalize_dim_optional(dim, array.ndim())?;
