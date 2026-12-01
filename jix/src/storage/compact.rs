@@ -90,7 +90,7 @@ pub struct Compact<ET>(pub(crate) ArrayBlockTableStorageBase<crate::storage::blo
 ///
 /// Its block layout and compression settings are available through [`CompactArrayMethods`].
 pub struct CompactView<'a, ET>(
-    pub(crate) ArrayBlockTableStorageBase<crate::storage::block::Borrowed<'a>, ET>,
+    pub(crate) ArrayBlockTableStorageBase<crate::storage::block::View<'a>, ET>,
 );
 
 /// Memory-mapped, block-compressed nd-array storage.

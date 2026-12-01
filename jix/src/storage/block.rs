@@ -81,7 +81,7 @@ impl BlockLocation {
 /// are held in memory:
 /// - [`Owned`] - heap-allocated; produced by [`OwnedBlockTableBuilder`] or
 ///   [`Self::build_from_data`].
-/// - [`Borrowed<'a>`] - borrowed slice; zero-copy view into an existing byte buffer.
+/// - [`View<'a>`] - borrowed slice; zero-copy view into an existing byte buffer.
 /// - [`Mmap`] - memory-mapped file; data is read from disk on demand by the OS.
 ///
 /// # Invariants
@@ -219,7 +219,7 @@ where
         decoder.decode(block_data, buf)
     }
 
-    pub(crate) fn as_ref(&self) -> BlockTable<Borrowed<'_>, ET>
+    pub(crate) fn as_ref(&self) -> BlockTable<View<'_>, ET>
     where
         ET: ElementType,
     {
@@ -425,7 +425,7 @@ impl<ET> BlockTable<Owned, ET> {
 ///
 /// The associated type `Data<T>` determines how a typed array is held in memory:
 /// - [`Owned`] - heap-allocated `Vec<T>`; owns its data.
-/// - [`Borrowed<'a>`] - a borrowed slice `&'a [T]`; zero-copy view into existing memory.
+/// - [`View<'a>`] - a borrowed slice `&'a [T]`; zero-copy view into existing memory.
 /// - [`Mmap`] - memory-mapped file via [`MmapData<T>`]; the `Arc<Mmap>` keeps the mapping
 ///   alive for as long as any `BlockTable<Mmap>` referencing it exists.
 pub(crate) trait BlockTableStorage {
@@ -433,7 +433,7 @@ pub(crate) trait BlockTableStorage {
 }
 
 pub(crate) struct Owned(pub(crate) PhantomData<()>);
-pub(crate) struct Borrowed<'a>(pub(crate) PhantomData<&'a ()>);
+pub(crate) struct View<'a>(pub(crate) PhantomData<&'a ()>);
 pub(crate) struct Mmap {
     pub(crate) mmap: Arc<memmap2::Mmap>,
     pub(crate) base_offset: u64,
@@ -441,7 +441,7 @@ pub(crate) struct Mmap {
 impl BlockTableStorage for Owned {
     type Data<T: 'static> = Vec<T>;
 }
-impl<'a> BlockTableStorage for Borrowed<'a> {
+impl<'a> BlockTableStorage for View<'a> {
     type Data<T: 'static> = &'a [T];
 }
 /// The `BlockTableStorage::Data<T>` type for memory-mapped storage.
@@ -558,13 +558,8 @@ mod tests {
         let table = build_from_items(&[0u8; 4], 4, &EncoderParams::default()).unwrap();
         let locs = [super::BlockLocation::new(0, u32::MAX)];
         let config = table.decoder_config.clone();
-        let bad = BlockTable::<super::Borrowed<'_>, u8>::new(
-            table.block_data.as_ref(),
-            &locs,
-            1,
-            4,
-            config,
-        );
+        let bad =
+            BlockTable::<super::View<'_>, u8>::new(table.block_data.as_ref(), &locs, 1, 4, config);
         let bad = bad.unwrap();
         assert!(bad.block_bytes(0).is_err());
         let mut buf = [0u8; 4];
