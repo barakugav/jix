@@ -5,7 +5,7 @@ use fearless_simd::{Level as SimdLevel, Simd, SimdBase};
 
 use crate::Dim;
 use crate::ops::prelude::*;
-use crate::util::{array2_map_inline, const_max, const_min, prev_power_of_two};
+use crate::util::{Func, array2_map_inline, const_max, const_min, prev_power_of_two};
 
 pub(crate) struct ReductionOp<S: StorageBase, K> {
     kernel: K,
@@ -124,93 +124,120 @@ impl<S: StorageBase, K> ReductionOp<S, K> {
         S: Storage,
         K: ReductionOpKernel<S::Item, Output: Dtyped>,
     {
-        check_dtype_size_nonzero(&K::Output::DTYPE)?;
-        let input_ndim = array.shape().len();
-        let mut is_reduced = dim_arr(input_ndim, |_| false);
-        for i in 0..dims.len() {
-            let d = dims.get(i);
-            ensure!(
-                d < input_ndim,
-                InvalidArgument,
-                "dim {d} out of bounds for array of ndim {input_ndim}"
-            );
-
-            ensure!(!is_reduced[d], InvalidArgument, "duplicate dim {d}");
-            is_reduced[d] = true;
-        }
         debug_assert!(
             !K::NEEDS_INDICES || dims.len() <= 1,
             "index-tracking reductions support a single reduced dim"
         );
 
-        if !K::SUPPORTS_EMPTY
-            && array
-                .shape()
-                .iter()
-                .zip(is_reduced.as_ref())
-                .any(|(&s, &reduced)| reduced && s == 0)
-        {
-            bail!(
-                InvalidArgument,
-                "reduction on empty dimension not supported"
-            );
-        }
+        // out of line, non generic. reduce binary size
+        #[inline(never)]
+        fn new_impl(
+            input_shape: &[u64],
+            inner_spec: ArraySpec<'_>,
+            dims: &dyn DimsArg,
+            output_dtype: &Dtype,
+            state_size: usize,
+            supports_empty: bool,
+        ) -> Result<(
+            DimArray<bool>,
+            DimDyn,
+            ArrayCacheId,
+            CacheScope,
+            ArraySpecDynamic,
+        )> {
+            check_dtype_size_nonzero(output_dtype)?;
+            let input_ndim = input_shape.len();
+            let mut is_reduced = dim_arr(input_ndim, |_| false);
+            for i in 0..dims.len() {
+                let d = dims.get(i);
+                ensure!(
+                    d < input_ndim,
+                    InvalidArgument,
+                    "dim {d} out of bounds for array of ndim {input_ndim}"
+                );
 
-        let dim_new2orig = is_reduced
-            .as_ref()
-            .iter()
-            .enumerate()
-            .filter_map(|(dim, &reduced)| reduced.not().then_some(dim))
-            .collect::<DimArray<_>>();
-        let shape = dim_new2orig
-            .iter()
-            .map(|&dim| array.shape()[dim])
-            .collect::<DimArray<_>>();
-        let shape = DimDyn::from_slice(&shape);
-        let item_bytes = (K::Output::DTYPE.itemsize() as usize).max(size_of::<K::State>());
-        check_shape_overflow(shape.as_slice(), item_bytes as _)?;
+                ensure!(!is_reduced[d], InvalidArgument, "duplicate dim {d}");
+                is_reduced[d] = true;
+            }
 
-        let inner_spec = array.spec();
-        let reduced_prod = (0..input_ndim)
-            .filter(|&dim| is_reduced[dim])
-            .map(|dim| array.shape()[dim])
-            .product::<u64>();
-        let element_cost = (inner_spec.element_cost() as f64 * (reduced_prod as f64 + 4.0)) as f32;
-        let dim_orig2new = |d: usize| (d - (0..d).filter(|&j| is_reduced[j]).count()) as DimIdx;
-        let read_shape_scale_weight = inner_spec
-            .read_shape_scale_weight()
-            .iter()
-            .enumerate()
-            .filter_map(|(d, &w)| (!is_reduced[d]).then_some(w))
-            .collect();
-        let read_layout_order = inner_spec
-            .read_layout_order()
-            .iter()
-            .filter(|&&d| !is_reduced[d as usize])
-            .map(|&d| dim_orig2new(d as usize))
-            .collect();
-        let encoder_params = inner_spec.encoder_params().cloned();
-        let mut spec = ArraySpecDynamic::new(
-            dim_new2orig
+            if !supports_empty
+                && input_shape
+                    .iter()
+                    .zip(is_reduced.as_ref())
+                    .any(|(&s, &reduced)| reduced && s == 0)
+            {
+                bail!(
+                    InvalidArgument,
+                    "reduction on empty dimension not supported"
+                );
+            }
+
+            let dim_new2orig = is_reduced
+                .as_ref()
                 .iter()
-                .map(|&dim| inner_spec.block_shape()[dim])
-                .collect(),
-            inner_spec
-                .block_shape_fixed_dims()
-                .into_iter()
                 .enumerate()
-                .filter_map(|(dim, c)| is_reduced[dim].not().then_some(c))
-                .collect(),
-            element_cost,
-            read_shape_scale_weight,
-            read_layout_order,
-            encoder_params,
-        );
+                .filter_map(|(dim, &reduced)| reduced.not().then_some(dim))
+                .collect::<DimArray<_>>();
+            let shape = dim_new2orig
+                .iter()
+                .map(|&dim| input_shape[dim])
+                .collect::<DimArray<_>>();
+            let shape = DimDyn::from_slice(&shape);
+            let item_bytes = (output_dtype.itemsize() as usize).max(state_size);
+            check_shape_overflow(shape.as_slice(), item_bytes as _)?;
 
-        let cache_id = ArrayCacheId::new();
-        spec.add_cache_ids_from([&inner_spec]);
-        let cache_scope = spec.with_cache_scope();
-        spec.add_cache_id(cache_id);
+            let reduced_prod = (0..input_ndim)
+                .filter(|&dim| is_reduced[dim])
+                .map(|dim| input_shape[dim])
+                .product::<u64>();
+            let element_cost =
+                (inner_spec.element_cost() as f64 * (reduced_prod as f64 + 4.0)) as f32;
+            let dim_orig2new = |d: usize| (d - (0..d).filter(|&j| is_reduced[j]).count()) as DimIdx;
+            let read_shape_scale_weight = inner_spec
+                .read_shape_scale_weight()
+                .iter()
+                .enumerate()
+                .filter_map(|(d, &w)| (!is_reduced[d]).then_some(w))
+                .collect();
+            let read_layout_order = inner_spec
+                .read_layout_order()
+                .iter()
+                .filter(|&&d| !is_reduced[d as usize])
+                .map(|&d| dim_orig2new(d as usize))
+                .collect();
+            let encoder_params = inner_spec.encoder_params().cloned();
+            let mut spec = ArraySpecDynamic::new(
+                dim_new2orig
+                    .iter()
+                    .map(|&dim| inner_spec.block_shape()[dim])
+                    .collect(),
+                inner_spec
+                    .block_shape_fixed_dims()
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(dim, c)| is_reduced[dim].not().then_some(c))
+                    .collect(),
+                element_cost,
+                read_shape_scale_weight,
+                read_layout_order,
+                encoder_params,
+            );
+
+            let cache_id = ArrayCacheId::new();
+            spec.add_cache_ids_from([&inner_spec]);
+            let cache_scope = spec.with_cache_scope();
+            spec.add_cache_id(cache_id);
+
+            Ok((is_reduced, shape, cache_id, cache_scope, spec))
+        }
+        let (is_reduced, shape, cache_id, cache_scope, spec) = new_impl(
+            array.shape(),
+            array.spec(),
+            &dims,
+            Dtype::new_ref::<K::Output>(),
+            size_of::<K::State>(),
+            K::SUPPORTS_EMPTY,
+        )?;
 
         Ok(Self {
             kernel,
@@ -254,9 +281,11 @@ where
                 Alignment::of::<K::State>(),
                 &self.is_reduced,
                 K::NEEDS_FINALIZE,
-                &|args| reduce_tile::<S::Item, K>(&self.kernel, args),
-                &|args| finalize_states_inner_loop::<S::Item, K>(&self.kernel, args),
-                &|out, len, out_stride| {
+                &|args: ReduceTileArgs<'_>| reduce_tile::<S::Item, K>(&self.kernel, args),
+                &|args: Finalize1DArgs| {
+                    finalize_states_inner_loop::<S::Item, K>(&self.kernel, args)
+                },
+                &|out: *mut u8, len: usize, out_stride: usize| {
                     finalize_states_empty_inner_loop(&self.kernel, out, len, out_stride)
                 },
                 index,
@@ -296,9 +325,9 @@ fn read_data_dispatch(
     kernel_state_alignof: Alignment,
     is_reduced: &[bool],
     needs_finalize: bool,
-    reduce_tile_fn: &dyn Fn(ReduceTileArgs<'_>),
-    finalize_state_fn: &dyn Fn(Finalize1DArgs),
-    finalize_state_empty_fn: &dyn Fn(*mut u8, usize, usize),
+    reduce_tile_fn: &dyn for<'a> Func<(ReduceTileArgs<'a>,), Output = ()>,
+    finalize_state_fn: &dyn Func<(Finalize1DArgs,), Output = ()>,
+    finalize_state_empty_fn: &dyn Func<(*mut u8, usize, usize), Output = ()>,
     index: &Index<'_>,
     context: &ReadContext,
     out: OutBuf<'_, '_>,
@@ -339,9 +368,9 @@ fn read_data_impl<InnerD>(
     kernel_state_alignof: Alignment,
     is_reduced: &[bool],
     needs_finalize: bool,
-    reduce_tile_fn: &dyn Fn(ReduceTileArgs<'_>),
-    finalize_state_fn: &dyn Fn(Finalize1DArgs),
-    finalize_state_empty_fn: &dyn Fn(*mut u8, usize, usize),
+    reduce_tile_fn: &dyn for<'a> Func<(ReduceTileArgs<'a>,), Output = ()>,
+    finalize_state_fn: &dyn Func<(Finalize1DArgs,), Output = ()>,
+    finalize_state_empty_fn: &dyn Func<(*mut u8, usize, usize), Output = ()>,
     index: &Index<'_>,
     context: &ReadContext,
     out: OutBuf<'_, '_>,
@@ -579,14 +608,14 @@ where
             let tile_state_base =
                 unsafe { PtrMutNoalias::from_slice(state_buf.get_unchecked_mut(state_offset..)) };
 
-            reduce_tile_fn(ReduceTileArgs {
+            reduce_tile_fn.call((ReduceTileArgs {
                 tile_shape: tile_size.as_ref(),
                 items: &items,
                 states_buf: tile_state_base,
                 state_strides: state_strides_inner.as_ref(),
                 tile_base_reduced_idx,
                 reduced_shape_logical_strides: reduced_shape_logical_strides.as_ref(),
-            });
+            },));
             context.return_buf_strided(items);
         }
     }
@@ -653,7 +682,8 @@ where
     );
 }
 
-type FoldInnerLoops<'a> = dyn Fn(FoldInnerLoopArgs<'_>, FoldInnerLoopFlags) + 'a;
+type FoldInnerLoops<'a> =
+    dyn for<'b> Func<(FoldInnerLoopArgs<'b>, FoldInnerLoopFlags), Output = ()> + 'a;
 
 #[derive(Clone, Copy)]
 struct FoldInnerLoopFlags {
@@ -748,7 +778,7 @@ fn reduce_tile_impl(
 
         let base_item_idx = tile_base_reduced_idx + base_item_idx;
 
-        inner_loop(
+        inner_loop.call((
             FoldInnerLoopArgs {
                 inner_len: inner_len as usize,
                 items: items_buf,
@@ -759,7 +789,7 @@ fn reduce_tile_impl(
                 base_item_idx,
             },
             flags,
-        );
+        ));
     });
 }
 
@@ -1146,8 +1176,8 @@ fn finalize_states(
     state_layout: (Itemsize, Alignment),
     output_layout: (Itemsize, Alignment),
     needs_finalize: bool,
-    finalize_run: &dyn Fn(Finalize1DArgs),
-    empty_run: &dyn Fn(*mut u8, usize, usize),
+    finalize_run: &dyn Func<(Finalize1DArgs,), Output = ()>,
+    empty_run: &dyn Func<(*mut u8, usize, usize), Output = ()>,
 ) {
     let FinalizeStateArgs {
         out_shape,
@@ -1177,20 +1207,20 @@ fn finalize_states(
         iter.foreach_inner_1d(|offsets, len, inner_strides| {
             let [out_offset, state_offset] = offsets;
             let [out_stride, state_stride] = inner_strides;
-            finalize_run(Finalize1DArgs {
+            finalize_run.call((Finalize1DArgs {
                 state: unsafe { state_buf.add(state_offset) },
                 state_stride,
                 out: unsafe { out_buf.add(out_offset) },
                 out_stride,
                 len,
                 full_reduction_size,
-            });
+            },));
         });
     } else {
         // Empty reduction: write the empty-stream result to every output.
         let iter = NdIterUnordered::new(out_shape, [out_buf_strides], [output_layout]);
         iter.foreach_inner_1d(|[offset], len, [inner_stride]| {
-            empty_run(unsafe { out_buf.add(offset) }, len, inner_stride);
+            empty_run.call((unsafe { out_buf.add(offset) }, len, inner_stride));
         });
     }
 }
@@ -1296,12 +1326,12 @@ macro_rules! define_reduction_op {
     (
         $(#[$meta:meta])*
         $Op:ident,
-        $Kernel:ident $( { $($extra_arg:ident: $extra_ty:ty),+ $(,)? } )?,
+        $Kernel:ident $( { $($extra_arg:ident: $Extra:ty),+ $(,)? } )?,
         where { $($where_:tt)+ }
-        output = $output_ty:ty,
+        output = $Output:ty,
         single_dim $(,)?
     ) => {
-        struct $Kernel { $($($extra_arg: $extra_ty),+)? }
+        struct $Kernel { $($($extra_arg: $Extra),+)? }
 
         $(#[$meta])*
         pub struct $Op<S>(crate::ops::reduction::common::ReductionOp<S, $Kernel>)
@@ -1313,13 +1343,13 @@ macro_rules! define_reduction_op {
             $($where_)+
         {
             #[doc = concat!("Constructs a [`", stringify!($Op), "`] storage. See the struct docs for semantics and examples.")]
-            pub fn new(array: S, dim: usize $($(, $extra_arg: $extra_ty)+)?) -> crate::error::Result<Self> {
+            pub fn new(array: S, dim: usize $($(, $extra_arg: $Extra)+)?) -> crate::error::Result<Self> {
                 let kernel = $Kernel { $($($extra_arg,)+)? };
                 Ok(Self(crate::ops::reduction::common::ReductionOp::new(array, kernel, &[dim])?))
             }
 
             #[doc = concat!("Constructs an array with [`", stringify!($Op), "`] storage. See the storage struct docs for semantics and examples.")]
-            pub fn new_array(array: crate::Array<S>, dim: usize $($(, $extra_arg: $extra_ty)+)?) -> crate::error::Result<crate::Array<Self>> {
+            pub fn new_array(array: crate::Array<S>, dim: usize $($(, $extra_arg: $Extra)+)?) -> crate::error::Result<crate::Array<Self>> {
                 Self::new(array.into_storage(), dim $($(, $extra_arg)+)?).map(crate::Array::from_storage)
             }
         }
@@ -1333,7 +1363,7 @@ macro_rules! define_reduction_op {
         where
             $($where_)+
         {
-            type ElementType = $output_ty;
+            type ElementType = $Output;
             crate::storage::impl_array_storage_forward!(<S>);
 
             fn info(&self) -> ArrayStorageInfo<'_> {
@@ -1347,11 +1377,11 @@ macro_rules! define_reduction_op {
     (
         $(#[$meta:meta])*
         $Op:ident,
-        $Kernel:ident $( { $($extra_arg:ident: $extra_ty:ty),+ $(,)? } )?,
+        $Kernel:ident $( { $($extra_arg:ident: $Extra:ty),+ $(,)? } )?,
         where { $($where_:tt)+ }
-        output = $output_ty:ty $(,)?
+        output = $Output:ty $(,)?
     ) => {
-        struct $Kernel { $($($extra_arg: $extra_ty),+)? }
+        struct $Kernel { $($($extra_arg: $Extra),+)? }
 
         $(#[$meta])*
         pub struct $Op<S: crate::StorageBase>(crate::ops::reduction::common::ReductionOp<S, $Kernel>);
@@ -1361,13 +1391,13 @@ macro_rules! define_reduction_op {
             $($where_)+
         {
             #[doc = concat!("Constructs a [`", stringify!($Op), "`] storage. See the struct docs for semantics and examples.")]
-            pub fn new(array: S, dims: impl crate::ops::DimsArg $($(, $extra_arg: $extra_ty)+)?) -> crate::error::Result<Self> {
+            pub fn new(array: S, dims: impl crate::ops::DimsArg $($(, $extra_arg: $Extra)+)?) -> crate::error::Result<Self> {
                 let kernel = $Kernel { $($($extra_arg,)+)? };
                 Ok(Self(crate::ops::reduction::common::ReductionOp::new(array, kernel, dims)?))
             }
 
             #[doc = concat!("Constructs an array with [`", stringify!($Op), "`] storage. See the storage struct docs for semantics and examples.")]
-            pub fn new_array(array: crate::Array<S>, dims: impl crate::ops::DimsArg $($(, $extra_arg: $extra_ty)+)?) -> crate::error::Result<crate::Array<Self>> {
+            pub fn new_array(array: crate::Array<S>, dims: impl crate::ops::DimsArg $($(, $extra_arg: $Extra)+)?) -> crate::error::Result<crate::Array<Self>> {
                 Self::new(array.into_storage(), dims $($(, $extra_arg)+)?).map(crate::Array::from_storage)
             }
         }
@@ -1381,7 +1411,7 @@ macro_rules! define_reduction_op {
         where
             $($where_)+
         {
-            type ElementType = $output_ty;
+            type ElementType = $Output;
             crate::storage::impl_array_storage_forward!(<S>);
 
             fn info(&self) -> ArrayStorageInfo<'_> {
@@ -1401,12 +1431,12 @@ macro_rules! define_array_reduction_method {
     (
         $method:ident: $Op:ident,
         where { $($where_:tt)+ }
-        $(, extra_args = ($($extra_arg:ident: $extra_ty:ty),*))?,
+        $(, extra_args = ($($extra_arg:ident: $Extra:ty),*))?,
         single_dim $(,)?
     ) => {
         #[doc = concat!("Applies the [`", stringify!($Op), "`] operation, see the op struct docs for details.")]
         #[track_caller]
-        pub fn $method(self, dim: usize $($(, $extra_arg: $extra_ty)*)?) -> crate::Array<$Op<S>>
+        pub fn $method(self, dim: usize $($(, $extra_arg: $Extra)*)?) -> crate::Array<$Op<S>>
         where $($where_)+
         {
             $Op::new_array(self, dim $($(, $extra_arg)*)?).unwrap()
@@ -1417,12 +1447,12 @@ macro_rules! define_array_reduction_method {
     (
         $method:ident: $Op:ident,
         where { $($where_:tt)+ }
-        $(, extra_args = ($($extra_arg:ident: $extra_ty:ty),*))?
+        $(, extra_args = ($($extra_arg:ident: $Extra:ty),*))?
         $(,)?
     ) => {
         #[doc = concat!("Applies the [`", stringify!($Op), "`] operation, see the op struct docs for details.")]
         #[track_caller]
-        pub fn $method(self, dim: impl DimsArg $($(, $extra_arg: $extra_ty)*)?) -> crate::Array<$Op<S>>
+        pub fn $method(self, dim: impl DimsArg $($(, $extra_arg: $Extra)*)?) -> crate::Array<$Op<S>>
         where
             $($where_)+
         {
@@ -1484,8 +1514,8 @@ pub(crate) mod tests {
     /// Implements [`ReductionCompare`] with exact comparison, see
     /// [`assert_array_matches`](crate::util::assert_array_matches).
     macro_rules! reduction_compare_exact {
-        ($($t:ty),* $(,)?) => {$(
-            impl ReductionCompare for $t {
+        ($($T:ty),* $(,)?) => {$(
+            impl ReductionCompare for $T {
                 fn assert_matches<S: crate::StorageBase>(actual: &Array<S>, expected: &ArrayD<Self>) {
                     crate::util::assert_array_matches(actual, expected);
                 }
@@ -1765,7 +1795,7 @@ pub(crate) mod tests {
         ) => {
             $(crate::ops::reduction::common::tests::test_reduction_dtype!(
                 $op_method,
-                |$items| { <_ as crate::scalar::Cast<$dtype>>::cast($body) },
+                |$items| { crate::scalar::Cast::<$dtype>::cast($body) },
                 $dtype,
                 $strategy
             );)+

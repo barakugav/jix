@@ -1,13 +1,13 @@
-use std::sync::LazyLock;
-
 use jix_core::dtype::Dtyped;
 use jix_core::scalar::f16;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use crate::PyArray;
-use crate::ops::common::{CastKind, OpDescriptor, OpFnDescriptor, Operand, define_op1};
-use crate::util::{IntoAnyDyn, IntoPyResult};
+use crate::ops::common::{
+    CastKind, OpDescriptor, OpFnDescriptor, Operand, define_op1, input_into_typed,
+};
+use crate::util::IntoAnyDyn;
 
 define_op1!(
     /// Computes the square root of each element.
@@ -123,7 +123,7 @@ pub fn log<'py>(array: &Bound<'py, PyAny>, base: Option<f64>) -> PyResult<PyArra
     struct LogArgs {
         base: f64,
     }
-    fn log_op_descriptor<T>() -> OpFnDescriptor<1, LogArgs>
+    const fn log_op_descriptor<T>() -> OpFnDescriptor<1, LogArgs>
     where
         T: Dtyped + jix_core::scalar::Cast<f64>,
         T: jix_core::scalar::Ln<Output = T>
@@ -132,15 +132,16 @@ pub fn log<'py>(array: &Bound<'py, PyAny>, base: Option<f64>) -> PyResult<PyArra
         f64: jix_core::scalar::Cast<T>,
     {
         use jix_core::ops::{Cast, Ln, Log2, Log10};
-        OpFnDescriptor::new1_args::<T>(CastKind::Safe, |a, args: LogArgs| {
+        OpFnDescriptor::new1::<T>(CastKind::Safe, |[a], args| {
+            let a = input_into_typed::<T>(a);
             Ok(match args.base {
-                core::f64::consts::E => Ln::new_array(a).into_py_result()?.into_any_dyn(),
-                2.0 => Log2::new_array(a).into_py_result()?.into_any_dyn(),
-                10.0 => Log10::new_array(a).into_py_result()?.into_any_dyn(),
+                core::f64::consts::E => Ln::new_array(a)?.into_any_dyn(),
+                2.0 => Log2::new_array(a)?.into_any_dyn(),
+                10.0 => Log10::new_array(a)?.into_any_dyn(),
                 base => {
                     let ln_base = base.ln();
-                    let a = Cast::<_, f64>::new_array(a).into_py_result()?;
-                    let res = Ln::new_array(a).into_py_result()?;
+                    let a = Cast::<_, f64>::new_array(a)?;
+                    let res = Ln::new_array(a)?;
                     let res = res
                         .map(move |x: f64| <f64 as jix_core::scalar::Cast<T>>::cast(x / ln_base));
                     res.into_any_dyn()
@@ -148,16 +149,14 @@ pub fn log<'py>(array: &Bound<'py, PyAny>, base: Option<f64>) -> PyResult<PyArra
             })
         })
     }
-    static DISPATCH_TABLE: LazyLock<OpDescriptor<1, LogArgs>> = LazyLock::new(|| {
-        OpDescriptor::new(
-            "log",
-            vec![
-                log_op_descriptor::<f16>(),
-                log_op_descriptor::<f32>(),
-                log_op_descriptor::<f64>(),
-            ],
-        )
-    });
+    static DISPATCH_TABLE: OpDescriptor<1, LogArgs> = OpDescriptor::new(
+        "log",
+        &[
+            log_op_descriptor::<f16>(),
+            log_op_descriptor::<f32>(),
+            log_op_descriptor::<f64>(),
+        ],
+    );
     let base = base.unwrap_or(core::f64::consts::E);
     if base <= 0.0 || base == 1.0 {
         return Err(PyValueError::new_err(format!(

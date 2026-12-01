@@ -421,14 +421,14 @@ mod tests {
 
         fn check<S: Simd>(simd: S) {
             macro_rules! case {
-                ($kernel:ident, $ta:ty, $tb:ty, $f:expr) => {
-                    let (a, b) = (<$ta>::simd_test_values(0), <$tb>::simd_test_values(5));
+                ($kernel:ident, $A:ty, $B:ty, $f:expr) => {
+                    let (a, b) = (<$A>::simd_test_values(0), <$B>::simd_test_values(5));
                     let what = concat!(
                         stringify!($kernel),
                         " ",
-                        stringify!($ta),
+                        stringify!($A),
                         " ",
-                        stringify!($tb)
+                        stringify!($B)
                     );
                     assert_same_elements(
                         $kernel.apply_bulk(a, b, &mut Default::default(), simd),
@@ -456,16 +456,16 @@ mod tests {
                 all!(MinimumKernel, Minimum::minimum);
                 // Not just a NaN: the one NaN, whichever operand's it was (`-NaN` included).
                 macro_rules! nan_bits {
-                    ($kernel:ident, $t:ty) => {
-                        let (a, b) = (<$t>::simd_test_values(0), <$t>::simd_test_values(5));
+                    ($kernel:ident, $T:ty) => {
+                        let (a, b) = (<$T>::simd_test_values(0), <$T>::simd_test_values(5));
                         for (i, y) in $kernel
                             .apply_bulk(a, b, &mut Default::default(), simd)
                             .into_iter()
                             .enumerate()
                         {
                             if y.is_nan() {
-                                let what = concat!(stringify!($kernel), " ", stringify!($t));
-                                assert_eq!(y.to_bits(), <$t>::NAN.to_bits(), "{what}: element {i}");
+                                let what = concat!(stringify!($kernel), " ", stringify!($T));
+                                assert_eq!(y.to_bits(), <$T>::NAN.to_bits(), "{what}: element {i}");
                             }
                         }
                     };

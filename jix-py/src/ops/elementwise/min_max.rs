@@ -1,5 +1,3 @@
-use std::sync::LazyLock;
-
 use jix_core::dtype::Dtyped;
 use jix_core::scalar::{bool8, f16};
 use pyo3::prelude::*;
@@ -8,8 +6,9 @@ use crate::PyArray;
 use crate::ops::asarray_simple;
 use crate::ops::common::{
     CastKind, OpDescriptor, OpFnDescriptor, Operand, broadcast_operands, define_op2,
+    inputs_into_typed,
 };
-use crate::util::{IntoAnyDyn, IntoPyResult};
+use crate::util::IntoAnyDyn;
 
 define_op2!(
     /// Element-wise maximum of two arrays.
@@ -157,34 +156,32 @@ pub fn clamp<'py>(
         (Some(min), Some(max)) => (min, max),
     };
 
-    fn clamp_op_descriptor<T>() -> OpFnDescriptor<3, ()>
+    const fn clamp_op_descriptor<T>() -> OpFnDescriptor<3, ()>
     where
         T: Dtyped + jix_core::scalar::Maximum<Output = T> + jix_core::scalar::Minimum<Output = T>,
     {
-        OpFnDescriptor::new3::<T>(CastKind::Safe, |a, min, max| {
-            let res = jix_core::ops::Clamp::new_array(a, min, max).into_py_result()?;
-            Ok(res.into_any_dyn())
+        OpFnDescriptor::new3::<T>(CastKind::Safe, |inputs, _args: ()| {
+            let [a, min, max] = inputs_into_typed::<T, 3>(inputs);
+            jix_core::ops::Clamp::new_array(a, min, max).map(|res| res.into_any_dyn())
         })
     }
-    static DISPATCH_TABLE: LazyLock<OpDescriptor<3, ()>> = LazyLock::new(|| {
-        OpDescriptor::new(
-            "clamp",
-            vec![
-                clamp_op_descriptor::<bool8>(),
-                clamp_op_descriptor::<u8>(),
-                clamp_op_descriptor::<i8>(),
-                clamp_op_descriptor::<u16>(),
-                clamp_op_descriptor::<i16>(),
-                clamp_op_descriptor::<u32>(),
-                clamp_op_descriptor::<i32>(),
-                clamp_op_descriptor::<u64>(),
-                clamp_op_descriptor::<i64>(),
-                clamp_op_descriptor::<f16>(),
-                clamp_op_descriptor::<f32>(),
-                clamp_op_descriptor::<f64>(),
-            ],
-        )
-    });
+    static DISPATCH_TABLE: OpDescriptor<3, ()> = OpDescriptor::new(
+        "clamp",
+        &[
+            clamp_op_descriptor::<bool8>(),
+            clamp_op_descriptor::<u8>(),
+            clamp_op_descriptor::<i8>(),
+            clamp_op_descriptor::<u16>(),
+            clamp_op_descriptor::<i16>(),
+            clamp_op_descriptor::<u32>(),
+            clamp_op_descriptor::<i32>(),
+            clamp_op_descriptor::<u64>(),
+            clamp_op_descriptor::<i64>(),
+            clamp_op_descriptor::<f16>(),
+            clamp_op_descriptor::<f32>(),
+            clamp_op_descriptor::<f64>(),
+        ],
+    );
     let [array, min, max] = broadcast_operands([
         Operand::from_any(array)?,
         Operand::from_any(min)?,

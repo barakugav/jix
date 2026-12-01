@@ -41,7 +41,7 @@ pub(crate) mod traits {
         (
             $(#[$trait_meta:meta])* $Trait:ident,
             $(#[$fn_meta:meta])* $f:ident,
-            $f_bulk:ident, $Out:ty
+            $f_bulk:ident, $Output:ty
         ) => {
             define_scalar_op1_trait!(
                 $(#[$trait_meta])* $Trait,
@@ -50,7 +50,7 @@ pub(crate) mod traits {
             );
             impl_scalar_op1!(
                 impl $Trait for [i8, i16, i32, i64, u8, u16, u32, u64] {
-                    type Output = $Out;
+                    type Output = $Output;
                     fn $f = |x| x.$f(),
                 }
             );
@@ -106,8 +106,7 @@ pub(crate) mod traits {
         /// Reverse the byte order.
         swap_bytes,
         swap_bytes_bulk,
-        Self
-        // TODO: use fearless_simd swap_bytes. Looks like LLVM auto-vectorization is faster
+        Self // TODO: use fearless_simd swap_bytes. Looks like LLVM auto-vectorization is faster
     );
     int_op1!(
         /// Bit-order reversal operation, as [`u32::reverse_bits`].
@@ -117,8 +116,7 @@ pub(crate) mod traits {
         /// Reverse the bit order.
         reverse_bits,
         reverse_bits_bulk,
-        Self
-        // TODO: use fearless_simd reverse_bits. Looks like LLVM auto-vectorization is faster
+        Self // TODO: use fearless_simd reverse_bits. Looks like LLVM auto-vectorization is faster
     );
 }
 
@@ -334,9 +332,9 @@ mod tests {
 
         fn check<S: Simd>(simd: S) {
             macro_rules! case1 {
-                ($kernel:ident, $t:ty, $f:expr) => {
-                    let xs = <$t>::simd_test_values(0);
-                    let what = concat!(stringify!($kernel), " ", stringify!($t));
+                ($kernel:ident, $T:ty, $f:expr) => {
+                    let xs = <$T>::simd_test_values(0);
+                    let what = concat!(stringify!($kernel), " ", stringify!($T));
                     assert_same_elements(
                         $kernel.apply_bulk(xs, &mut Default::default(), simd),
                         |i| $f(xs[i]),

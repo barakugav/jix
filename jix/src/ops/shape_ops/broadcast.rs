@@ -79,7 +79,7 @@ where
         let new_shape = DimDyn::from_slice(new_shape);
 
         let inner_spec = array.spec();
-        let block_shape = <_ as Clone>::clone(inner_spec.block_shape());
+        let block_shape = Clone::clone(inner_spec.block_shape());
         let mut block_shape_fixed_dims = inner_spec.block_shape_fixed_dims();
         let mut read_shape_scale_weight =
             inner_spec.read_shape_scale_weight().to_dim_vec::<DimDyn>();

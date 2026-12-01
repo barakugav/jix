@@ -1,12 +1,10 @@
-use std::sync::LazyLock;
-
 use jix_core::scalar::{Complex, f16};
 use pyo3::prelude::*;
 
 use crate::PyArray;
 use crate::ops::common::{
     CastKind, OpDescriptor, OpFnDescriptor, Operand, Rank, Scalar, broadcast_operands, define_op1,
-    define_op1_desc, define_op1_table, define_op2, define_op2_table,
+    define_op1_table, define_op2, define_op2_table, dispatch_entries1, input_into_typed,
 };
 use crate::util::IntoAnyDyn;
 
@@ -48,20 +46,32 @@ use crate::util::IntoAnyDyn;
 ///     ```
 #[pyo3::pyfunction]
 pub fn negative<'py>(array: &Bound<'py, PyAny>) -> PyResult<PyArray> {
-    static DISPATCH_TABLE: LazyLock<OpDescriptor<1, ()>> = LazyLock::new(|| {
-        let mut fns = vec![
-            OpFnDescriptor::new1::<u8>(CastKind::None, |a| Ok((-a.cast::<i8>()).into_any_dyn())),
-            OpFnDescriptor::new1::<u16>(CastKind::None, |a| Ok((-a.cast::<i16>()).into_any_dyn())),
-            OpFnDescriptor::new1::<u32>(CastKind::None, |a| Ok((-a.cast::<i32>()).into_any_dyn())),
-            OpFnDescriptor::new1::<u64>(CastKind::None, |a| Ok((-a.cast::<i64>()).into_any_dyn())),
-        ];
-        fns.extend(define_op1_desc!(
-            Neg,
-            [i8, i16, i32, i64, f16, f32, f64, Complex<f32>, Complex<f64>],
-            Safe
-        ));
-        OpDescriptor::new("negative", fns)
-    });
+    macro_rules! neg_unsigned {
+        ($T:ty, $Signed:ty) => {
+            OpFnDescriptor::new1::<$T>(CastKind::None, |[a], _args: ()| {
+                let a = input_into_typed::<$T>(a);
+                Ok((-a.cast::<$Signed>()).into_any_dyn())
+            })
+        };
+    }
+    static DISPATCH_TABLE: OpDescriptor<1, ()> = OpDescriptor::new(
+        "negative",
+        &[
+            neg_unsigned!(u8, i8),
+            neg_unsigned!(u16, i16),
+            neg_unsigned!(u32, i32),
+            neg_unsigned!(u64, i64),
+            dispatch_entries1!(@entry Neg, i8, Safe),
+            dispatch_entries1!(@entry Neg, i16, Safe),
+            dispatch_entries1!(@entry Neg, i32, Safe),
+            dispatch_entries1!(@entry Neg, i64, Safe),
+            dispatch_entries1!(@entry Neg, f16, Safe),
+            dispatch_entries1!(@entry Neg, f32, Safe),
+            dispatch_entries1!(@entry Neg, f64, Safe),
+            dispatch_entries1!(@entry Neg, Complex<f32>, Safe),
+            dispatch_entries1!(@entry Neg, Complex<f64>, Safe),
+        ],
+    );
     let array = Operand::from_any(array)?;
     Ok(PyArray::from_core(DISPATCH_TABLE.dispatch1(array)?))
 }
@@ -221,21 +231,22 @@ define_op1!(
 );
 
 macro_rules! unary_shortcut_desc {
-    (|$x:ident| $f:expr, [$(($a_ty:ty, $b_ty:ty)),* $(,)?]) => {
-        vec![
+    (|$x:ident| $f:expr, [$(($A:ty, $B:ty)),* $(,)?]) => {
+        [
             $(
-                crate::ops::common::OpFnDescriptor::new2::<$a_ty, $b_ty>(
-                    crate::ops::common::CastKind::Safe,
-                    |$x, _b| {
-                        let res = { $f }.map(crate::util::IntoAnyDyn::into_any_dyn);
-                        <_ as crate::util::IntoPyResult<_>>::into_py_result(res)
+                crate::ops::common::OpFnDescriptor::new2::<$A, $B>(
+                    [crate::ops::common::CastKind::Safe; 2],
+                    |inputs, _args: ()| {
+                        let ($x, _b) =
+                            crate::ops::common::inputs2_into_typed::<$A, $B>(inputs);
+                        { $f }.map(crate::util::IntoAnyDyn::into_any_dyn)
                     },
                 ),
             )*
         ]
     };
-    (|$x:ident| $f:expr, [$($ty:ty),* $(,)?]) => {
-        unary_shortcut_desc!(|$x| $f, [$(($ty, $ty)),*])
+    (|$x:ident| $f:expr, [$($T:ty),* $(,)?]) => {
+        unary_shortcut_desc!(|$x| $f, [$(($T, $T)),*])
     };
 }
 
@@ -463,51 +474,47 @@ pub fn multiply<'py>(a: &Bound<'py, PyAny>, b: &Bound<'py, PyAny>) -> PyResult<P
 #[pyo3::pyfunction]
 pub fn power<'py>(a: &Bound<'py, PyAny>, b: &Bound<'py, PyAny>) -> PyResult<PyArray> {
     // `x ** 2`. Same pairs as the `Pow` table, so the promotion is identical.
-    static SQUARE_TABLE: LazyLock<OpDescriptor<2, ()>> = LazyLock::new(|| {
-        OpDescriptor::new(
-            "power",
-            unary_shortcut_desc!(
-                |a| jix_core::ops::Square::new_array(a),
-                [
-                    (u8, u8),
-                    (i8, u8),
-                    (u16, u16),
-                    (i16, u16),
-                    (u32, u32),
-                    (i32, u32),
-                    (u64, u32),
-                    (i64, u32),
-                    (i8, i8),
-                    (i16, i16),
-                    (i32, i32),
-                    (i64, i64),
-                    (f16, i32),
-                    (f16, f16),
-                    (f32, i32),
-                    (f32, f32),
-                    (f64, i32),
-                    (f64, f64),
-                ]
-            ),
-        )
-    });
+    static SQUARE_TABLE: OpDescriptor<2, ()> = OpDescriptor::new(
+        "power",
+        &unary_shortcut_desc!(
+            |a| jix_core::ops::Square::new_array(a),
+            [
+                (u8, u8),
+                (i8, u8),
+                (u16, u16),
+                (i16, u16),
+                (u32, u32),
+                (i32, u32),
+                (u64, u32),
+                (i64, u32),
+                (i8, i8),
+                (i16, i16),
+                (i32, i32),
+                (i64, i64),
+                (f16, i32),
+                (f16, f16),
+                (f32, i32),
+                (f32, f32),
+                (f64, i32),
+                (f64, f64),
+            ]
+        ),
+    );
     // `x ** 0.5`.
-    static SQRT_TABLE: LazyLock<OpDescriptor<2, ()>> = LazyLock::new(|| {
-        OpDescriptor::new(
-            "power",
-            unary_shortcut_desc!(
-                |a| jix_core::ops::Sqrt::new_array(a),
-                [
-                    (f16, i32),
-                    (f16, f16),
-                    (f32, i32),
-                    (f32, f32),
-                    (f64, i32),
-                    (f64, f64)
-                ]
-            ),
-        )
-    });
+    static SQRT_TABLE: OpDescriptor<2, ()> = OpDescriptor::new(
+        "power",
+        &unary_shortcut_desc!(
+            |a| jix_core::ops::Sqrt::new_array(a),
+            [
+                (f16, i32),
+                (f16, f16),
+                (f32, i32),
+                (f32, f32),
+                (f64, i32),
+                (f64, f64)
+            ]
+        ),
+    );
 
     let a = Operand::from_any(a)?;
     let b = Operand::from_any(b)?;
@@ -546,8 +553,8 @@ pub fn power<'py>(a: &Bound<'py, PyAny>, b: &Bound<'py, PyAny>) -> PyResult<PyAr
     );
     if let Operand::Scalar { value, .. } = &b {
         match value {
-            Scalar::UInt(2) | Scalar::Int(2) | Scalar::Float(2.0) => table = &*SQUARE_TABLE,
-            Scalar::Float(0.5) => table = &*SQRT_TABLE,
+            Scalar::UInt(2) | Scalar::Int(2) | Scalar::Float(2.0) => table = &SQUARE_TABLE,
+            Scalar::Float(0.5) => table = &SQRT_TABLE,
             _ => {}
         };
     }

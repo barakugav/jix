@@ -795,14 +795,14 @@ mod tests {
 
         fn check<S: Simd>(simd: S) {
             macro_rules! case {
-                ($kernel:ident, $ta:ty, $tb:ty, $f:expr) => {
-                    let (a, b) = (<$ta>::simd_test_values(0), <$tb>::simd_test_values(5));
+                ($kernel:ident, $A:ty, $B:ty, $f:expr) => {
+                    let (a, b) = (<$A>::simd_test_values(0), <$B>::simd_test_values(5));
                     let what = concat!(
                         stringify!($kernel),
                         " ",
-                        stringify!($ta),
+                        stringify!($A),
                         " ",
-                        stringify!($tb)
+                        stringify!($B)
                     );
                     assert_same_elements(
                         $kernel.apply_bulk(a, b, &mut Default::default(), simd),
@@ -1118,8 +1118,8 @@ mod tests {
         use crate::scalar::ApproxEq;
         use crate::util::SimdTestValues;
         macro_rules! check {
-            ($t:ty) => {
-                let values = <$t>::edge_cases();
+            ($T:ty) => {
+                let values = <$T>::edge_cases();
                 let tols = [
                     0.0,
                     -0.0,
@@ -1129,8 +1129,8 @@ mod tests {
                     1.5,
                     2.0,
                     -0.1,
-                    <$t>::INFINITY,
-                    <$t>::NAN,
+                    <$T>::INFINITY,
+                    <$T>::NAN,
                 ];
                 for &a in &values {
                     for &b in &values {

@@ -54,7 +54,7 @@ def render_markdown(rows: list[Row], threshold: float) -> str:
         if marked and abs(cell.diff_pct) > threshold:
             # GitHub renders LaTeX colors in markdown: red for more instructions, green for fewer.
             color = "red" if cell.diff_pct > 0 else "green"
-            return f"{cell.new:,.0f} ($\\color{{{color}}}{{\\text{{{pct}\\%}}}}$)"
+            return f"{cell.new:,.0f} ($`\\color{{{color}}}{{\\text{{{pct}\\%}}}}`$)"
         return f"{cell.new:,.0f} ({pct}%)"
 
     changed = sum(1 for r in rows if "Ir" in r.metrics and abs(r.metrics["Ir"].diff_pct or 0) > threshold)

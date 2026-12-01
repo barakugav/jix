@@ -11,7 +11,7 @@ use crate::error::{ArithmeticStatus, Result};
 use crate::storage::{Index, OutBuf, OutBufInner, StridedBuf, StridedBufBytes, write_out_buf_slot};
 use crate::util::buf_pool::PoolBuf;
 use crate::util::{
-    ArrayExt, DimBitmap, NdCopier, NdIterUnordered, NdIterUnorderedDyn, PtrExt, PtrMutExt,
+    ArrayExt, DimBitmap, Func, NdCopier, NdIterUnordered, NdIterUnorderedDyn, PtrExt, PtrMutExt,
     PtrMutNoalias, PtrNoalias, REQUIRE_ALIGNED, array_from_fn_inline, const_min,
     default_strides_slice, fill_contiguous, prev_power_of_two, strided_span_bytes,
 };
@@ -60,6 +60,7 @@ pub(crate) trait ElementwisePipelineImpl<T> {
         simd: S,
     ) -> [T; N];
 
+    #[inline(always)]
     fn to_buf(
         &mut self,
         index: &Index<'_>,
@@ -145,7 +146,11 @@ where
         operands,
         index,
         context,
-        &|dst, dst_stride, len, flags, status| {
+        &|dst: PtrMutNoalias<'_, u8>,
+          dst_stride: usize,
+          len: usize,
+          flags: InnerLoopFlags,
+          status: &mut ArithmeticStatus| {
             let dst = dst.cast();
             let inner_loop_fn = match (flags.inputs_contiguous, flags.output_contiguous) {
                 (true, true) => inner_loop::<_, _, true, true>,
@@ -177,7 +182,11 @@ where
         &operands,
         index,
         context,
-        &|dst, dst_stride, len, flags, status| {
+        &|dst: PtrMutNoalias<'_, u8>,
+          dst_stride: usize,
+          len: usize,
+          flags: InnerLoopFlags,
+          status: &mut ArithmeticStatus| {
             let dst = dst.cast();
             let inner_loop_fn = match (flags.inputs_contiguous, flags.output_contiguous) {
                 (true, true) => inner_loop::<_, _, true, true>,
@@ -283,13 +292,13 @@ fn to_buf_type_erased<const N_OPERANDS: usize>(
                 )
             };
             let mut iteration_status = ArithmeticStatus::default();
-            inner_loop(
+            inner_loop.call((
                 dst,
                 dst_stride,
                 chunk_len,
                 inner_loop_flags,
                 &mut iteration_status,
-            );
+            ));
             status |= iteration_status;
 
             if let Some(staging) = &staging[0] {
@@ -420,13 +429,13 @@ fn to_buf_type_erased_dyn(
                 )
             };
             let mut iteration_status = ArithmeticStatus::default();
-            inner_loop(
+            inner_loop.call((
                 dst,
                 dst_stride,
                 chunk_len,
                 inner_loop_flags,
                 &mut iteration_status,
-            );
+            ));
             status |= iteration_status;
 
             if let Some(staging) = &staging[0] {
@@ -735,8 +744,16 @@ struct InnerLoopFlags {
     inputs_contiguous: bool,
     output_contiguous: bool,
 }
-type InnerLoop<'a> =
-    dyn Fn(PtrMutNoalias<'_, u8>, usize, usize, InnerLoopFlags, &mut ArithmeticStatus) + 'a;
+type InnerLoop<'a> = dyn for<'b> Func<
+        (
+            PtrMutNoalias<'b, u8>,
+            usize,
+            usize,
+            InnerLoopFlags,
+            &'b mut ArithmeticStatus,
+        ),
+        Output = (),
+    > + 'a;
 
 /// One region a pipeline reads - or writes - plus the cursor it is walked through.
 ///

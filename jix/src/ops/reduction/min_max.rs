@@ -53,9 +53,9 @@ pub(crate) mod traits {
     // `!(y >= x)`, that is if `x > y` or `x` is `NaN`. Two comparisons, as many as a `NaN`-blind
     // `x > y || x != x`; integers fold to `x > y`.
     macro_rules! impl_arg {
-        ($Trait:ident, $not_better:tt, [$($t:ty),*]) => {$(
+        ($Trait:ident, $not_better:tt, [$($T:ty),*]) => {$(
             #[allow(clippy::eq_op, clippy::neg_cmp_op_on_partial_ord)]
-            impl $Trait for $t {
+            impl $Trait for $T {
                 #[inline(always)]
                 fn update(state: (u64, Self), item: Self, idx: u64) -> (u64, Self) {
                     // Items come in stream order: a tie keeps the earlier one.
@@ -558,7 +558,7 @@ mod tests {
             row.iter().position(|x| x != x).unwrap_or(best) as u64
         }
         macro_rules! check {
-            ($t:ty) => {{
+            ($T:ty) => {{
                 for n in [1usize, 2, 3, 7, 8, 9, 16, 31, 33, 64, 65, 100, 513, 2049] {
                     let nan_sets = [
                         vec![],
@@ -577,18 +577,18 @@ mod tests {
                         let rows = ndarray::Array2::from_shape_fn((ncols, n), |(c, i)| {
                             let is_nan = nans.iter().any(|&j| j < n && (j + c) % n == i);
                             if is_nan {
-                                <$t>::NAN
+                                <$T>::NAN
                             } else {
-                                ((i * 7919 + c) % 13) as $t - 6.0
+                                ((i * 7919 + c) % 13) as $T - 6.0
                             }
                         });
-                        let expected = |beats: fn(&$t, &$t) -> bool| -> Vec<u64> {
+                        let expected = |beats: fn(&$T, &$T) -> bool| -> Vec<u64> {
                             rows.rows()
                                 .into_iter()
                                 .map(|r| expected(r, beats))
                                 .collect()
                         };
-                        let (exp_max, exp_min) = (expected(<$t>::gt), expected(<$t>::lt));
+                        let (exp_max, exp_min) = (expected(<$T>::gt), expected(<$T>::lt));
                         // The rows contiguous (one cell at a time), and as columns (across cells).
                         for (nd, dim) in [(rows.clone(), 1), (rows.t().to_owned(), 0)] {
                             for block in [[4096, 4096], [7, 5]] {
@@ -597,7 +597,7 @@ mod tests {
                                 let za = Array::compact_ndarray_with(&nd, params).unwrap();
                                 let what = format!(
                                     "{} n={n} nans={nans:?} dim={dim} block={block:?}",
-                                    stringify!($t)
+                                    stringify!($T)
                                 );
                                 let got_max = za.view().argmax(dim).to_ndarray::<IxDyn>().unwrap();
                                 let got_min = za.view().argmin(dim).to_ndarray::<IxDyn>().unwrap();

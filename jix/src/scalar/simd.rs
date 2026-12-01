@@ -76,12 +76,12 @@ pub(crate) trait SimdElementExt: SimdElement {
 
 macro_rules! impl_simd_element_ext {
     (
-        $t:ident,
-        V = $v:ident,
+        $T:ident,
+        V = $V:ident,
         mask8s_from_mask = |$mask:ident| $narrow:expr
     ) => {
-        impl SimdElementExt for $t {
-            type V<S: Simd> = S::$v;
+        impl SimdElementExt for $T {
+            type V<S: Simd> = S::$V;
 
             #[inline(always)]
             fn mask8s_from_mask<S: Simd>(

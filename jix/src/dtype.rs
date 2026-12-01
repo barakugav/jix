@@ -848,9 +848,23 @@ impl Dtype {
 
     /// The scalar kind, if this is a scalar dtype with no inner shape.
     #[inline(always)]
-    pub fn try_to_scalar(&self) -> Option<ScalarKind> {
-        let scalar = self.scalar_kind()?;
-        (Self::new_scalar(scalar) == *self).then_some(scalar)
+    pub const fn try_to_scalar(&self) -> Option<ScalarKind> {
+        let DtypeInner::Scalar {
+            kind,
+            itemsize,
+            alignment,
+            shape,
+        } = &self.0
+        else {
+            return None;
+        };
+        if !shape.is_empty()
+            || *itemsize != kind.itemsize()
+            || alignment.as_usize() != kind.alignment().as_usize()
+        {
+            return None;
+        }
+        Some(*kind)
     }
 
     /// Set the inner shape of the dtype, updating the itemsize to
@@ -921,7 +935,7 @@ impl std::fmt::Display for Dtype {
                 ScalarKind::Bool8 => f.write_str("bool8"),
             }
         } else {
-            <_ as std::fmt::Debug>::fmt(self, f)
+            std::fmt::Debug::fmt(self, f)
         }
     }
 }
@@ -1207,9 +1221,9 @@ pub unsafe trait Dtyped: Copy + Send + Sync + Sized + 'static {
 pub use jix_macros::Dtyped;
 
 macro_rules! impl_dtyped_scalar {
-    ($ty:ty, $kind:ident) => {
-        unsafe impl Dtyped for $ty {
-            const DTYPE: Dtype = Dtype::new_scalar(ScalarKind::$kind);
+    ($T:ty, $Kind:ident) => {
+        unsafe impl Dtyped for $T {
+            const DTYPE: Dtype = Dtype::new_scalar(ScalarKind::$Kind);
         }
     };
 }

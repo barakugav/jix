@@ -80,7 +80,7 @@ impl<S: StorageBase> Slice<S> {
         let shape = DimDyn::from_fn(ndim, |dim| slice[dim].len());
 
         let inner_spec = array.spec();
-        let mut block_shape = <_ as Clone>::clone(inner_spec.block_shape());
+        let mut block_shape = Clone::clone(inner_spec.block_shape());
         for dim in 0..ndim {
             if shape[dim] == input_shape[dim] {
                 continue; // dim is unchanged
@@ -334,9 +334,9 @@ impl SliceItem {
 }
 
 macro_rules! impl_from_range {
-    ($range_ty:ty) => {
-        impl From<$range_ty> for SliceItem {
-            fn from(r: $range_ty) -> Self {
+    ($Range:ty) => {
+        impl From<$Range> for SliceItem {
+            fn from(r: $Range) -> Self {
                 use std::ops::RangeBounds;
                 let to_i64 = |x| i64::try_from(x).unwrap_or(i64::MAX);
                 let start = match r.start_bound() {
@@ -356,13 +356,13 @@ macro_rules! impl_from_range {
     };
 }
 macro_rules! impl_from_range_all_types {
-    ($range_ty:ident) => {
-        impl_from_range!($range_ty<u32>);
-        impl_from_range!($range_ty<i32>);
-        impl_from_range!($range_ty<u64>);
-        impl_from_range!($range_ty<i64>);
-        impl_from_range!($range_ty<usize>);
-        impl_from_range!($range_ty<isize>);
+    ($Range:ident) => {
+        impl_from_range!($Range<u32>);
+        impl_from_range!($Range<i32>);
+        impl_from_range!($Range<u64>);
+        impl_from_range!($Range<i64>);
+        impl_from_range!($Range<usize>);
+        impl_from_range!($Range<isize>);
     };
 }
 

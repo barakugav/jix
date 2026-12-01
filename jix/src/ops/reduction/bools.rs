@@ -154,7 +154,7 @@ impl<S: StorageBase> Array<S> {
 mod tests {
     // test_reduction!(
     //     all,
-    //     |items| { items.fold(true, |m, x| m && <_ as crate::scalar::Cast<bool>>::cast(x)) },
+    //     |items| { items.fold(true, |m, x| m && crate::scalar::Cast::<bool>::cast(x)) },
     //     [i8, i16, i32, i64, u8, u16, u32, u64, f32, f64, bool8],
     //     logical_op_strategy,
     //     #[cfg(feature = "half")]
@@ -164,7 +164,7 @@ mod tests {
     // );
     // test_reduction!(
     //     any,
-    //     |items| { items.fold(false, |m, x| m || <_ as crate::scalar::Cast<bool>>::cast(x)) },
+    //     |items| { items.fold(false, |m, x| m || crate::scalar::Cast::<bool>::cast(x)) },
     //     [i8, i16, i32, i64, u8, u16, u32, u64, f32, f64, bool8],
     //     logical_op_strategy,
     //     #[cfg(feature = "half")]

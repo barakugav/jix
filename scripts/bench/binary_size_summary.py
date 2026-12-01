@@ -33,7 +33,7 @@ def main():
         if abs(pct) > args.threshold:
             # GitHub renders LaTeX colors in markdown: red for bigger, green for smaller.
             color = "red" if pct > 0 else "green"
-            return f"$\\color{{{color}}}{{\\text{{{pct:+.2f}\\%}}}}$"
+            return f"$`\\color{{{color}}}{{\\text{{{pct:+.2f}\\%}}}}`$"
         return f"{pct:+.2f}%"
 
     lines = [

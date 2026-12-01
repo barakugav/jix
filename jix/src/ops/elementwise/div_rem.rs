@@ -370,15 +370,15 @@ pub(crate) mod traits {
     macro_rules! float_div_rem {
         (
             mod = $m:ident,
-            T = $t:ident,
-            V<S> = $v:ident,
+            T = $T:ident,
+            V<S> = $V:ident,
             exact_limit = $exact_limit:expr,
         ) => {
             mod $m {
                 use fearless_simd::{Select, Simd, SimdBase, SimdFloat, SimdMask};
 
-                type T = $t;
-                type V<S> = <S as Simd>::$v;
+                type T = $T;
+                type V<S> = <S as Simd>::$V;
                 const EXACT_LIMIT: T = $exact_limit;
 
                 /// The exact `trunc(a / b)` and its residual `a - q * b`.
@@ -533,43 +533,43 @@ pub(crate) mod traits {
             }
 
             impl_scalar_op2!(
-                impl Div for [$t] {
+                impl Div for [$T] {
                     fn div = |a, b, _status| a / b,
                     fn div_bulk = |a, b, _status| a / b,
                 }
             );
             impl_scalar_op2!(
-                impl DivideTrunc for [$t] {
+                impl DivideTrunc for [$T] {
                     fn divide_trunc = |a, b, _status| $m::div_trunc(a, b),
                     fn divide_trunc_bulk = |a, b, _status| $m::div_trunc_v(a, b, a.token()),
                 }
             );
             impl_scalar_op2!(
-                impl DivideFloor for [$t] {
+                impl DivideFloor for [$T] {
                     fn divide_floor = |a, b, _status| $m::div_floor(a, b),
                     fn divide_floor_bulk = |a, b, _status| $m::div_floor_v(a, b, a.token()),
                 }
             );
             impl_scalar_op2!(
-                impl DivideEuclid for [$t] {
+                impl DivideEuclid for [$T] {
                     fn divide_euclid = |a, b, _status| $m::div_euclid(a, b),
                     fn divide_euclid_bulk = |a, b, _status| $m::div_euclid_v(a, b, a.token()),
                 }
             );
             impl_scalar_op2!(
-                impl RemainderTrunc for [$t] {
+                impl RemainderTrunc for [$T] {
                     fn remainder_trunc = |a, b, _status| $m::rem_trunc(a, b),
                     fn remainder_trunc_bulk = |a, b, _status| $m::rem_trunc_v(a, b, a.token()),
                 }
             );
             impl_scalar_op2!(
-                impl RemainderFloor for [$t] {
+                impl RemainderFloor for [$T] {
                     fn remainder_floor = |a, b, _status| $m::rem_floor(a, b),
                     fn remainder_floor_bulk = |a, b, _status| $m::rem_floor_v(a, b, a.token()),
                 }
             );
             impl_scalar_op2!(
-                impl RemainderEuclid for [$t] {
+                impl RemainderEuclid for [$T] {
                     fn remainder_euclid = |a, b, _status| $m::rem_euclid(a, b),
                     fn remainder_euclid_bulk = |a, b, _status| $m::rem_euclid_v(a, b, a.token()),
                 }
@@ -909,9 +909,9 @@ mod tests {
 
         fn check<S: Simd>(simd: S) {
             macro_rules! case {
-                ($kernel:ident, $t:ty, $f:expr) => {
-                    let (a, b) = (<$t>::simd_test_values(0), <$t>::simd_test_values(5));
-                    let what = concat!(stringify!($kernel), " ", stringify!($t));
+                ($kernel:ident, $T:ty, $f:expr) => {
+                    let (a, b) = (<$T>::simd_test_values(0), <$T>::simd_test_values(5));
+                    let what = concat!(stringify!($kernel), " ", stringify!($T));
                     assert_same_elements(
                         $kernel.apply_bulk(a, b, &mut Default::default(), simd),
                         |i| $f(a[i], b[i]),
@@ -931,7 +931,7 @@ mod tests {
     /// with `a` a multiple of it whose quotient is near an integer, near the exactness bound
     /// `$exact`, or far past it.
     macro_rules! float_test_pairs {
-        ($t:ty, $from_bits:expr, $from_f64:expr, $exact:expr) => {{
+        ($T:ty, $from_bits:expr, $from_f64:expr, $exact:expr) => {{
             let mut state = 0x9E37_79B9_7F4A_7C15u64;
             let mut next = move || {
                 state ^= state << 13;
@@ -955,14 +955,14 @@ mod tests {
             .chain([5e-324, f64::INFINITY, f64::NEG_INFINITY, f64::NAN])
             .map($from_f64)
             .chain([$from_bits(1)]) // the smallest subnormal
-            .collect::<Vec<$t>>();
-            let mut pairs: Vec<($t, $t)> = specials
+            .collect::<Vec<$T>>();
+            let mut pairs: Vec<($T, $T)> = specials
                 .iter()
                 .flat_map(|&a| specials.iter().map(move |&b| (a, b)))
                 .collect();
             for i in 0..100_000 {
-                let b: $t = $from_bits(next());
-                let a: $t = match i % 4 {
+                let b: $T = $from_bits(next());
+                let a: $T = match i % 4 {
                     0 => $from_bits(next()),
                     1 => b * $from_f64((next() % (1 << 30)) as f64 - (1 << 29) as f64),
                     2 => b * $from_f64($exact + (next() % 64) as f64 - 32.0),
@@ -989,15 +989,15 @@ mod tests {
 
         fn check<S: Simd>(simd: S) {
             macro_rules! case {
-                ($t:ident, $pairs:expr) => {{
+                ($T:ident, $pairs:expr) => {{
                     const N: usize = 64;
-                    let mut pairs: Vec<($t, $t)> = $pairs;
+                    let mut pairs: Vec<($T, $T)> = $pairs;
                     pairs.resize(pairs.len().next_multiple_of(N), (1.0, 1.0));
                     let same =
-                        |x: $t, y: $t| x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan());
+                        |x: $T, y: $T| x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan());
                     for chunk in pairs.chunks_exact(N) {
-                        let a: [$t; N] = std::array::from_fn(|i| chunk[i].0);
-                        let b: [$t; N] = std::array::from_fn(|i| chunk[i].1);
+                        let a: [$T; N] = std::array::from_fn(|i| chunk[i].0);
+                        let b: [$T; N] = std::array::from_fn(|i| chunk[i].1);
                         macro_rules! kernel {
                             ($kernel:expr) => {
                                 let bulk = $kernel.apply_bulk(a, b, &mut Default::default(), simd);
@@ -1227,7 +1227,7 @@ mod tests {
         let s = &mut crate::error::ArithmeticStatus::default(); // floats report no errors
 
         macro_rules! check {
-            ($t:ty, $pairs:expr, $exact:expr, $to_f64:expr, $round:expr) => {
+            ($T:ty, $pairs:expr, $exact:expr, $to_f64:expr, $round:expr) => {
                 for (a, b) in $pairs {
                     let (af, bf): (f64, f64) = ($to_f64(a), $to_f64(b));
                     if !af.is_finite() || !bf.is_finite() || bf == 0.0 {
@@ -1242,7 +1242,7 @@ mod tests {
                         a.divide_euclid(b, s),
                     ];
                     for (q, x) in exact.into_iter().zip(actual) {
-                        let expected: $t = $round(q);
+                        let expected: $T = $round(q);
                         let what = format!("{a:e} / {b:e}: {x:e}, expected {expected:e}");
                         if q.unsigned_abs() < $exact {
                             assert!(x == expected, "{what}");
@@ -1278,9 +1278,9 @@ mod tests {
         let s = &mut crate::error::ArithmeticStatus::default(); // floats report no errors
 
         macro_rules! check {
-            ($t:ty, $pairs:expr, $refs:expr) => {{
+            ($T:ty, $pairs:expr, $refs:expr) => {{
                 let (trunc_ref, floor_ref, euclid_ref) = $refs;
-                let same = |x: $t, y: $t| x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan());
+                let same = |x: $T, y: $T| x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan());
                 for (a, b) in $pairs {
                     let what = format!("{a:e} % {b:e}");
                     assert!(
@@ -1299,20 +1299,20 @@ mod tests {
             }};
         }
         macro_rules! fmod_refs {
-            ($t:ty) => {
+            ($T:ty) => {
                 (
-                    |a: $t, b: $t| a % b,
-                    |a: $t, b: $t| {
+                    |a: $T, b: $T| a % b,
+                    |a: $T, b: $T| {
                         let r = a % b;
                         if r == 0.0 {
-                            <$t>::copysign(0.0, b)
+                            <$T>::copysign(0.0, b)
                         } else if (r < 0.0) != (b < 0.0) {
                             r + b
                         } else {
                             r
                         }
                     },
-                    |a: $t, b: $t| a.rem_euclid(b),
+                    |a: $T, b: $T| a.rem_euclid(b),
                 )
             };
         }
@@ -1528,13 +1528,13 @@ mod tests {
 
     // Integer division by zero fails the read.
     macro_rules! test_div_by_zero {
-        ($($t:ident),*) => {$(
+        ($($T:ident),*) => {$(
             paste::paste! {
                 #[test]
-                fn [<div_by_zero_ $t>]() {
+                fn [<div_by_zero_ $T>]() {
                     let n = 1000;
-                    let nd_a = ndarray::Array1::from_shape_fn(n, |i| (i % 100) as $t);
-                    let mut nd_b = ndarray::Array1::from_shape_fn(n, |i| (i % 7 + 1) as $t);
+                    let nd_a = ndarray::Array1::from_shape_fn(n, |i| (i % 100) as $T);
+                    let mut nd_b = ndarray::Array1::from_shape_fn(n, |i| (i % 7 + 1) as $T);
                     nd_b[300] = 0;
                     nd_b[n - 1] = 0;
                     let expected = ndarray::Zip::from(&nd_a)
@@ -1590,12 +1590,12 @@ mod tests {
     #[test]
     fn div_min_by_minus_one_wraps() {
         macro_rules! check {
-            ($($t:ident),*) => {$(
-                let a = crate::Array::compact_ndarray(&ndarray::array![$t::MIN, 7, $t::MAX]);
-                let b = crate::Array::compact_ndarray(&ndarray::array![-1 as $t, -1, -1]);
+            ($($T:ident),*) => {$(
+                let a = crate::Array::compact_ndarray(&ndarray::array![$T::MIN, 7, $T::MAX]);
+                let b = crate::Array::compact_ndarray(&ndarray::array![-1 as $T, -1, -1]);
                 let (a, b) = (a.unwrap(), b.unwrap());
                 let res = (a / b).to_ndarray::<ndarray::Ix1>().unwrap();
-                assert_eq!(res, ndarray::array![$t::MIN, -7, -$t::MAX], stringify!($t));
+                assert_eq!(res, ndarray::array![$T::MIN, -7, -$T::MAX], stringify!($T));
             )*};
         }
         check!(i8, i16, i32, i64);
@@ -1687,13 +1687,13 @@ mod tests {
         }
 
         macro_rules! check {
-            ($($t:ty),*) => {$(
-                for f in quotients::<$t>() {
+            ($($T:ty),*) => {$(
+                for f in quotients::<$T>() {
                     check(f, (7, 3), 2, ArithmeticStatus::default());
                     check(f, (7, 0), 0, DivideByZero.into());
-                    check(f, (<$t>::MIN, 0), 0, DivideByZero.into());
+                    check(f, (<$T>::MIN, 0), 0, DivideByZero.into());
                 }
-                for f in remainders::<$t>() {
+                for f in remainders::<$T>() {
                     check(f, (7, 3), 1, ArithmeticStatus::default());
                     check(f, (7, 0), 0, DivideByZero.into());
                 }
@@ -1702,12 +1702,12 @@ mod tests {
         check!(i8, i16, i32, i64, u8, u16, u32, u64);
         // `MIN` by `-1`: a quotient of `MIN`, wrapped, and an exact remainder of `0`, no errors.
         macro_rules! check_signed {
-            ($($t:ty),*) => {$(
-                for f in quotients::<$t>() {
-                    check(f, (<$t>::MIN, -1), <$t>::MIN, ArithmeticStatus::default());
+            ($($T:ty),*) => {$(
+                for f in quotients::<$T>() {
+                    check(f, (<$T>::MIN, -1), <$T>::MIN, ArithmeticStatus::default());
                 }
-                for f in remainders::<$t>() {
-                    check(f, (<$t>::MIN, -1), 0, ArithmeticStatus::default());
+                for f in remainders::<$T>() {
+                    check(f, (<$T>::MIN, -1), 0, ArithmeticStatus::default());
                 }
             )*};
         }
@@ -1739,24 +1739,24 @@ mod tests {
     }
 
     macro_rules! test_float_div_special_values {
-        ($($t:ident),*) => {$(
+        ($($T:ident),*) => {$(
             paste::paste! {
                 /// Float division by zero and the other special values give the IEEE values, which
                 /// are not errors: in the bulk part of the loop, and in its scalar tail.
                 #[test]
-                fn [<float_div_special_values_read_ $t>]() {
+                fn [<float_div_special_values_read_ $T>]() {
                     #[cfg(feature = "half")]
                     #[allow(unused_imports)]
                     use crate::scalar::f16;
 
-                    let c = |x: f64| <f64 as crate::scalar::Cast<$t>>::cast(x);
+                    let c = |x: f64| <f64 as crate::scalar::Cast<$T>>::cast(x);
                     let n = 1000;
                     let inf = f64::INFINITY;
                     for (x, y) in [
                         (c(5.0), c(0.0)),
                         (c(0.0), c(0.0)),
                         (c(inf), c(inf)),
-                        ($t::MAX, c(0.25)),
+                        ($T::MAX, c(0.25)),
                         (c(f64::NAN), c(0.0)),
                         (c(inf), c(0.0)),
                         (c(-1.0), c(inf)),
@@ -1773,7 +1773,7 @@ mod tests {
                             let res = q.to_ndarray::<ndarray::Ix1>().expect(&what);
                             let expected =
                                 ndarray::Zip::from(&nd_a).and(&nd_b).map_collect(|&x, &y| x / y);
-                            let same = |(r, e): (&$t, &$t)| r == e || r.is_nan() && e.is_nan();
+                            let same = |(r, e): (&$T, &$T)| r == e || r.is_nan() && e.is_nan();
                             assert!(res.iter().zip(&expected).all(same), "{what}");
                         }
                     }

@@ -219,9 +219,9 @@ mod tests {
 
         fn check<S: Simd>(simd: S) {
             macro_rules! case {
-                ($kernel:ident, $t:ty, $f:expr) => {
-                    let xs = <$t>::simd_test_values(0);
-                    let what = concat!(stringify!($kernel), " ", stringify!($t));
+                ($kernel:ident, $T:ty, $f:expr) => {
+                    let xs = <$T>::simd_test_values(0);
+                    let what = concat!(stringify!($kernel), " ", stringify!($T));
                     assert_same_elements(
                         $kernel.apply_bulk(xs, &mut Default::default(), simd),
                         |i| $f(xs[i]),

@@ -64,7 +64,7 @@ impl<S: StorageBase> Repeat<S> {
         check_shape_overflow(new_shape.as_slice(), array.dtype().itemsize() as _)?;
 
         let inner_spec = array.spec();
-        let mut block_shape = <_ as Clone>::clone(inner_spec.block_shape());
+        let mut block_shape = Clone::clone(inner_spec.block_shape());
         // A repeat preserves whether the repeated dimension is fixed: a fixed block length is
         // scaled with the repeat count and stays fixed, a non-fixed one stays non-fixed.
         let block_shape_fixed_dims = inner_spec.block_shape_fixed_dims();

@@ -1,49 +1,45 @@
-macro_rules! define_op1_desc {
+macro_rules! dispatch_entries1 {
     (
         $CoreOp:ident,
-        [$($ty:ty),*],
-        $cast_kind:ident
+        [$($T:ty),*],
+        $CastKind:ident
     ) => {
-        vec![
-            $(
-                crate::ops::common::OpFnDescriptor::new1::<$ty>(crate::ops::common::CastKind::$cast_kind, |a| {
-                    let res = jix_core::ops::$CoreOp::new_array(a)
-                        .map(crate::util::IntoAnyDyn::into_any_dyn);
-                    <_ as crate::util::IntoPyResult<_>>::into_py_result(res)
-                }),
-            )*
-        ]
+        [$(crate::ops::common::dispatch_entries1!(@entry $CoreOp, $T, $CastKind)),*]
+    };
+    (@entry $CoreOp:ident, $T:ty, $CastKind:ident) => {
+        crate::ops::common::OpFnDescriptor::new1::<$T>(crate::ops::common::CastKind::$CastKind, |[a], _args: ()| {
+            let a = crate::ops::common::input_into_typed::<$T>(a);
+            jix_core::ops::$CoreOp::new_array(a).map(crate::util::IntoAnyDyn::into_any_dyn)
+        })
     };
 
     (
         $CoreOp:ident,
         extra_args = $extra_args_struct:ident as $args:ident $extra_args_group:tt,
-        [$($ty:ty),*],
-        $cast_kind:ident
+        [$($T:ty),*],
+        $CastKind:ident
     ) => {
-        vec![
-            $(
-                crate::ops::common::define_op1_desc!(
-                    @inner_with_extra_args
-                    $CoreOp,
-                    extra_args = $extra_args_struct as $args $extra_args_group,
-                    $ty,
-                    $cast_kind
-                ),
-            )*
-        ]
+        [$(
+            crate::ops::common::dispatch_entries1!(
+                @inner_with_extra_args
+                $CoreOp,
+                extra_args = $extra_args_struct as $args $extra_args_group,
+                $T,
+                $CastKind
+            ),
+        )*]
     };
     (
         @inner_with_extra_args
         $CoreOp:ident,
         extra_args = $extra_args_struct:ident as $args:ident { $($accessor:expr),* $(,)? },
-        $ty:ty,
-        $cast_kind:ident
+        $T:ty,
+        $CastKind:ident
     ) => {
-        crate::ops::common::OpFnDescriptor::<1, $extra_args_struct>::new1_args::<$ty>(crate::ops::common::CastKind::$cast_kind, |a, $args| {
-            let res = jix_core::ops::$CoreOp::new_array(a, $($accessor),*)
-                .map(crate::util::IntoAnyDyn::into_any_dyn);
-            <_ as crate::util::IntoPyResult<_>>::into_py_result(res)
+        crate::ops::common::OpFnDescriptor::<1, $extra_args_struct>::new1::<$T>(crate::ops::common::CastKind::$CastKind, |[a], $args| {
+            let a = crate::ops::common::input_into_typed::<$T>(a);
+            jix_core::ops::$CoreOp::new_array(a, $($accessor),*)
+                .map(crate::util::IntoAnyDyn::into_any_dyn)
         })
     };
 }
@@ -54,16 +50,15 @@ macro_rules! define_op1_table {
         $CoreOp:ident,
         dispatch = { $($dispatch:tt)* }
     ) => {{
-        static DISPATCH_TABLE: ::std::sync::LazyLock<crate::ops::common::OpDescriptor<1, ()>> = ::std::sync::LazyLock::new(|| {
+        static DISPATCH_TABLE: crate::ops::common::OpDescriptor<1, ()> =
             crate::ops::common::OpDescriptor::new(
                 stringify!($name),
-                crate::ops::common::define_op1_desc!(
+                &crate::ops::common::dispatch_entries1!(
                     $CoreOp,
                     $($dispatch)*
                 ),
-            )
-        });
-        &*DISPATCH_TABLE
+            );
+        &DISPATCH_TABLE
     }};
 }
 
@@ -92,54 +87,53 @@ macro_rules! define_op1 {
     };
 }
 
-macro_rules! define_op2_desc {
+macro_rules! dispatch_entries2 {
     (
         $CoreOp:ident,
         [$($items:tt)*],
-        ($a_cast:ident, $b_cast:ident)
-    ) => {{
-        let mut descs = Vec::new();
-        crate::ops::common::define_op2_desc!(@push descs, $CoreOp, $a_cast, $b_cast, $($items)*);
-        descs
-    }};
+        ($ACast:ident, $BCast:ident)
+    ) => {
+        crate::ops::common::dispatch_entries2!(@acc $CoreOp, $ACast, $BCast, [], $($items)*)
+    };
     (
         $CoreOp:ident,
         [$($items:tt)*],
-        $cast_kind:ident
+        $CastKind:ident
     ) => {
-        crate::ops::common::define_op2_desc!($CoreOp, [$($items)*], ($cast_kind, $cast_kind))
+        crate::ops::common::dispatch_entries2!($CoreOp, [$($items)*], ($CastKind, $CastKind))
     };
 
     (
-        @push $descs:ident, $CoreOp:ident, $a_cast:ident, $b_cast:ident,
-        ($a_ty:ty, $b_ty:ty) $(, $($rest:tt)*)?
+        @acc $CoreOp:ident, $ACast:ident, $BCast:ident, [$($done:expr,)*],
+        ($A:ty, $B:ty) $(, $($rest:tt)*)?
     ) => {
-        $descs.push(crate::ops::common::define_op2_desc!(
-            @desc $CoreOp, $a_ty, $b_ty, $a_cast, $b_cast
-        ));
-        crate::ops::common::define_op2_desc!(
-            @push $descs, $CoreOp, $a_cast, $b_cast, $($($rest)*)?
-        );
+        crate::ops::common::dispatch_entries2!(
+            @acc $CoreOp, $ACast, $BCast,
+            [$($done,)* crate::ops::common::dispatch_entries2!(@desc $CoreOp, $A, $B, $ACast, $BCast),],
+            $($($rest)*)?
+        )
     };
     (
-        @push $descs:ident, $CoreOp:ident, $a_cast:ident, $b_cast:ident,
-        $ty:ty $(, $($rest:tt)*)?
+        @acc $CoreOp:ident, $ACast:ident, $BCast:ident, [$($done:expr,)*],
+        $T:ty $(, $($rest:tt)*)?
     ) => {
-        $descs.push(crate::ops::common::define_op2_desc!(
-            @desc $CoreOp, $ty, $ty, $a_cast, $b_cast
-        ));
-        crate::ops::common::define_op2_desc!(
-            @push $descs, $CoreOp, $a_cast, $b_cast, $($($rest)*)?
-        );
+        crate::ops::common::dispatch_entries2!(
+            @acc $CoreOp, $ACast, $BCast,
+            [$($done,)* crate::ops::common::dispatch_entries2!(@desc $CoreOp, $T, $T, $ACast, $BCast),],
+            $($($rest)*)?
+        )
     };
-    (@push $descs:ident, $CoreOp:ident, $a_cast:ident, $b_cast:ident,) => {};
+    (@acc $CoreOp:ident, $ACast:ident, $BCast:ident, [$($done:expr,)*], $(,)?) => {
+        [$($done),*]
+    };
 
-    (@desc $CoreOp:ident, $a_ty:ty, $b_ty:ty, $a_cast:ident, $b_cast:ident) => {
-        crate::ops::common::OpFnDescriptor::new2::<$a_ty, $b_ty>(
-            [crate::ops::common::CastKind::$a_cast, crate::ops::common::CastKind::$b_cast],
-            |a, b| {
-                let res = jix_core::ops::$CoreOp::new_array(a, b).map(crate::util::IntoAnyDyn::into_any_dyn);
-                <_ as crate::util::IntoPyResult<_>>::into_py_result(res)
+    (@desc $CoreOp:ident, $A:ty, $B:ty, $ACast:ident, $BCast:ident) => {
+        crate::ops::common::OpFnDescriptor::new2::<$A, $B>(
+            [crate::ops::common::CastKind::$ACast, crate::ops::common::CastKind::$BCast],
+            |inputs, _args: ()| {
+                let (a, b) = crate::ops::common::inputs2_into_typed::<$A, $B>(inputs);
+                jix_core::ops::$CoreOp::new_array(a, b)
+                    .map(crate::util::IntoAnyDyn::into_any_dyn)
             },
         )
     };
@@ -152,17 +146,16 @@ macro_rules! define_op2_table {
         dispatch = { $($dispatch:tt)* }
         $(, $option:ident = $option_val:expr)*
     ) => {{
-        static DISPATCH_TABLE: ::std::sync::LazyLock<crate::ops::common::OpDescriptor<2, ()>> = ::std::sync::LazyLock::new(|| {
+        static DISPATCH_TABLE: crate::ops::common::OpDescriptor<2, ()> =
             crate::ops::common::OpDescriptor::new(
                 stringify!($name),
-                crate::ops::common::define_op2_desc!(
+                &crate::ops::common::dispatch_entries2!(
                     $CoreOp,
                     $($dispatch)*
                 ),
             )
-            $(.$option($option_val))*
-        });
-        &*DISPATCH_TABLE
+            $(.$option($option_val))*;
+        &DISPATCH_TABLE
     }};
 }
 
@@ -197,5 +190,6 @@ macro_rules! define_op2 {
 }
 
 pub(crate) use {
-    define_op1, define_op1_desc, define_op1_table, define_op2, define_op2_desc, define_op2_table,
+    define_op1, define_op1_table, define_op2, define_op2_table, dispatch_entries1,
+    dispatch_entries2,
 };

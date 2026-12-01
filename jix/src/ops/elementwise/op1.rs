@@ -26,19 +26,32 @@ pub(crate) trait Op1Kernel<T> {
     }
 }
 impl<S, K> Op1<S, K> {
+    #[inline(never)]
     pub(crate) fn new(array: S, kernel: K) -> Result<Self>
     where
         S: Storage,
         K: Op1Kernel<S::Item, Output: Dtyped>,
     {
-        check_dtype_size_nonzero(&K::Output::DTYPE)?;
-        check_shape_overflow(array.shape(), K::Output::DTYPE.itemsize() as _)?;
-        let cache_id = ArrayCacheId::new();
-        let mut spec = array.spec().dynamic().clone();
-        spec.add_elementwise_cost(1.0);
-        spec.flags =
-            ArraySpecFlags::new().with_read_tiling(ReadTiling::fused([array.spec().read_tiling()]));
-        spec.add_cache_id(cache_id);
+        // out of line, non generic. reduce binary size
+        #[inline(never)]
+        fn new_impl(
+            shape: &[u64],
+            inner_spec: ArraySpec<'_>,
+            output_dtype: &Dtype,
+        ) -> Result<(ArrayCacheId, ArraySpecDynamic)> {
+            check_dtype_size_nonzero(output_dtype)?;
+            check_shape_overflow(shape, output_dtype.itemsize() as _)?;
+            let cache_id = ArrayCacheId::new();
+            let mut spec = inner_spec.dynamic().clone();
+            spec.add_elementwise_cost(1.0);
+            spec.flags = ArraySpecFlags::new()
+                .with_read_tiling(ReadTiling::fused([inner_spec.read_tiling()]));
+            spec.add_cache_id(cache_id);
+            Ok((cache_id, spec))
+        }
+        let (cache_id, spec) =
+            new_impl(array.shape(), array.spec(), Dtype::new_ref::<K::Output>())?;
+
         Ok(Self {
             array,
             kernel,

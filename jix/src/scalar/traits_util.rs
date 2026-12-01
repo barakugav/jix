@@ -36,20 +36,20 @@ macro_rules! define_scalar_op1_trait {
 }
 
 macro_rules! impl_scalar_op1 {
-    (impl $Trait:ident for [$($t:ty),* $(,)?] $body:tt) => {
-        $(crate::scalar::traits_util::impl_scalar_op1!(@impl_one impl $Trait for $t $body);)*
+    (impl $Trait:ident for [$($T:ty),* $(,)?] $body:tt) => {
+        $(crate::scalar::traits_util::impl_scalar_op1!(@impl_one impl $Trait for $T $body);)*
     };
 
     // special case for bool output
     (
         @impl_one
-        impl $Trait:ident for $t:ty {
+        impl $Trait:ident for $T:ty {
             type Output = bool8;
             fn $f:ident = |$x:ident| $f_expr:expr,
             fn $f_bulk:ident = |$v:ident| $f_bulk_expr:expr,
         }
     ) => {
-        impl $Trait for $t {
+        impl $Trait for $T {
             type Output = crate::scalar::bool8;
             #[inline(always)]
             fn $f(self) -> crate::scalar::bool8 {
@@ -75,22 +75,22 @@ macro_rules! impl_scalar_op1 {
     };
 
     // Without `type Output`, default to `Self`
-    (@impl_one impl $Trait:ident for $t:ty { fn $($fns:tt)* }) => {
+    (@impl_one impl $Trait:ident for $T:ty { fn $($fns:tt)* }) => {
         crate::scalar::traits_util::impl_scalar_op1!(
-            @impl_one impl $Trait for $t { type Output = Self; fn $($fns)* }
+            @impl_one impl $Trait for $T { type Output = Self; fn $($fns)* }
         );
     };
 
     (
         @impl_one
-        impl $Trait:ident for $t:ty {
-            type Output = $Out:ty;
+        impl $Trait:ident for $T:ty {
+            type Output = $Output:ty;
             fn $f:ident = |$x:ident| $f_expr:expr,
             $(fn $f_bulk:ident = |$v:ident| $f_bulk_expr:expr,)?
         }
     ) => {
-        impl $Trait for $t {
-            type Output = $Out;
+        impl $Trait for $T {
+            type Output = $Output;
             #[inline(always)]
             fn $f(self) -> Self::Output {
                 let $x = self;
@@ -177,31 +177,31 @@ macro_rules! define_scalar_op2_trait {
 
 macro_rules! impl_scalar_op2 {
     // Each left-hand type with each of the right-hand types
-    (impl $Trait:ident for [$($t:ty),* $(,)?] x $rhs:tt $body:tt) => {
-        $(crate::scalar::traits_util::impl_scalar_op2!(@impl_lhs $body impl $Trait<$rhs> for $t);)*
+    (impl $Trait:ident for [$($T:ty),* $(,)?] x $rhs:tt $body:tt) => {
+        $(crate::scalar::traits_util::impl_scalar_op2!(@impl_lhs $body impl $Trait<$rhs> for $T);)*
     };
-    (@impl_lhs $body:tt impl $Trait:ident<[$($rhs:ty),* $(,)?]> for $t:ty) => {
-        $(crate::scalar::traits_util::impl_scalar_op2!(@impl_one impl $Trait<$rhs> for $t $body);)*
+    (@impl_lhs $body:tt impl $Trait:ident<[$($Rhs:ty),* $(,)?]> for $T:ty) => {
+        $(crate::scalar::traits_util::impl_scalar_op2!(@impl_one impl $Trait<$Rhs> for $T $body);)*
     };
 
     // Each type with itself as the right-hand side
-    (impl $Trait:ident for [$($t:ty),* $(,)?] $body:tt) => {
-        $(crate::scalar::traits_util::impl_scalar_op2!(@impl_one impl $Trait<$t> for $t $body);)*
+    (impl $Trait:ident for [$($T:ty),* $(,)?] $body:tt) => {
+        $(crate::scalar::traits_util::impl_scalar_op2!(@impl_one impl $Trait<$T> for $T $body);)*
     };
 
     // special case for bool output
     (
         @impl_one
-        impl $Trait:ident<$rhs:ty> for $t:ty {
+        impl $Trait:ident<$Rhs:ty> for $T:ty {
             type Output = bool8;
             fn $f:ident = |$a:ident, $b:ident| $f_expr:expr,
             fn $f_bulk:ident = |$va:ident, $vb:ident| $f_bulk_expr:expr,
         }
     ) => {
-        impl $Trait<$rhs> for $t {
+        impl $Trait<$Rhs> for $T {
             type Output = crate::scalar::bool8;
             #[inline(always)]
-            fn $f(self, rhs: $rhs) -> crate::scalar::bool8 {
+            fn $f(self, rhs: $Rhs) -> crate::scalar::bool8 {
                 let $a = self;
                 let $b = rhs;
                 crate::scalar::bool8::from($f_expr)
@@ -210,7 +210,7 @@ macro_rules! impl_scalar_op2 {
             #[inline(always)]
             fn $f_bulk<const N: usize, S: fearless_simd::Simd>(
                 xs: [Self; N],
-                ys: [$rhs; N],
+                ys: [$Rhs; N],
                 simd: S,
             ) -> [crate::scalar::bool8; N] {
                 #[allow(unused_imports)]
@@ -227,26 +227,26 @@ macro_rules! impl_scalar_op2 {
     };
 
     // Without `type Output`, default to `Self`
-    (@impl_one impl $Trait:ident<$rhs:ty> for $t:ty { fn $($fns:tt)* }) => {
+    (@impl_one impl $Trait:ident<$Rhs:ty> for $T:ty { fn $($fns:tt)* }) => {
         crate::scalar::traits_util::impl_scalar_op2!(
-            @impl_one impl $Trait<$rhs> for $t { type Output = Self; fn $($fns)* }
+            @impl_one impl $Trait<$Rhs> for $T { type Output = Self; fn $($fns)* }
         );
     };
 
     (
         @impl_one
-        impl $Trait:ident<$rhs:ty> for $t:ty {
-            type Output = $Out:ty;
+        impl $Trait:ident<$Rhs:ty> for $T:ty {
+            type Output = $Output:ty;
             fn $f:ident = |$a:ident, $b:ident $(, $status:ident)?| $f_expr:expr,
             $(fn $f_bulk:ident = |$($v:ident),+| $f_bulk_expr:expr,)?
         }
     ) => {
-        impl $Trait<$rhs> for $t {
-            type Output = $Out;
+        impl $Trait<$Rhs> for $T {
+            type Output = $Output;
             #[inline(always)]
             fn $f(
                 self,
-                rhs: $rhs
+                rhs: $Rhs
                 $(, $status: &mut crate::error::ArithmeticStatus)?
             ) -> Self::Output {
                 let $a = self;
@@ -255,50 +255,50 @@ macro_rules! impl_scalar_op2 {
             }
 
             $(crate::scalar::traits_util::impl_scalar_op2!(
-                @bulk $Trait<$rhs>::$f, fn $f_bulk = |$($v),+| $f_bulk_expr
+                @bulk $Trait<$Rhs>::$f, fn $f_bulk = |$($v),+| $f_bulk_expr
             );)?
         }
     };
 
     (
-        @bulk $Trait:ident<$rhs:ty>::$f:ident,
+        @bulk $Trait:ident<$Rhs:ty>::$f:ident,
         fn $f_bulk:ident = |$va:ident, $vb:ident| $f_bulk_expr:expr
     ) => {
         #[inline(always)]
         fn $f_bulk<const N: usize, S: fearless_simd::Simd>(
             xs: [Self; N],
-            ys: [$rhs; N],
+            ys: [$Rhs; N],
             simd: S,
         ) -> [Self::Output; N] {
             #[allow(unused_imports)]
             use fearless_simd::{Bytes, Select, SimdBase, SimdFloat, SimdInt, SimdMask};
-            crate::scalar::simd::map_vectors2::<Self, $rhs, Self::Output, N, S>(
+            crate::scalar::simd::map_vectors2::<Self, $Rhs, Self::Output, N, S>(
                 xs,
                 ys,
-                #[inline(always)] |a, b| <Self as $Trait<$rhs>>::$f(a, b),
+                #[inline(always)] |a, b| <Self as $Trait<$Rhs>>::$f(a, b),
                 #[inline(always)] |$va, $vb| $f_bulk_expr,
                 simd,
             )
         }
     };
     (
-        @bulk $Trait:ident<$rhs:ty>::$f:ident,
+        @bulk $Trait:ident<$Rhs:ty>::$f:ident,
         fn $f_bulk:ident = |$va:ident, $vb:ident, $status:ident| $f_bulk_expr:expr
     ) => {
         #[inline(always)]
         fn $f_bulk<const N: usize, S: fearless_simd::Simd>(
             xs: [Self; N],
-            ys: [$rhs; N],
+            ys: [$Rhs; N],
             status: &mut crate::error::ArithmeticStatus,
             simd: S,
         ) -> [Self::Output; N] {
             #[allow(unused_imports)]
             use fearless_simd::{Bytes, Select, SimdBase, SimdFloat, SimdInt, SimdMask};
-            crate::scalar::simd::map_vectors2_status::<Self, $rhs, Self::Output, N, S>(
+            crate::scalar::simd::map_vectors2_status::<Self, $Rhs, Self::Output, N, S>(
                 xs,
                 ys,
                 status,
-                #[inline(always)] |a, b, status| <Self as $Trait<$rhs>>::$f(a, b, status),
+                #[inline(always)] |a, b, status| <Self as $Trait<$Rhs>>::$f(a, b, status),
                 #[inline(always)] |$va, $vb, $status| $f_bulk_expr,
                 simd,
             )

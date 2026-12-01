@@ -38,7 +38,7 @@ pub(crate) mod traits {
                 }
                 let items = items.map_inline(
                     #[inline(always)]
-                    |x| <_ as crate::scalar::Cast<Self::Output>>::cast(x),
+                    |x| crate::scalar::Cast::<Self::Output>::cast(x),
                 );
                 <Self::Output as crate::scalar::$OpTrait>::$f_bulk(states, items, simd)
             }
@@ -87,15 +87,15 @@ pub(crate) mod traits {
     }
 
     macro_rules! impl_sum {
-        ($item_ty:ty, $output_ty:ty, is_precise = $is_precise:expr, simd="enabled") => {
-            impl_sum!($item_ty, $output_ty, is_precise = $is_precise, { update_bulk_simd!(Sum, Add::add_bulk); });
+        ($Item:ty, $Output:ty, is_precise = $is_precise:expr, simd="enabled") => {
+            impl_sum!($Item, $Output, is_precise = $is_precise, { update_bulk_simd!(Sum, Add::add_bulk); });
         };
-        ($item_ty:ty, $output_ty:ty, is_precise = $is_precise:expr) => {
-            impl_sum!($item_ty, $output_ty, is_precise = $is_precise, {});
+        ($Item:ty, $Output:ty, is_precise = $is_precise:expr) => {
+            impl_sum!($Item, $Output, is_precise = $is_precise, {});
         };
-        ($item_ty:ty, $output_ty:ty, is_precise = $is_precise:expr, { $($bulk:tt)* }) => {
-            impl Sum for $item_ty {
-                type Output = $output_ty;
+        ($Item:ty, $Output:ty, is_precise = $is_precise:expr, { $($bulk:tt)* }) => {
+            impl Sum for $Item {
+                type Output = $Output;
 
                 const IS_PRECISE: bool = $is_precise;
 
@@ -109,7 +109,7 @@ pub(crate) mod traits {
                 }
                 #[inline(always)]
                 fn update(state: Self::Output, item: Self) -> Self::Output {
-                    let item = <_ as crate::scalar::Cast<Self::Output>>::cast(item);
+                    let item = crate::scalar::Cast::<Self::Output>::cast(item);
                     crate::scalar::Add::add(state, item)
                 }
                 $($bulk)*
@@ -173,20 +173,20 @@ pub(crate) mod traits {
         fn merge_states(a: Self::Output, b: Self::Output) -> Self::Output;
     }
     macro_rules! impl_product {
-        ($item_ty:ty, $output_ty:ty, simd="enabled") => {
-            impl_product!($item_ty, $output_ty, { update_bulk_simd!(Product, Mul::mul_bulk); });
+        ($Item:ty, $Output:ty, simd="enabled") => {
+            impl_product!($Item, $Output, { update_bulk_simd!(Product, Mul::mul_bulk); });
         };
-        ($item_ty:ty, $output_ty:ty, simd=disable_on_x86_64($($disable_on_x86_64:ident),*)) => {
-            impl_product!($item_ty, $output_ty, {
+        ($Item:ty, $Output:ty, simd=disable_on_x86_64($($disable_on_x86_64:ident),*)) => {
+            impl_product!($Item, $Output, {
                 update_bulk_simd!(Product, Mul::mul_bulk, disable_on_x86_64 = [$($disable_on_x86_64),*]);
             });
         };
-        ($item_ty:ty, $output_ty:ty) => {
-            impl_product!($item_ty, $output_ty, {});
+        ($Item:ty, $Output:ty) => {
+            impl_product!($Item, $Output, {});
         };
-        ($item_ty:ty, $output_ty:ty, { $($bulk:tt)* }) => {
-            impl Product for $item_ty {
-                type Output = $output_ty;
+        ($Item:ty, $Output:ty, { $($bulk:tt)* }) => {
+            impl Product for $Item {
+                type Output = $Output;
 
                 #[inline(always)]
                 fn init() -> Self::Output {
@@ -194,7 +194,7 @@ pub(crate) mod traits {
                 }
                 #[inline(always)]
                 fn update(state: Self::Output, item: Self) -> Self::Output {
-                    let item = <_ as crate::scalar::Cast<Self::Output>>::cast(item);
+                    let item = crate::scalar::Cast::<Self::Output>::cast(item);
                     crate::scalar::Mul::mul(state, item)
                 }
                 $($bulk)*
@@ -258,10 +258,10 @@ pub(crate) mod traits {
         fn finalize(state: Self::State, nitems: u64) -> Option<Self::Output>;
     }
     macro_rules! impl_mean {
-        ($ItemT:ty, $MeanT:ty, $FinalizeT:ty, $OutputT:ty) => {
-            impl Mean for $ItemT {
-                type Output = $OutputT;
-                type State = $MeanT;
+        ($Item:ty, $Mean:ty, $Finalize:ty, $Output:ty) => {
+            impl Mean for $Item {
+                type Output = $Output;
+                type State = $Mean;
 
                 const IS_PRECISE_SUM: bool = <Self::State as Sum>::IS_PRECISE;
 
@@ -292,9 +292,9 @@ pub(crate) mod traits {
                     if nitems == 0 {
                         return None;
                     }
-                    let state = <_ as crate::scalar::Cast<$FinalizeT>>::cast(state);
+                    let state = crate::scalar::Cast::<$Finalize>::cast(state);
                     let mean = state / nitems as f64;
-                    Some(<_ as crate::scalar::Cast<Self::Output>>::cast(mean))
+                    Some(crate::scalar::Cast::<Self::Output>::cast(mean))
                 }
             }
         };
@@ -660,7 +660,7 @@ mod tests {
     test_reduction!(
         sum,
         approx,
-        |items| { items.fold(0.0f64, |m, x| m + <_ as crate::scalar::Cast<f64>>::cast(x)) },
+        |items| { items.fold(0.0f64, |m, x| m + crate::scalar::Cast::<f64>::cast(x)) },
         [f32, f64],
         op_safe_strategy
     );
@@ -670,7 +670,7 @@ mod tests {
         approx,
         |items| {
             items.fold(Complex::<f64>::default(), |m, x| {
-                m + <_ as crate::scalar::Cast<Complex<f64>>>::cast(x)
+                m + crate::scalar::Cast::<Complex<f64>>::cast(x)
             })
         },
         [complex_f32, complex_f64],
@@ -758,7 +758,7 @@ mod tests {
                 let mut sum: f64 = 0.0;
                 let mut count: usize = 0;
                 for x in items {
-                    sum += <_ as crate::scalar::Cast<f64>>::cast(x);
+                    sum += crate::scalar::Cast::<f64>::cast(x);
                     count += 1;
                 }
                 sum / count as f64
@@ -775,7 +775,7 @@ mod tests {
                 let mut sum: f64 = 0.0;
                 let mut count: usize = 0;
                 for x in items {
-                    sum += <_ as crate::scalar::Cast<f64>>::cast(x);
+                    sum += crate::scalar::Cast::<f64>::cast(x);
                     count += 1;
                 }
                 sum / count as f64
@@ -793,7 +793,7 @@ mod tests {
                 let mut sum: Complex<f64> = Complex::default();
                 let mut count: usize = 0;
                 for x in items {
-                    sum += <_ as crate::scalar::Cast<Complex<f64>>>::cast(x);
+                    sum += crate::scalar::Cast::<Complex<f64>>::cast(x);
                     count += 1;
                 }
                 sum / count as f64
