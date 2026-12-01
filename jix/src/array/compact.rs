@@ -550,8 +550,28 @@ mod tests {
             plain.to_ndarray().unwrap(),
             ndarray::array![[1i32, 4], [2, 5], [3, 6]]
         );
-        // `to_plain` goes through `to_ndarray`, so the buffer is F-laid-out; `PlainBase::new` then
+        // `to_plain` lays the buffer out in the hinted order (F here); `PlainBase::new` then
         // re-derives the hint from those strides, and the layout survives into the new leaf.
         assert_eq!(plain.storage().spec().read_layout_order(), &[1, 0]);
+    }
+
+    #[test]
+    fn to_plain_type_dyn() {
+        let src = array![[10i32, 20, 30], [40, 50, 60]];
+        let a = Array::compact_ndarray(&src).unwrap().into_typed_dyn();
+        let plain: Array<crate::storage::Plain<crate::TypeDyn>> = a.to_plain().unwrap();
+        assert_eq!(plain.dtype(), &i32::DTYPE);
+        assert_eq!(
+            plain.into_typed::<i32>().unwrap().to_ndarray().unwrap(),
+            src
+        );
+    }
+
+    #[test]
+    fn to_plain_empty() {
+        let src = ndarray::Array2::<i32>::zeros((0, 3));
+        let plain = Array::compact_ndarray(&src).unwrap().to_plain().unwrap();
+        assert_eq!(plain.shape(), &[0, 3]);
+        assert_eq!(plain.to_ndarray().unwrap(), src);
     }
 }

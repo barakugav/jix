@@ -648,7 +648,8 @@ impl<S: StorageBase> Array<S> {
 
     /// Read the entire array into a new heap-allocated `Array<Plain>`.
     ///
-    /// Equivalent to `Array::plain_ndarray(self.to_ndarray()?)`.
+    /// Equivalent to `Array::plain_ndarray(self.to_ndarray()?)` (when the element type is known at
+    /// compile time).
     ///
     /// Like [`compact`](Array::compact), `to_plain` materializes an intermediate array: it breaks
     /// the lazy storage chain - an operation pipeline or a shape view such as the output of
@@ -686,12 +687,35 @@ impl<S: StorageBase> Array<S> {
     /// assert_eq!(normalized, array![[1.0f64, 3.0], [2.0, 4.0]]);
     /// # Ok::<(), jix::Error>(())
     /// ```
-    pub fn to_plain(&self) -> Result<PlainArray<S::Item>>
-    where
-        S: Storage,
-    {
-        let array = self.to_ndarray::<ndarray::IxDyn>()?;
-        Array::plain_ndarray(array)
+    pub fn to_plain(&self) -> Result<PlainArray<S::ElementType>> {
+        let shape = self.shape();
+        let full_range = dim_arr(shape.len(), |dim| 0..shape[dim]);
+        let (start, size) = split_ranges(&full_range);
+        let dtype = self.dtype();
+        let itemsize = dtype.itemsize() as usize;
+        check_alloc_size(&size, itemsize)?;
+        let is_empty = size.contains(&0);
+
+        // Lay the buffer out in the order the storage hints
+        let mut strides = dim_arr(size.len(), |_| 0);
+        let mut nbytes = itemsize;
+        for &dim in self.storage.spec().read_layout_order().iter().rev() {
+            strides[dim as usize] = nbytes;
+            nbytes *= size[dim as usize].max(1);
+        }
+        let nbytes = if is_empty { 0 } else { nbytes };
+        let mut allocation =
+            crate::storage::plain::Owned::alloc(nbytes, dtype.alignment().as_usize())?;
+        let data_ptr = allocation.as_mut_ptr();
+        advise_huge_pages(data_ptr, nbytes);
+
+        if !is_empty {
+            let index = unsafe { Index::new_unchecked(&start, &size) };
+            let buf = unsafe { std::slice::from_raw_parts_mut(data_ptr, nbytes) };
+            let mut out = unsafe { StridedBuf::from_slice_mut(buf, strides.clone()) };
+            self.to_buf_strided_checked(&index, OutBuf::push(&mut out), None)?;
+        }
+        unsafe { Array::plain_owned(allocation, data_ptr, shape, &strides, dtype.clone()) }
     }
 }
 

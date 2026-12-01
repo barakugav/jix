@@ -1,4 +1,6 @@
+use std::alloc::Layout;
 use std::marker::PhantomData;
+use std::ptr::NonNull;
 
 use crate::dtype::{Dtype, Dtyped};
 use crate::element_type::check_element_type;
@@ -13,14 +15,13 @@ use crate::storage::{
 use crate::util::{DimArray, DimIdx, IterExt, SendSyncPtr, dim_arr};
 use crate::{Array, DimDyn, Dimension, PlainArray, ReadContext, StorageBase};
 
-/// Uncompressed nd-array storage that owns its data in a `Vec<T>`.
+/// Uncompressed nd-array storage that owns its data.
 ///
-/// Same as [`PlainBase`] (see there for details) with a `Vec<T>` as the owner of the data.
-///
+/// Same as [`PlainBase`] (see there for details), owning the heap allocation of the data.
 /// Created by [`Array::plain_ndarray`] and [`Array::to_plain`].
 ///
-/// Its data is accessible directly, without a copy, through [`PlainArrayMethods`].
-pub struct Plain<T>(PlainBase<Vec<T>, T>);
+/// Its data can be accessed directly, without a copy, through [`PlainArrayMethods`].
+pub struct Plain<ET>(PlainBase<Owned, ET>);
 
 /// Uncompressed nd-array storage that borrows its data.
 ///
@@ -47,8 +48,7 @@ pub struct PlainView<'a, T>(PlainBase<&'a (), T>);
 /// The type parameter `A` is the *owner* of the underlying memory and can be any type; keeping it
 /// alongside the pointer keeps the data valid. Most code uses one of the two aliases:
 ///
-/// * [`Plain<T>`] - owns the data, `Vec<T>` is the data allocation (see
-///   [`Array::plain_ndarray`]).
+/// * [`Plain<ET>`] - owns the data allocation (see [`Array::plain_ndarray`]).
 /// * [`PlainView<'a, ET>`] - borrows the data, `&'a ()` is a marker for the borrowed allocation
 ///   (see [`Array::plain_ndarray_ref`]).
 ///
@@ -216,6 +216,52 @@ impl<A> PlainBase<A, TypeDyn> {
     }
 }
 
+/// Owned heap allocation of `Plain` array data.
+pub(crate) struct Owned {
+    ptr: NonNull<u8>,
+    layout: Layout,
+}
+impl Owned {
+    fn from_vec<T: Dtyped>(vec: Vec<T>) -> Self {
+        let mut vec = std::mem::ManuallyDrop::new(vec);
+        // A `Vec<T>` allocates `Layout::array::<T>(capacity)`, and `T: Copy` needs no drop.
+        let layout = Layout::array::<T>(vec.capacity()).unwrap();
+        let ptr = NonNull::new(vec.as_mut_ptr()).unwrap().cast();
+        Self { ptr, layout }
+    }
+
+    /// Allocates `size` uninitialized bytes aligned to `align`.
+    pub(crate) fn alloc(size: usize, align: usize) -> Result<Self> {
+        let layout = Layout::from_size_align(size, align).map_err(|_| {
+            error!(
+                InvalidShapeOperation,
+                "Allocation of {size} bytes aligned to {align} does not fit in memory"
+            )
+        })?;
+        if size == 0 {
+            let ptr = NonNull::new(std::ptr::without_provenance_mut(align)).unwrap();
+            return Ok(Self { ptr, layout });
+        }
+        let ptr = unsafe { std::alloc::alloc(layout) };
+        let ptr = NonNull::new(ptr).unwrap_or_else(|| std::alloc::handle_alloc_error(layout));
+        Ok(Self { ptr, layout })
+    }
+
+    pub(crate) fn as_mut_ptr(&mut self) -> *mut u8 {
+        self.ptr.as_ptr()
+    }
+}
+impl Drop for Owned {
+    fn drop(&mut self) {
+        if self.layout.size() != 0 {
+            unsafe { std::alloc::dealloc(self.ptr.as_ptr(), self.layout) };
+        }
+    }
+}
+// SAFETY: `Owned` uniquely owns plain bytes, like a `Vec<u8>`.
+unsafe impl Send for Owned {}
+unsafe impl Sync for Owned {}
+
 impl<T> PlainArray<T> {
     /// Create a [`Plain`] array that takes ownership of an `ndarray` array.
     ///
@@ -237,21 +283,29 @@ impl<T> PlainArray<T> {
         D: ndarray::Dimension,
     {
         let shape = shape_from_ndarray(arr.shape())?;
-
         let strides = strides_from_ndarray::<T>(arr.shape(), arr.strides())?;
 
         let (allocation, allocation_offset) = arr.into_raw_vec_and_offset();
-        let mut data_ptr = allocation.as_ptr();
+        let mut allocation = Owned::from_vec(allocation);
+        let mut data_ptr = allocation.as_mut_ptr();
         if let Some(allocation_offset) = allocation_offset {
-            data_ptr = unsafe { data_ptr.add(allocation_offset) };
+            data_ptr = unsafe { data_ptr.add(allocation_offset * size_of::<T>()) };
         }
-        let data_ptr = data_ptr.cast::<u8>();
 
-        let storage =
-            unsafe { PlainBase::new(allocation, data_ptr, shape.as_slice(), &strides, T::DTYPE) }?;
-        Ok(Array::from_storage(Plain(
-            storage.element_type_change::<T>()?,
-        )))
+        unsafe { Self::plain_owned(allocation, data_ptr, shape.as_slice(), &strides, T::DTYPE) }
+    }
+}
+
+impl<ET: ElementType> Array<Plain<ET>> {
+    pub(crate) unsafe fn plain_owned(
+        allocation: Owned,
+        data: *const u8,
+        shape: &[u64],
+        strides: &[usize],
+        dtype: Dtype,
+    ) -> Result<Self> {
+        let storage = unsafe { PlainBase::new(allocation, data, shape, strides, dtype) }?;
+        Ok(Array::from_storage(Plain(storage.element_type_change()?)))
     }
 }
 
@@ -468,19 +522,19 @@ macro_rules! forward_plain_storage {
     };
 }
 
-impl<T> crate::storage::ArrayStorageImpl for Plain<T> {}
-impl<T> StorageBase for Plain<T>
+impl<ET> crate::storage::ArrayStorageImpl for Plain<ET> {}
+impl<ET> StorageBase for Plain<ET>
 where
-    T: Dtyped,
+    ET: ElementType,
 {
-    type ElementType = T;
+    type ElementType = ET;
 
     forward_plain_storage!();
 
-    type ElementTypeChange<NewET: ElementType> = PlainBase<Vec<T>, NewET>;
+    type ElementTypeChange<NewET: ElementType> = Plain<NewET>;
     #[inline]
     fn element_type_change<NewET: ElementType>(self) -> Result<Self::ElementTypeChange<NewET>> {
-        self.0.element_type_change()
+        Ok(Plain(self.0.element_type_change()?))
     }
 }
 
@@ -890,7 +944,7 @@ macro_rules! impl_plain_array_methods {
     };
 }
 
-impl_plain_array_methods!([T: Dtyped] Plain<T>, T, .0);
+impl_plain_array_methods!([ET: ElementType] Plain<ET>, ET, .0);
 impl_plain_array_methods!(['a, ET: ElementType] PlainView<'a, ET>, ET, .0);
 impl_plain_array_methods!([A, ET: ElementType] PlainBase<A, ET>, ET);
 
@@ -899,7 +953,7 @@ mod tests {
     use ndarray::{ArrayD, Ix3, array, s};
 
     use crate::scalar::bool8;
-    use crate::storage::PlainArrayMethods;
+    use crate::storage::{Plain, PlainArrayMethods, TypeDyn};
     use crate::{Array, ReadContext};
 
     // -----------------------------------------------------------------------
@@ -995,6 +1049,20 @@ mod tests {
             .to_ndarray_sub(&[1..3, 0..2])
             .unwrap();
         assert_eq!(got, array![[4i32, 5], [7, 8]]);
+    }
+
+    #[test]
+    fn owned_with_an_offset_reads_the_offset_data() {
+        let nd = array![[1i32, 2, 3], [4, 5, 6], [7, 8, 9]].slice_move(s![1.., 1..]);
+        let got = Array::plain_ndarray(nd).unwrap().to_ndarray().unwrap();
+        assert_eq!(got, array![[5i32, 6], [8, 9]]);
+    }
+
+    #[test]
+    fn owned_round_trips_through_type_dyn() {
+        let nd = array![[1i32, 2, 3], [4, 5, 6]];
+        let a: Array<Plain<TypeDyn>> = Array::plain_ndarray(nd.clone()).unwrap().into_typed_dyn();
+        assert_eq!(a.into_typed::<i32>().unwrap().to_ndarray().unwrap(), nd);
     }
 
     #[test]

@@ -43,8 +43,8 @@ pub use core_trait::{Storage, StorageBase};
 mod compact;
 pub use compact::*;
 
-mod plain;
-pub use plain::*;
+pub(crate) mod plain;
+pub use plain::{Plain, PlainArrayMethods, PlainBase, PlainView};
 
 pub(crate) mod params;
 pub use params::{ArraySpec, CompactParams, ReadParams};
