@@ -659,7 +659,7 @@ impl<A, ET> PlainBase<A, ET> {
 ///
 /// Implemented for `Array` of [`Plain`], [`PlainView`] and [`PlainBase`]. These give direct,
 /// zero-copy access to the in-memory buffer behind the array, and set its read size.
-pub trait PlainArrayMethods {
+pub trait PlainArrayMethods: crate::util::Sealed {
     /// The compile-time element type: the [`ElementType`](StorageBase::ElementType) of the
     /// storage.
     type ElementType: ElementType;
@@ -834,6 +834,7 @@ pub trait PlainArrayMethods {
 
 macro_rules! impl_plain_array_methods {
     ([$($gen:tt)*] $S:ty, $ET:ty $(, .$field:tt)?) => {
+        impl<$($gen)*> crate::util::Sealed for crate::Array<$S> {}
         impl<$($gen)*> crate::storage::PlainArrayMethods for crate::Array<$S> {
             type ElementType = $ET;
 

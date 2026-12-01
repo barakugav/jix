@@ -1,8 +1,8 @@
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 
-use jix_core::Array;
 use jix_core::storage::{CompactArrayMethods, CompactParams};
+use jix_core::{Array, TypeDyn};
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::inspect::{PyStaticConstant, PyStaticExpr};
 use pyo3::prelude::*;
@@ -97,7 +97,9 @@ pub fn read_array(
 ) -> PyResult<PyArray> {
     let params = resolve_array_params(py, params, &["read_size", "block_shape_fixed_dims"])?;
     let validation = validation.map(|v| v.0).unwrap_or_default();
-    let apply_params = |array: &mut dyn CompactArrayMethods| apply_read_params(array, &params);
+    let apply_params = |array: &mut dyn CompactArrayMethods<ElementType = TypeDyn>| {
+        apply_read_params(array, &params)
+    };
 
     if let Ok(path) = path_or_reader.extract::<PathBuf>() {
         py.detach(|| {
@@ -157,7 +159,7 @@ pub fn read_array(
 
 /// Applies the `read_size` and `block_shape_fixed_dims` keys of a parsed `params` dict.
 pub(crate) fn apply_read_params(
-    array: &mut dyn CompactArrayMethods,
+    array: &mut dyn CompactArrayMethods<ElementType = TypeDyn>,
     params: &ResolvedParams,
 ) -> PyResult<()> {
     if let Some(read_size) = params.read_size {

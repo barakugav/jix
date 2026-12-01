@@ -560,7 +560,11 @@ where
 /// Implemented for `Array` of [`Compact`], [`CompactView`] and [`CompactMmap`]. These describe how
 /// the array is split into blocks and compressed, and set hints for reading it and for arrays
 /// later compacted from it.
-pub trait CompactArrayMethods {
+pub trait CompactArrayMethods: crate::util::Sealed {
+    /// The compile-time element type: the [`ElementType`](StorageBase::ElementType) of the
+    /// storage.
+    type ElementType: ElementType;
+
     /// The shape of one block, in elements per dimension.
     ///
     /// Each block is compressed on its own, so a read decompresses every block it touches, in
@@ -662,7 +666,10 @@ pub trait CompactArrayMethods {
 
 macro_rules! impl_compact_array_methods {
     ([$($gen:tt)*] $S:ty) => {
+        impl<$($gen)*> crate::util::Sealed for crate::Array<$S> {}
         impl<$($gen)*> crate::storage::CompactArrayMethods for crate::Array<$S> {
+            type ElementType = <$S as crate::storage::StorageBase>::ElementType;
+
             #[inline]
             fn block_shape(&self) -> &[crate::storage::BlockSize] {
                 self.storage.0.block_shape()
@@ -713,9 +720,9 @@ macro_rules! impl_compact_array_methods {
     };
 }
 
-impl_compact_array_methods!([ET] Compact<ET>);
-impl_compact_array_methods!(['a, ET] CompactView<'a, ET>);
-impl_compact_array_methods!([ET] CompactMmap<ET>);
+impl_compact_array_methods!([ET: crate::ElementType] Compact<ET>);
+impl_compact_array_methods!(['a, ET: crate::ElementType] CompactView<'a, ET>);
+impl_compact_array_methods!([ET: crate::ElementType] CompactMmap<ET>);
 
 #[cfg(test)]
 #[allow(clippy::single_range_in_vec_init)]
