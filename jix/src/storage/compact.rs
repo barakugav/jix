@@ -14,7 +14,7 @@
 use crate::dimension::dim_arr;
 use crate::dtype::Dtype;
 use crate::error::Result;
-use crate::storage::block::{BlockSize, BlockTable, BlockTableStorage, View};
+use crate::storage::block::{BlockSize, BlockTable, BlockTableStorage, Owned, View};
 use crate::storage::cache_id::ArrayCacheId;
 use crate::storage::params::{ArraySpecFlags, ArraySpecOwned, ReadTiling};
 use crate::storage::{
@@ -546,6 +546,23 @@ where
         }
     }
 
+    fn to_owned(&self) -> Result<ArrayBlockTableStorageBase<Owned, ET>> {
+        // A new cache id, as the clone's data may be written independently of the original
+        let cache_id = ArrayCacheId::new();
+        let mut spec = self.spec.clone();
+        let dynamic = spec.dynamic_mut();
+        dynamic.arrays_to_cache_potentially = None;
+        dynamic.arrays_to_cache = None;
+        dynamic.add_cache_id(cache_id);
+
+        Ok(ArrayBlockTableStorageBase {
+            blocks: self.blocks.to_owned()?,
+            shape: self.shape.clone(),
+            spec,
+            cache_id,
+        })
+    }
+
     #[inline]
     pub(crate) fn element_type_change<NewET: ElementType>(
         self,
@@ -558,6 +575,25 @@ where
             blocks: self.blocks.element_type_change()?,
             shape: self.shape,
             spec: self.spec,
+        })
+    }
+}
+
+impl<ET: ElementType> Clone for Compact<ET> {
+    fn clone(&self) -> Self {
+        let view = Array::from_storage(CompactView(self.0.as_view()));
+        let owned = view.into_owned().expect("Failed to clone Compact storage");
+        owned.into_storage()
+    }
+}
+impl<ET> Clone for CompactView<'_, ET> {
+    fn clone(&self) -> Self {
+        let base = &self.0;
+        CompactView(ArrayBlockTableStorageBase {
+            blocks: base.blocks.clone(),
+            shape: base.shape.clone(),
+            spec: base.spec.clone(),
+            cache_id: base.cache_id,
         })
     }
 }
@@ -685,10 +721,32 @@ pub trait CompactArrayMethods: crate::util::Sealed {
     /// # Ok::<(), jix::Error>(())
     /// ```
     fn as_compact_view(&self) -> Array<CompactView<'_, Self::ElementType>>;
+
+    /// Turn this array into a [`Compact`] that owns its data, e.g. to keep a [`CompactView`] or
+    /// [`CompactMmap`] array past the buffer or file it reads from.
+    ///
+    /// A `Compact` array is returned as is. Otherwise the compressed blocks are copied as they
+    /// are, without decompressing them. To copy a `Compact` array, call it on its
+    /// [`as_compact_view`](Self::as_compact_view), as [`Clone`] does.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use jix::Array;
+    /// use jix::storage::CompactArrayMethods;
+    /// use ndarray::array;
+    ///
+    /// let a = Array::compact_ndarray(&array![1i32, 2, 3])?;
+    /// let copy = a.as_compact_view().into_owned()?;
+    /// drop(a);
+    /// assert_eq!(copy.to_ndarray()?, array![1, 2, 3]);
+    /// # Ok::<(), jix::Error>(())
+    /// ```
+    fn into_owned(self) -> Result<Array<Compact<Self::ElementType>>>;
 }
 
 macro_rules! impl_compact_array_methods {
-    ([$($gen:tt)*] $S:ty) => {
+    ([$($gen:tt)*] $S:ty, into_owned: |$array:ident| $into_owned:expr) => {
         impl<$($gen)*> crate::util::Sealed for Array<$S> {}
         impl<$($gen)*> crate::storage::CompactArrayMethods for Array<$S> {
             type ElementType = <$S as crate::storage::StorageBase>::ElementType;
@@ -743,13 +801,24 @@ macro_rules! impl_compact_array_methods {
             fn as_compact_view(&self) -> Array<CompactView<'_, Self::ElementType>> {
                 Array::from_storage(CompactView(self.storage.0.as_view()))
             }
+
+            fn into_owned(self) -> Result<Array<Compact<Self::ElementType>>> {
+                let $array = self;
+                $into_owned
+            }
         }
     };
 }
 
-impl_compact_array_methods!([ET: crate::ElementType] Compact<ET>);
-impl_compact_array_methods!(['a, ET: crate::ElementType] CompactView<'a, ET>);
-impl_compact_array_methods!([ET: crate::ElementType] CompactMmap<ET>);
+impl_compact_array_methods!([ET: crate::ElementType] Compact<ET>, into_owned: |array| Ok(array));
+impl_compact_array_methods!(
+    ['a, ET: crate::ElementType] CompactView<'a, ET>,
+    into_owned: |array| Ok(Array::from_storage(Compact(array.storage.0.to_owned()?)))
+);
+impl_compact_array_methods!(
+    [ET: crate::ElementType] CompactMmap<ET>,
+    into_owned: |array| Ok(Array::from_storage(Compact(array.storage.0.to_owned()?)))
+);
 
 #[cfg(test)]
 #[allow(clippy::single_range_in_vec_init)]
@@ -763,7 +832,8 @@ mod tests {
     use crate::scalar::bool8;
     use crate::storage::cache_id::{ArrayCacheId, ArrayCacheIdSet};
     use crate::storage::{
-        ArraySpec, ArrayStorageExt, CompactParams, Index, OutBuf, StridedBuf, split_ranges,
+        ArraySpec, ArrayStorageExt, CompactArrayMethods, CompactParams, Index, OutBuf, StridedBuf,
+        split_ranges,
     };
     use crate::util::DimArray;
     use crate::{Array, ReadContext, Storage, StorageBase};
@@ -1643,5 +1713,101 @@ mod tests {
         assert!(mmap.block_shape_fixed_dim(0).unwrap());
         assert!(!mmap.block_shape_fixed_dim(1).unwrap());
         assert!(mmap.block_shape_fixed_dim(2).is_err());
+    }
+
+    #[test]
+    fn clone_packs_the_blocks_in_order() {
+        let nd = ndarray::Array2::from_shape_fn((7, 9), |(i, j)| (i * 9 + j) as i32);
+        let params = CompactParams::new().block_shape(&[3, 4]).unwrap();
+        let a = Array::compact_ndarray_with(&nd, params).unwrap();
+        let b = a.clone();
+        assert_eq!(b.to_ndarray().unwrap(), nd);
+        assert_eq!(b.block_shape(), a.block_shape());
+
+        let blocks = &b.storage.0.blocks;
+        let mut offset = 0;
+        for i in 0..blocks.nblocks() {
+            let (block_offset, len) = blocks.block_location(i);
+            assert_eq!(block_offset, offset);
+            offset += len as u64;
+        }
+        assert_eq!(blocks.block_data.len() as u64, offset);
+
+        // The clone gets its own cache id, both on the storage and in its spec
+        let (a_id, b_id) = (a.storage.0.cache_id, b.storage.0.cache_id);
+        assert_ne!(a_id, b_id);
+        let ids = b
+            .storage
+            .0
+            .spec
+            .as_ref()
+            .dynamic()
+            .arrays_to_cache_potentially
+            .clone();
+        assert_eq!(ids.unwrap().iter().collect::<Vec<_>>(), [b_id]);
+        assert!(
+            b.storage
+                .0
+                .spec
+                .as_ref()
+                .dynamic()
+                .arrays_to_cache
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn clone_compact_view_shares_the_data() {
+        let nd = ndarray::Array2::from_shape_fn((7, 9), |(i, j)| (i * 9 + j) as i32);
+        let params = CompactParams::new().block_shape(&[3, 4]).unwrap();
+        let a = Array::compact_ndarray_with(&nd, params).unwrap();
+        let view = Array::from_storage(a.storage.as_compact().unwrap());
+        let b = view.clone();
+        let (v_data, b_data) = (
+            &view.storage.0.blocks.block_data,
+            &b.storage.0.blocks.block_data,
+        );
+        assert_eq!(v_data.as_ptr(), b_data.as_ptr());
+        assert_eq!(view.storage.0.cache_id, b.storage.0.cache_id);
+        assert_eq!(b.into_typed::<i32>().unwrap().to_ndarray().unwrap(), nd);
+    }
+
+    #[test]
+    fn into_owned_keeps_a_compact_and_copies_a_view() {
+        use crate::storage::CompactArrayMethods;
+
+        let nd = ndarray::Array2::from_shape_fn((7, 9), |(i, j)| (i * 9 + j) as i32);
+        let params = CompactParams::new().block_shape(&[3, 4]).unwrap();
+        let a = Array::compact_ndarray_with(&nd, params).unwrap();
+        let data = a.storage.0.blocks.block_data.as_ptr();
+
+        let view = a.as_compact_view();
+        assert_eq!(view.storage.0.blocks.block_data.as_ptr(), data);
+        let copy = view.into_owned().unwrap();
+        assert_ne!(copy.storage.0.blocks.block_data.as_ptr(), data);
+        assert_ne!(copy.storage.0.cache_id, a.storage.0.cache_id);
+        assert_eq!(copy.to_ndarray().unwrap(), nd);
+
+        let a = a.into_owned().unwrap();
+        assert_eq!(a.storage.0.blocks.block_data.as_ptr(), data);
+    }
+
+    #[test]
+    fn into_owned_copies_an_mmap() {
+        use crate::storage::CompactArrayMethods;
+
+        let nd = ndarray::Array2::from_shape_fn((7, 9), |(i, j)| (i * 9 + j) as i32);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.jix");
+        Array::compact_ndarray(&nd)
+            .unwrap()
+            .write_to_file(&path)
+            .unwrap();
+        let len = path.metadata().unwrap().len();
+        let validation = crate::storage::ArchiveValidation::default();
+        let mmap = unsafe { Array::read_from_file_mmap(&path, 0, len, validation) }.unwrap();
+        let owned = mmap.into_owned().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(owned.into_typed::<i32>().unwrap().to_ndarray().unwrap(), nd);
     }
 }

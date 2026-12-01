@@ -4,7 +4,7 @@ use std::ptr::NonNull;
 
 use crate::dtype::{Dtype, Dtyped};
 use crate::element_type::check_element_type;
-use crate::error::{Result, bail, check_ndim, ensure, error};
+use crate::error::{Result, bail, check_alloc_size, check_ndim, ensure, error};
 use crate::storage::params::{
     ArraySpecFlags, ArraySpecOwned, ReadTiling, read_layout_order_insert_dont_care_dim,
 };
@@ -12,7 +12,9 @@ use crate::storage::{
     ArraySpec, ArrayStorageInfo, CompactParams, ElementType, Index, OutBuf, OutBufInner,
     StridedBuf, TypeDyn, check_out_buf, write_out_buf_slot,
 };
-use crate::util::{DimArray, DimIdx, IterExt, SendSyncPtr, dim_arr};
+use crate::util::{
+    DimArray, DimIdx, IterExt, NdCopier, PtrMutNoalias, PtrNoalias, SendSyncPtr, dim_arr,
+};
 use crate::{Array, DimDyn, Dimension, PlainArray, ReadContext, StorageBase};
 
 /// Uncompressed nd-array storage that owns its data.
@@ -554,6 +556,28 @@ where
     }
 }
 
+impl<ET: ElementType> Clone for Plain<ET> {
+    fn clone(&self) -> Self {
+        let view = Array::from_storage(PlainView(self.0.as_view()));
+        // Like `Vec::with_capacity`, panics if the copy does not fit in memory
+        let owned = view.into_owned().expect("Failed to clone Plain storage");
+        owned.into_storage()
+    }
+}
+impl<ET> Clone for PlainView<'_, ET> {
+    fn clone(&self) -> Self {
+        PlainView(PlainBase {
+            allocation: self.0.allocation,
+            data: unsafe { SendSyncPtr::new(self.0.data.as_ptr()) },
+            shape: self.0.shape.clone(),
+            strides: self.0.strides.clone(),
+            dtype: self.0.dtype.clone(),
+            element_type: PhantomData,
+            spec: self.0.spec.clone(),
+        })
+    }
+}
+
 #[inline]
 fn shape_from_ndarray(shape: &[usize]) -> Result<DimDyn> {
     check_ndim(shape.len())?;
@@ -590,6 +614,52 @@ impl<A, ET> PlainBase<A, ET> {
             element_type: PhantomData,
             spec: self.spec.clone(),
         }
+    }
+
+    fn to_owned(&self) -> Result<PlainBase<Owned, ET>> {
+        let shape = dim_arr(self.shape.ndim(), |d| self.shape[d] as usize);
+        let itemsize = self.dtype.itemsize() as usize;
+        check_alloc_size(&shape, itemsize)?;
+
+        // Contiguous strides, from the innermost dim of the layout order out
+        let mut strides = dim_arr(shape.len(), |_| 0);
+        let mut stride = itemsize;
+        for &d in self.spec.as_ref().read_layout_order().iter().rev() {
+            strides[d as usize] = stride;
+            stride *= shape[d as usize].max(1);
+        }
+
+        let nitems = shape.iter().product::<usize>();
+        let nbytes = nitems * itemsize;
+        let mut allocation = Owned::alloc(nbytes, self.dtype.alignment().as_usize())?;
+        if nitems > 0 {
+            let src_span = itemsize
+                + std::iter::zip(&shape, &self.strides)
+                    .map(|(&len, &stride)| (len - 1) * stride)
+                    .sum::<usize>();
+            unsafe {
+                let src = PtrNoalias::new(self.data.as_ptr(), src_span);
+                let dst = PtrMutNoalias::new(allocation.as_mut_ptr(), nbytes);
+                NdCopier::new(&self.dtype).copy(
+                    src,
+                    dst,
+                    &shape,
+                    &self.strides,
+                    &strides,
+                    &self.dtype,
+                );
+            }
+        }
+
+        Ok(PlainBase {
+            data: unsafe { SendSyncPtr::new(allocation.as_mut_ptr()) },
+            allocation,
+            shape: self.shape.clone(),
+            strides,
+            dtype: self.dtype.clone(),
+            element_type: PhantomData,
+            spec: self.spec.clone(),
+        })
     }
 
     #[inline]
@@ -912,10 +982,37 @@ pub trait PlainArrayMethods: crate::util::Sealed {
     /// # Ok::<(), jix::Error>(())
     /// ```
     fn as_plain_view(&self) -> Array<PlainView<'_, Self::ElementType>>;
+
+    /// Turn this array into a [`Plain`] that owns its data, e.g. to keep a [`PlainView`] array
+    /// past the buffer it borrows.
+    ///
+    /// A `Plain` array is returned as is. Otherwise the data is copied into a new contiguous
+    /// buffer, its dims in the same memory order. To copy a `Plain` array, call it on its
+    /// [`as_plain_view`](Self::as_plain_view), as [`Clone`] does.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidShapeOperation`](crate::error::ErrorKind::InvalidShapeOperation) if the copy does
+    /// not fit in memory, e.g. of a large broadcast view.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use jix::Array;
+    /// use jix::storage::PlainArrayMethods;
+    /// use ndarray::array;
+    ///
+    /// let nd = array![[1i32, 2], [3, 4]];
+    /// let copy = Array::plain_ndarray_ref(&nd)?.into_owned()?;
+    /// drop(nd);
+    /// assert_eq!(copy.to_ndarray()?, array![[1, 2], [3, 4]]);
+    /// # Ok::<(), jix::Error>(())
+    /// ```
+    fn into_owned(self) -> Result<Array<Plain<Self::ElementType>>>;
 }
 
 macro_rules! impl_plain_array_methods {
-    ([$($gen:tt)*] $S:ty, $ET:ty $(, .$field:tt)?) => {
+    ([$($gen:tt)*] $S:ty, $ET:ty $(, .$field:tt)?, into_owned: |$array:ident| $into_owned:expr) => {
         impl<$($gen)*> crate::util::Sealed for Array<$S> {}
         impl<$($gen)*> crate::storage::PlainArrayMethods for Array<$S> {
             type ElementType = $ET;
@@ -974,20 +1071,32 @@ macro_rules! impl_plain_array_methods {
                     self.storage $(.$field)? .as_view(),
                 ))
             }
+
+            fn into_owned(self) -> crate::error::Result<Array<crate::storage::Plain<Self::ElementType>>> {
+                let $array = self;
+                $into_owned
+            }
         }
     };
 }
 
-impl_plain_array_methods!([ET: ElementType] Plain<ET>, ET, .0);
-impl_plain_array_methods!(['a, ET: ElementType] PlainView<'a, ET>, ET, .0);
-impl_plain_array_methods!([A, ET: ElementType] PlainBase<A, ET>, ET);
+impl_plain_array_methods!([ET: ElementType] Plain<ET>, ET, .0, into_owned: |array| Ok(array));
+impl_plain_array_methods!(
+    ['a, ET: ElementType] PlainView<'a, ET>, ET, .0,
+    into_owned: |array| Ok(Array::from_storage(Plain(array.storage.0.to_owned()?)))
+);
+impl_plain_array_methods!(
+    [A, ET: ElementType] PlainBase<A, ET>, ET,
+    into_owned: |array| Ok(Array::from_storage(Plain(array.storage.to_owned()?)))
+);
 
 #[cfg(test)]
 mod tests {
     use ndarray::{ArrayD, Ix3, array, s};
 
+    use crate::dtype::Dtyped;
     use crate::scalar::bool8;
-    use crate::storage::{Plain, PlainArrayMethods, TypeDyn};
+    use crate::storage::{Plain, PlainArrayMethods, PlainView, TypeDyn};
     use crate::{Array, ReadContext};
 
     // -----------------------------------------------------------------------
@@ -1103,6 +1212,35 @@ mod tests {
 
         let view2 = view.as_plain_view();
         assert_eq!(view2.as_ptr(), a.as_ptr());
+    }
+
+    #[test]
+    fn into_owned_keeps_a_plain_and_copies_a_view() {
+        let nd = array![[1i32, 2, 3], [4, 5, 6]];
+        let a = Array::plain_ndarray(nd.clone().reversed_axes()).unwrap();
+        let ptr = a.as_ptr();
+
+        let copy = a.as_plain_view().into_owned().unwrap();
+        assert_ne!(copy.as_ptr(), ptr);
+        assert_eq!(copy.strides(), a.strides()); // same memory order
+        assert_eq!(copy.to_ndarray().unwrap(), nd.t());
+
+        let a = a.into_owned().unwrap();
+        assert_eq!(a.as_ptr(), ptr);
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn into_owned_of_a_view_too_big_to_copy_fails() {
+        let x = 7i32;
+        let ptr = (&raw const x).cast::<u8>();
+        let a = unsafe {
+            Array::<PlainView<i32>>::plain_ndarray_ptr(ptr, &[1 << 61], &[0], i32::DTYPE)
+        }
+        .unwrap();
+        assert_eq!(a.get(&[5]).unwrap(), 7);
+        let err = a.into_owned().err().unwrap();
+        assert_eq!(err.kind(), crate::error::ErrorKind::InvalidShapeOperation);
     }
 
     #[test]
@@ -1600,5 +1738,54 @@ mod tests {
         let a = a.into_typed::<i32>().unwrap();
         assert_eq!(a.as_slice(), None);
         assert_eq!(a.as_ndarray_view().unwrap(), array![[1, 4], [2, 5], [3, 6]]);
+    }
+
+    #[test]
+    fn clone_is_contiguous_in_the_same_dim_order() {
+        use ndarray::ShapeBuilder;
+
+        let nd = ArrayD::from_shape_fn(vec![3, 4, 5].f(), |i| {
+            (i[0] * 100 + i[1] * 10 + i[2]) as i32
+        });
+        let cases = [
+            nd.clone(),
+            nd.clone().slice_move(s![.., 1..3, ..]).into_dyn(),
+            nd.clone().permuted_axes(vec![2, 0, 1]),
+            nd.clone().slice_move(s![.., 0..0, ..]).into_dyn(),
+            ArrayD::from_elem(vec![], 7),
+        ];
+        for nd in cases {
+            let a = Array::plain_ndarray(nd.clone()).unwrap();
+            let b = a.clone();
+            assert_eq!(b.to_ndarray().unwrap(), nd);
+            let view = b.as_ndarray_view::<ndarray::IxDyn>().unwrap();
+            assert!(view.as_slice_memory_order().is_some());
+            if !nd.is_empty() {
+                let strides = a
+                    .as_ndarray_view::<ndarray::IxDyn>()
+                    .unwrap()
+                    .strides()
+                    .to_vec();
+                let mut order = (0..nd.ndim()).collect::<Vec<_>>();
+                order.sort_by_key(|&d| std::cmp::Reverse(strides[d]));
+                assert!(
+                    order
+                        .windows(2)
+                        .all(|w| view.strides()[w[0]] > view.strides()[w[1]])
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn clone_plain_view_shares_the_data() {
+        let nd = array![[1i32, 2, 3], [4, 5, 6]];
+        let nd = nd.t();
+        let a = Array::plain_ndarray_view(nd).unwrap();
+        let b = a.clone();
+        assert_eq!(b.to_ndarray().unwrap(), nd);
+        let b_view = b.as_ndarray_view::<ndarray::Ix2>().unwrap();
+        assert_eq!(b_view.as_ptr(), nd.as_ptr());
+        assert_eq!(b_view.strides(), nd.strides());
     }
 }

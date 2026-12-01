@@ -233,6 +233,34 @@ where
         }
     }
 
+    pub(crate) fn to_owned(&self) -> Result<BlockTable<Owned, ET>> {
+        let nblocks = self.nblocks();
+        let data_len = (0..nblocks)
+            .filter_map(|i| {
+                let x = self.block_bytes(i).ok();
+                Some(x?.len() as u64)
+            })
+            .sum::<u64>();
+
+        let mut block_data = Vec::with_capacity(usize::try_from(data_len).unwrap());
+        let mut blocks_loc = Vec::with_capacity(usize::try_from(nblocks).unwrap());
+        for blk_i in 0..nblocks {
+            let bytes = self.block_bytes(blk_i)?;
+            let loc = BlockLocation::new(block_data.len() as u64, bytes.len() as u32);
+            block_data.extend_from_slice(bytes);
+            blocks_loc.push(loc);
+        }
+
+        Ok(BlockTable {
+            block_data,
+            blocks_loc,
+            nitems: self.nitems,
+            element_type: PhantomData,
+            block_size: self.block_size,
+            decoder_config: self.decoder_config.clone(),
+        })
+    }
+
     #[inline(always)]
     pub(crate) fn decoder_config(&self) -> &DecoderCodecConfig {
         &self.decoder_config
@@ -252,6 +280,24 @@ where
             block_size: self.block_size,
             decoder_config: self.decoder_config,
         })
+    }
+}
+
+impl<ET> Clone for BlockTable<Owned, ET> {
+    fn clone(&self) -> Self {
+        self.to_owned().expect("Failed to clone blocks")
+    }
+}
+impl<ET> Clone for BlockTable<View<'_>, ET> {
+    fn clone(&self) -> Self {
+        BlockTable {
+            block_data: self.block_data,
+            blocks_loc: self.blocks_loc,
+            nitems: self.nitems,
+            element_type: PhantomData,
+            block_size: self.block_size,
+            decoder_config: self.decoder_config.clone(),
+        }
     }
 }
 
@@ -567,6 +613,45 @@ mod tests {
             bad.read_block(0, &mut buf, &ReadContext::default())
                 .is_err()
         );
+    }
+
+    #[test]
+    fn to_owned_packs_the_blocks_in_order() {
+        let items: Vec<u8> = (0..12).collect();
+        let table = build_from_items(&items, 4, &EncoderParams::default()).unwrap();
+
+        // Lay the blocks out in reverse with a gap after each
+        let mut data = Vec::new();
+        let mut locs = vec![super::BlockLocation::default(); 3];
+        for i in (0..3).rev() {
+            let bytes = table.block_bytes(i).unwrap();
+            locs[i as usize] = super::BlockLocation::new(data.len() as u64, bytes.len() as u32);
+            data.extend_from_slice(bytes);
+            data.extend_from_slice(&[0xAB; 5]);
+        }
+        let config = table.decoder_config.clone();
+        let shuffled = BlockTable::<super::View<'_>, u8>::new(&data, &locs, 3, 4, config);
+
+        let owned = shuffled.unwrap().to_owned().unwrap();
+        let mut context = ReadContext::default();
+        let mut offset = 0;
+        for i in 0..3 {
+            assert_eq!(owned.block_location(i).0, offset);
+            offset += owned.block_location(i).1 as u64;
+            let block = decode_block(&owned, i as usize, &mut context);
+            assert_eq!(block, items[i as usize * 4..][..4]);
+        }
+        assert_eq!(owned.block_data.len() as u64, offset);
+    }
+
+    #[test]
+    fn to_owned_out_of_bounds_block_is_an_error() {
+        let table = build_from_items(&[0u8; 4], 4, &EncoderParams::default()).unwrap();
+        let locs = [super::BlockLocation::new(0, u32::MAX)];
+        let config = table.decoder_config.clone();
+        let bad =
+            BlockTable::<super::View<'_>, u8>::new(table.block_data.as_ref(), &locs, 1, 4, config);
+        assert!(bad.unwrap().to_owned().is_err());
     }
 
     fn make_storage<T: Dtyped>(

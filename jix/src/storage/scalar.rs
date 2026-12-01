@@ -26,6 +26,7 @@ use crate::{DimDyn, Dimension, ReadContext};
 /// assert_eq!(result, array![[5.0f32, 10.0], [15.0, 20.0]]);
 /// # Ok::<(), jix::Error>(())
 /// ```
+#[derive(Clone)]
 pub struct Scalar<T> {
     data: T,
     shape: DimDyn,
@@ -300,5 +301,12 @@ mod tests {
             .to_ndarray()
             .unwrap();
         assert_eq!(got, array![6i64, 6, 6, 6]);
+    }
+
+    #[test]
+    fn clone_scalar() {
+        let a = crate::Array::from_storage(Scalar::new(5i32, &[2, 3]).unwrap());
+        let b = a.clone();
+        assert_eq!(b.to_ndarray().unwrap(), array![[5, 5, 5], [5, 5, 5]]);
     }
 }
