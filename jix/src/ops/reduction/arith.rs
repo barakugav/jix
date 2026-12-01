@@ -517,6 +517,9 @@ define_reduction_op!(
     /// Integer and `bool8` inputs promote to `f64`; floating-point and complex inputs keep
     /// their dtype, matching NumPy.
     ///
+    /// Integers narrower than 64 bits are summed in a 64-bit integer, which can overflow on huge
+    /// arrays. If it does, cast to `f64` first: `a.cast::<f64>().mean(dims)`.
+    ///
     /// Reducing an empty dim makes [`Mean::new`] fail with `ErrorKind::InvalidArgument`, and
     /// [`Array::mean()`](crate::Array::mean) panic.
     ///
