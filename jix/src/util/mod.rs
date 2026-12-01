@@ -30,8 +30,14 @@ mod bitmap;
 pub(crate) use bitmap::*;
 
 mod sealed {
-    /// Seals a public trait: only this crate can implement it.
     pub trait Sealed {}
+
+    impl<S: Sealed> Sealed for &S {}
+    impl<S: Sealed> Sealed for &mut S {}
+    impl<S: Sealed> Sealed for Box<S> {}
+    impl<S: Sealed> Sealed for std::rc::Rc<S> {}
+    impl<S: Sealed> Sealed for std::sync::Arc<S> {}
+    impl<S: Sealed> Sealed for crate::Array<S> {}
 }
 pub(crate) use sealed::Sealed;
 

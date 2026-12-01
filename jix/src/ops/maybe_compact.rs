@@ -160,7 +160,7 @@ mod tests {
 
     use super::ToCompactInner;
     use crate::dtype::Dtyped;
-    use crate::storage::{ArrayStorageExt, Compact, CompactParams};
+    use crate::storage::{ArrayStorageExt, Compact, CompactArrayMethods, CompactParams};
     use crate::util::{arr_params, carray_strategy_any};
     use crate::{Array, CompactArray, ElementType};
 
@@ -268,14 +268,10 @@ mod tests {
         let result = (-a.view()).maybe_compact_with(arr_params(&[2, 2])).unwrap();
 
         assert_eq!(result.to_ndarray().unwrap(), -&src);
-        let bs = result
-            .storage()
-            .as_compact()
-            .unwrap()
-            .0
-            .block_shape()
-            .to_vec();
-        assert_eq!(bs, &[2u32, 2]);
+        assert_eq!(
+            result.storage().as_compact().unwrap().block_shape(),
+            &[2, 2]
+        );
     }
 
     // -----------------------------------------------------------------------

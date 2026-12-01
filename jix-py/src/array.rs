@@ -848,14 +848,12 @@ impl PyArray {
     pub fn __copy__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, Self>> {
         let arr = &self.arr;
         let copy = match arr.storage().downcast_variant_ref() {
-            Some(StorageVariantRef::Compact(view)) => py
-                .detach(|| Array::from_storage(view).into_owned())
-                .into_py_result()?
-                .into_any(),
-            Some(StorageVariantRef::Plain(view)) => py
-                .detach(|| Array::from_storage(view).into_owned())
-                .into_py_result()?
-                .into_any(),
+            Some(StorageVariantRef::Compact(view)) => {
+                py.detach(|| view.into_owned()).into_py_result()?.into_any()
+            }
+            Some(StorageVariantRef::Plain(view)) => {
+                py.detach(|| view.into_owned()).into_py_result()?.into_any()
+            }
             _ => {
                 return Err(PyTypeError::new_err(format!(
                     "Can't copy jix array with storage `{}`, consider calling .compact() or .plain() first",

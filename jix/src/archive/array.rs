@@ -12,8 +12,8 @@ use crate::codec::{DecoderCodecConfig, EncoderParams};
 use crate::error::{Error, Result, check_ndim, ensure, error};
 use crate::storage::block::{BlockSize, BlockTable, BlockTableStorage};
 use crate::storage::{
-    ArchiveValidation, ArrayBlockTableStorageBase, ArrayStorageExt, Compact, CompactMmap,
-    CompactParams,
+    ArchiveValidation, ArrayBlockTableStorageBase, ArrayStorageExt, Compact, CompactArrayMethods,
+    CompactMmap, CompactParams,
 };
 use crate::util::{IterExt, dim_arr};
 use crate::{Array, DimDyn, Dimension, StorageBase, TypeDyn};
@@ -365,7 +365,7 @@ impl<S: StorageBase> Array<S> {
         if let Some(storage) = self.storage.as_compact() {
             let header = schema::ArrayHeader {
                 shape,
-                block_shape: storage.0.block_shape().iter().map(|s| *s as u64).collect(),
+                block_shape: storage.block_shape().iter().map(|s| *s as u64).collect(),
             };
             writer.write_message(&header).map_err(Error::io)?;
 
@@ -661,7 +661,7 @@ mod tests {
         )
         .unwrap();
         a.set_block_shape_fixed_dims(&[false, false]).unwrap();
-        assert_eq!(a.storage().0.block_shape(), &[8, 32]);
+        assert_eq!(a.block_shape(), &[8, 32]);
         assert!(!a.block_shape_fixed_dim(0).unwrap());
         assert!(!a.block_shape_fixed_dim(1).unwrap());
         assert_eq!(

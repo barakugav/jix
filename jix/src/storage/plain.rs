@@ -803,9 +803,9 @@ impl<A, ET> PlainBase<A, ET> {
 
 /// Extension methods for arrays with plain (uncompressed) storage.
 ///
-/// Implemented for `Array` of [`Plain`], [`PlainView`] and [`PlainBase`]. These give direct,
-/// zero-copy access to the in-memory buffer behind the array. Its read size is set through
-/// [`PlainArrayMethodsMut`].
+/// Implemented for an `Array` of [`Plain`], [`PlainView`] and [`PlainBase`].
+///
+/// See also [`PlainArrayMethodsMut`].
 pub trait PlainArrayMethods: crate::util::Sealed {
     /// The compile-time element type: the [`ElementType`](StorageBase::ElementType) of the
     /// storage.
@@ -994,8 +994,7 @@ pub trait PlainArrayMethods: crate::util::Sealed {
     /// past the buffer it borrows.
     ///
     /// A `Plain` array is returned as is. Otherwise the data is copied into a new contiguous
-    /// buffer, its dims in the same memory order. To copy a `Plain` array, call it on its
-    /// [`as_plain_view`](Self::as_plain_view), as [`Clone`] does.
+    /// buffer, its dims in the same memory order.
     ///
     /// # Errors
     ///
@@ -1018,9 +1017,9 @@ pub trait PlainArrayMethods: crate::util::Sealed {
     fn into_owned(self) -> Result<Array<Plain<Self::ElementType>>>;
 }
 
-/// Extension methods for arrays with plain (uncompressed) storage that set its read size.
+/// Extension methods for arrays with plain (uncompressed) storage that allow mutable access.
 ///
-/// Implemented for the same types as [`PlainArrayMethods`].
+/// See also [`PlainArrayMethods`].
 pub trait PlainArrayMethodsMut: PlainArrayMethods {
     /// Mutable access to the read parameters of this array, e.g. its read size. See
     /// [`Array::read_params`](crate::Array::read_params).
@@ -1028,34 +1027,34 @@ pub trait PlainArrayMethodsMut: PlainArrayMethods {
 }
 
 macro_rules! impl_plain_array_methods {
-    ([$($gen:tt)*] $S:ty, $ET:ty $(, .$field:tt)?, into_owned: |$array:ident| $into_owned:expr) => {
-        impl<$($gen)*> crate::util::Sealed for Array<$S> {}
-        impl<$($gen)*> crate::storage::PlainArrayMethods for Array<$S> {
+    ([$($gen:tt)*] $S:ty, $ET:ty $(, .$field:tt)?, into_owned: |$storage:ident| $into_owned:expr) => {
+        impl<$($gen)*> crate::util::Sealed for $S {}
+        impl<$($gen)*> crate::storage::PlainArrayMethods for $S {
             type ElementType = $ET;
 
             #[inline]
             fn as_ptr(&self) -> *const u8 {
-                self.storage $(.$field)? .as_ptr()
+                self $(.$field)? .as_ptr()
             }
 
             #[inline]
             fn strides(&self) -> &[usize] {
-                self.storage $(.$field)? .strides()
+                self $(.$field)? .strides()
             }
 
             #[inline]
             fn is_standard_layout(&self) -> bool {
-                self.storage $(.$field)? .is_standard_layout()
+                self $(.$field)? .is_standard_layout()
             }
 
             #[inline]
             fn is_contiguous(&self) -> bool {
-                self.storage $(.$field)? .is_contiguous()
+                self $(.$field)? .is_contiguous()
             }
 
             #[inline]
             fn as_bytes(&self) -> Option<&[u8]> {
-                self.storage $(.$field)? .as_bytes()
+                self $(.$field)? .as_bytes()
             }
 
             #[inline]
@@ -1063,7 +1062,7 @@ macro_rules! impl_plain_array_methods {
             where
                 Self::ElementType: crate::dtype::Dtyped,
             {
-                self.storage $(.$field)? .as_slice()
+                self $(.$field)? .as_slice()
             }
 
             #[inline]
@@ -1074,39 +1073,182 @@ macro_rules! impl_plain_array_methods {
                 Self::ElementType: crate::dtype::Dtyped,
                 D: ndarray::Dimension,
             {
-                self.storage $(.$field)? .as_ndarray_view()
+                self $(.$field)? .as_ndarray_view()
             }
 
             fn as_plain_view(&self) -> Array<crate::storage::PlainView<'_, Self::ElementType>> {
                 Array::from_storage(crate::storage::plain::PlainView(
-                    self.storage $(.$field)? .as_view(),
+                    self $(.$field)? .as_view(),
                 ))
             }
 
             fn into_owned(self) -> crate::error::Result<Array<crate::storage::Plain<Self::ElementType>>> {
-                let $array = self;
+                let $storage = self;
                 $into_owned
             }
         }
 
-        impl<$($gen)*> crate::storage::PlainArrayMethodsMut for Array<$S> {
+        impl<$($gen)*> crate::storage::PlainArrayMethodsMut for $S {
             #[inline]
             fn read_params_mut(&mut self) -> &mut crate::storage::ReadParams {
-                self.storage $(.$field)? .spec.read_params_mut()
+                self $(.$field)? .spec.read_params_mut()
             }
         }
     };
 }
 
-impl_plain_array_methods!([ET: ElementType] Plain<ET>, ET, .0, into_owned: |array| Ok(array));
+impl_plain_array_methods!([ET: ElementType] Plain<ET>, ET, .0, into_owned: |storage| Ok(Array::from_storage(storage)));
 impl_plain_array_methods!(
     ['a, ET: ElementType] PlainView<'a, ET>, ET, .0,
-    into_owned: |array| Ok(Array::from_storage(Plain(array.storage.0.to_owned()?)))
+    into_owned: |storage| Ok(Array::from_storage(Plain(storage.0.to_owned()?)))
 );
 impl_plain_array_methods!(
     [A, ET: ElementType] PlainBase<A, ET>, ET,
-    into_owned: |array| Ok(Array::from_storage(Plain(array.storage.to_owned()?)))
+    into_owned: |storage| Ok(Array::from_storage(Plain(storage.to_owned()?)))
 );
+
+impl<S: PlainArrayMethods> PlainArrayMethods for Array<S> {
+    type ElementType = S::ElementType;
+
+    #[inline]
+    fn as_ptr(&self) -> *const u8 {
+        self.storage.as_ptr()
+    }
+
+    #[inline]
+    fn strides(&self) -> &[usize] {
+        self.storage.strides()
+    }
+
+    #[inline]
+    fn is_standard_layout(&self) -> bool {
+        self.storage.is_standard_layout()
+    }
+
+    #[inline]
+    fn is_contiguous(&self) -> bool {
+        self.storage.is_contiguous()
+    }
+
+    #[inline]
+    fn as_bytes(&self) -> Option<&[u8]> {
+        self.storage.as_bytes()
+    }
+
+    #[inline]
+    fn as_slice(&self) -> Option<&[Self::ElementType]>
+    where
+        Self::ElementType: Dtyped,
+    {
+        self.storage.as_slice()
+    }
+
+    #[inline]
+    fn as_ndarray_view<D>(&self) -> Result<ndarray::ArrayView<'_, Self::ElementType, D>>
+    where
+        Self::ElementType: Dtyped,
+        D: ndarray::Dimension,
+    {
+        self.storage.as_ndarray_view()
+    }
+
+    #[inline]
+    fn as_plain_view(&self) -> Array<PlainView<'_, Self::ElementType>> {
+        self.storage.as_plain_view()
+    }
+
+    #[inline]
+    fn into_owned(self) -> Result<Array<Plain<Self::ElementType>>> {
+        self.storage.into_owned()
+    }
+}
+
+impl<S: PlainArrayMethodsMut> PlainArrayMethodsMut for Array<S> {
+    #[inline]
+    fn read_params_mut(&mut self) -> &mut crate::storage::ReadParams {
+        self.storage.read_params_mut()
+    }
+}
+
+macro_rules! impl_plain_array_methods_ptr {
+    ($Ptr:ty, into_owned: |$ptr:ident| $into_owned:expr) => {
+        impl<S: PlainArrayMethods> PlainArrayMethods for $Ptr {
+            type ElementType = S::ElementType;
+
+            #[inline]
+            fn as_ptr(&self) -> *const u8 {
+                (**self).as_ptr()
+            }
+
+            #[inline]
+            fn strides(&self) -> &[usize] {
+                (**self).strides()
+            }
+
+            #[inline]
+            fn is_standard_layout(&self) -> bool {
+                (**self).is_standard_layout()
+            }
+
+            #[inline]
+            fn is_contiguous(&self) -> bool {
+                (**self).is_contiguous()
+            }
+
+            #[inline]
+            fn as_bytes(&self) -> Option<&[u8]> {
+                (**self).as_bytes()
+            }
+
+            #[inline]
+            fn as_slice(&self) -> Option<&[Self::ElementType]>
+            where
+                Self::ElementType: Dtyped,
+            {
+                (**self).as_slice()
+            }
+
+            #[inline]
+            fn as_ndarray_view<D>(&self) -> Result<ndarray::ArrayView<'_, Self::ElementType, D>>
+            where
+                Self::ElementType: Dtyped,
+                D: ndarray::Dimension,
+            {
+                (**self).as_ndarray_view()
+            }
+
+            #[inline]
+            fn as_plain_view(&self) -> Array<PlainView<'_, Self::ElementType>> {
+                (**self).as_plain_view()
+            }
+
+            fn into_owned(self) -> Result<Array<Plain<Self::ElementType>>> {
+                let $ptr = self;
+                $into_owned
+            }
+        }
+    };
+}
+
+impl_plain_array_methods_ptr!(&S, into_owned: |s| s.as_plain_view().into_owned());
+impl_plain_array_methods_ptr!(&mut S, into_owned: |s| s.as_plain_view().into_owned());
+impl_plain_array_methods_ptr!(Box<S>, into_owned: |s| (*s).into_owned());
+impl_plain_array_methods_ptr!(std::rc::Rc<S>, into_owned: |s| s.as_plain_view().into_owned());
+impl_plain_array_methods_ptr!(std::sync::Arc<S>, into_owned: |s| s.as_plain_view().into_owned());
+
+macro_rules! impl_plain_array_methods_mut_ptr {
+    ($Ptr:ty) => {
+        impl<S: PlainArrayMethodsMut> PlainArrayMethodsMut for $Ptr {
+            #[inline]
+            fn read_params_mut(&mut self) -> &mut crate::storage::ReadParams {
+                (**self).read_params_mut()
+            }
+        }
+    };
+}
+
+impl_plain_array_methods_mut_ptr!(&mut S);
+impl_plain_array_methods_mut_ptr!(Box<S>);
 
 #[cfg(test)]
 mod tests {
@@ -1581,6 +1723,31 @@ mod tests {
         assert!(!a.is_standard_layout());
         assert!(a.is_contiguous());
         assert_eq!(a.as_ndarray_view::<ndarray::IxDyn>().unwrap(), permuted);
+    }
+
+    #[test]
+    fn methods_through_pointers() {
+        use std::sync::Arc;
+
+        let nd = array![[1i32, 2, 3], [4, 5, 6]];
+        let a = Array::plain_ndarray(nd.clone()).unwrap();
+        let ptr = a.as_ptr();
+
+        // Through a `Box` the data is moved
+        let mut boxed = Array::from_storage(Box::new(a.into_storage()));
+        assert_eq!(boxed.as_slice(), Some(&[1, 2, 3, 4, 5, 6][..]));
+        boxed.read_params_mut().set_read_size((16, 32));
+        let a = boxed.into_owned().unwrap();
+        assert_eq!(a.as_ptr(), ptr);
+        assert_eq!(a.read_params().read_size(), (16, 32));
+
+        // Through a shared pointer it is copied
+        assert_eq!(a.view().as_ndarray_view().unwrap(), nd);
+        let copy = a.view().into_owned().unwrap();
+        assert_ne!(copy.as_ptr(), ptr);
+        let arc = Array::from_storage(Arc::new(copy.into_storage()));
+        assert_eq!(arc.strides(), &[12, 4]);
+        assert_eq!(arc.into_owned().unwrap().to_ndarray().unwrap(), nd);
     }
 
     #[test]

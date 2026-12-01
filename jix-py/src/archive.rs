@@ -97,9 +97,6 @@ pub fn read_array(
 ) -> PyResult<PyArray> {
     let params = resolve_array_params(py, params, &["read_size", "block_shape_fixed_dims"])?;
     let validation = validation.map(|v| v.0).unwrap_or_default();
-    let apply_params = |array: &mut dyn CompactArrayMethodsMut<ElementType = TypeDyn>| {
-        apply_read_params(array, &params)
-    };
 
     if let Ok(path) = path_or_reader.extract::<PathBuf>() {
         py.detach(|| {
@@ -117,13 +114,13 @@ pub fn read_array(
             Ok(if !mmap {
                 let mut array =
                     Array::read_from_file_with(&path, offset, len, validation).into_py_result()?;
-                apply_params(&mut array)?;
+                apply_read_params(&mut array, &params)?;
                 PyArray::from_core(array.into_any())
             } else {
                 let mut array = unsafe {
                     Array::read_from_file_mmap(&path, offset, len, validation).into_py_result()?
                 };
-                apply_params(&mut array)?;
+                apply_read_params(&mut array, &params)?;
                 PyArray::from_core(array.into_any())
             })
         })
@@ -141,7 +138,7 @@ pub fn read_array(
         // Can't detach the GIL since the reader is a Python object.
         let mut reader = BufReader::new(PyReader::new(path_or_reader.clone())?);
         let mut array = Array::read_from(&mut reader, len, validation).into_py_result()?;
-        apply_params(&mut array)?;
+        apply_read_params(&mut array, &params)?;
 
         // Leave the reader at the current position after reading the array, BufReader may have read ahead
         let read_ahead = reader.buffer().len() as i64;

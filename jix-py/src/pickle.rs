@@ -33,7 +33,6 @@ pub(crate) fn reduce_array<'py>(
 
     let (kind, data) = match arr.storage().downcast_variant_ref() {
         Some(StorageVariantRef::Compact(compact)) => {
-            let compact = Array::from_storage(compact);
             let fixed_dims = (0..arr.ndim())
                 .map(|dim| compact.block_shape_fixed_dim(dim))
                 .collect::<Result<Vec<_>, _>>()
