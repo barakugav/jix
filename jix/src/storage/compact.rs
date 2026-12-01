@@ -14,7 +14,7 @@
 use crate::dimension::dim_arr;
 use crate::dtype::Dtype;
 use crate::error::Result;
-use crate::storage::block::{BlockSize, BlockTable, BlockTableStorage};
+use crate::storage::block::{BlockSize, BlockTable, BlockTableStorage, View};
 use crate::storage::cache_id::ArrayCacheId;
 use crate::storage::params::{ArraySpecFlags, ArraySpecOwned, ReadTiling};
 use crate::storage::{
@@ -22,7 +22,7 @@ use crate::storage::{
 };
 use crate::util::iter::NdIter;
 use crate::util::{Func, NdCopier, PtrMutNoalias, PtrNoalias, calc_block_end, default_strides};
-use crate::{Dim, DimDyn, DimVec, Dimension, ReadContext, StorageBase, TypeDyn};
+use crate::{Array, Dim, DimDyn, DimVec, Dimension, ReadContext, StorageBase, TypeDyn};
 
 /// Heap-allocated, block-compressed nd-array storage.
 ///
@@ -142,13 +142,8 @@ macro_rules! impl_array_storage {
             }
 
             fn as_compact(&self) -> Option<CompactView<'_, TypeDyn>> {
-                Some(CompactView(ArrayBlockTableStorageBase {
-                    cache_id: self.0.cache_id,
-                    // Re-tagging to `TypeDyn` never fails
-                    blocks: self.0.blocks.as_ref().element_type_change().ok()?,
-                    shape: DimDyn::from_slice(self.0.shape()),
-                    spec: self.0.spec.clone(),
-                }))
+                let view = self.0.as_view().element_type_change().unwrap();
+                Some(CompactView(view))
             }
 
             type ElementTypeChange<NewET: ElementType> = $Storage<$($lt,)? NewET>;
@@ -391,21 +386,6 @@ where
 
         Ok(())
     }
-
-    #[inline]
-    pub(crate) fn element_type_change<NewET: ElementType>(
-        self,
-    ) -> Result<ArrayBlockTableStorageBase<S, NewET>>
-    where
-        ET: ElementType,
-    {
-        Ok(ArrayBlockTableStorageBase {
-            cache_id: self.cache_id,
-            blocks: self.blocks.element_type_change()?,
-            shape: self.shape,
-            spec: self.spec,
-        })
-    }
 }
 
 struct DynStorage<'a> {
@@ -553,6 +533,33 @@ where
     fn filters(&self) -> &[crate::storage::Filter] {
         self.blocks.decoder_config().filters.as_ref()
     }
+
+    fn as_view(&self) -> ArrayBlockTableStorageBase<View<'_>, ET>
+    where
+        ET: ElementType,
+    {
+        ArrayBlockTableStorageBase {
+            cache_id: self.cache_id,
+            blocks: self.blocks.as_ref(),
+            shape: self.shape.clone(),
+            spec: self.spec.clone(),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn element_type_change<NewET: ElementType>(
+        self,
+    ) -> Result<ArrayBlockTableStorageBase<S, NewET>>
+    where
+        ET: ElementType,
+    {
+        Ok(ArrayBlockTableStorageBase {
+            cache_id: self.cache_id,
+            blocks: self.blocks.element_type_change()?,
+            shape: self.shape,
+            spec: self.spec,
+        })
+    }
 }
 
 /// Extension methods for arrays with block-compressed storage.
@@ -662,12 +669,28 @@ pub trait CompactArrayMethods: crate::util::Sealed {
     ///
     /// Fails with `InvalidArgument` if `fixed` does not have one entry per dimension.
     fn set_block_shape_fixed_dims(&mut self, fixed: &[bool]) -> Result<()>;
+
+    /// A [`CompactView`] array that borrows the blocks of this array, without a copy.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use jix::Array;
+    /// use jix::storage::CompactArrayMethods;
+    /// use ndarray::array;
+    ///
+    /// let a = Array::compact_ndarray(&array![1i32, 2, 3])?;
+    /// let view = a.as_compact_view();
+    /// assert_eq!(view.to_ndarray()?, array![1, 2, 3]);
+    /// # Ok::<(), jix::Error>(())
+    /// ```
+    fn as_compact_view(&self) -> Array<CompactView<'_, Self::ElementType>>;
 }
 
 macro_rules! impl_compact_array_methods {
     ([$($gen:tt)*] $S:ty) => {
-        impl<$($gen)*> crate::util::Sealed for crate::Array<$S> {}
-        impl<$($gen)*> crate::storage::CompactArrayMethods for crate::Array<$S> {
+        impl<$($gen)*> crate::util::Sealed for Array<$S> {}
+        impl<$($gen)*> crate::storage::CompactArrayMethods for Array<$S> {
             type ElementType = <$S as crate::storage::StorageBase>::ElementType;
 
             #[inline]
@@ -715,6 +738,10 @@ macro_rules! impl_compact_array_methods {
                 self.storage.0.spec.dynamic_mut().block_shape_fixed_dims =
                     fixed.iter().copied().collect();
                 Ok(())
+            }
+
+            fn as_compact_view(&self) -> Array<CompactView<'_, Self::ElementType>> {
+                Array::from_storage(CompactView(self.storage.0.as_view()))
             }
         }
     };

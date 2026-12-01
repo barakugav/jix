@@ -580,6 +580,18 @@ impl<A, ET> PlainBase<A, ET> {
         self.data.as_ptr()
     }
 
+    fn as_view(&self) -> PlainBase<&(), ET> {
+        PlainBase {
+            allocation: &(),
+            data: unsafe { SendSyncPtr::new(self.data.as_ptr()) },
+            shape: self.shape.clone(),
+            strides: self.strides.clone(),
+            dtype: self.dtype.clone(),
+            element_type: PhantomData,
+            spec: self.spec.clone(),
+        }
+    }
+
     #[inline]
     fn strides(&self) -> &[usize] {
         self.strides.as_ref()
@@ -884,12 +896,28 @@ pub trait PlainArrayMethods: crate::util::Sealed {
     /// Mutable access to the read parameters of this array, e.g. its read size. See
     /// [`Array::read_params`](crate::Array::read_params).
     fn read_params_mut(&mut self) -> &mut crate::storage::ReadParams;
+
+    /// A [`PlainView`] array that borrows the data of this array, without a copy.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use jix::Array;
+    /// use jix::storage::PlainArrayMethods;
+    /// use ndarray::array;
+    ///
+    /// let a = Array::plain_ndarray(array![1i32, 2, 3])?;
+    /// let view = a.as_plain_view();
+    /// assert_eq!(view.as_ptr(), a.as_ptr()); // same memory
+    /// # Ok::<(), jix::Error>(())
+    /// ```
+    fn as_plain_view(&self) -> Array<PlainView<'_, Self::ElementType>>;
 }
 
 macro_rules! impl_plain_array_methods {
     ([$($gen:tt)*] $S:ty, $ET:ty $(, .$field:tt)?) => {
-        impl<$($gen)*> crate::util::Sealed for crate::Array<$S> {}
-        impl<$($gen)*> crate::storage::PlainArrayMethods for crate::Array<$S> {
+        impl<$($gen)*> crate::util::Sealed for Array<$S> {}
+        impl<$($gen)*> crate::storage::PlainArrayMethods for Array<$S> {
             type ElementType = $ET;
 
             #[inline]
@@ -939,6 +967,12 @@ macro_rules! impl_plain_array_methods {
             #[inline]
             fn read_params_mut(&mut self) -> &mut crate::storage::ReadParams {
                 self.storage $(.$field)? .spec.read_params_mut()
+            }
+
+            fn as_plain_view(&self) -> Array<crate::storage::PlainView<'_, Self::ElementType>> {
+                Array::from_storage(crate::storage::plain::PlainView(
+                    self.storage $(.$field)? .as_view(),
+                ))
             }
         }
     };
@@ -1056,6 +1090,19 @@ mod tests {
         let nd = array![[1i32, 2, 3], [4, 5, 6], [7, 8, 9]].slice_move(s![1.., 1..]);
         let got = Array::plain_ndarray(nd).unwrap().to_ndarray().unwrap();
         assert_eq!(got, array![[5i32, 6], [8, 9]]);
+    }
+
+    #[test]
+    fn as_plain_view_shares_the_data() {
+        let nd = array![[1i32, 2, 3], [4, 5, 6]];
+        let a = Array::plain_ndarray(nd.clone().reversed_axes()).unwrap();
+        let view = a.as_plain_view();
+        assert_eq!(view.as_ptr(), a.as_ptr());
+        assert_eq!(view.strides(), a.strides());
+        assert_eq!(view.to_ndarray().unwrap(), nd.t());
+
+        let view2 = view.as_plain_view();
+        assert_eq!(view2.as_ptr(), a.as_ptr());
     }
 
     #[test]
