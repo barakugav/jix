@@ -514,18 +514,105 @@ def test_pickle_mmap(tmp_path):
 
 @pytest.mark.parametrize(
     "make",
-    [lambda a: a + 1, lambda a: jix.slice(a, (0, slice(1, 2))), lambda a: a.T, lambda a: jix.asarray(np.ones(3))],
+    [lambda a: a + 1, lambda a: jix.slice(a, (0, slice(1, 2))), lambda a: a.T],
 )
 def test_pickle_non_compact_raises(make):
-    with pytest.raises(TypeError, match="calling .compact"):
+    with pytest.raises(TypeError, match=r"calling .compact\(\) or .plain\(\)"):
         pickle.dumps(make(make_array([[1.0, 2.0], [3.0, 4.0]])))
+
+
+@pytest.mark.parametrize("protocol", range(pickle.HIGHEST_PROTOCOL + 1))
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda: np.arange(12, dtype=np.float32).reshape(3, 4),
+        lambda: np.asfortranarray(np.arange(12, dtype=np.int64).reshape(3, 4)),
+        lambda: np.arange(24, dtype=np.uint8).reshape(4, 6)[::2, 1::2],
+        lambda: np.zeros((0, 3), dtype=np.float64),
+    ],
+)
+def test_pickle_plain_roundtrip(protocol, make):
+    data = make()
+    a = jix.asarray(data)
+    b = pickle.loads(pickle.dumps(a, protocol=protocol))
+    assert b.dtype == a.dtype
+    np.testing.assert_array_equal(b.numpy(), data)
+    assert b.__reduce__()[1][:2] == (1, "Plain")
+    # The memory order survives, so the unpickled array reads in the same order
+    assert b.numpy().flags.f_contiguous == a.numpy().flags.f_contiguous
+
+
+def test_pickle_plain_format():
+    data = np.array([1, 2, 3], dtype=np.int32)
+    func, (version, kind, (np_arr, params)) = jix.asarray(data).__reduce__()
+    assert func is jix._unpickle_array
+    assert (version, kind) == (1, "Plain")
+    assert params == {}
+    assert type(np_arr) is np.ndarray
+    np.testing.assert_array_equal(np_arr, data)
+
+
+def test_pickle_plain_of_a_lazy_view():
+    a = jix.compact(np.arange(6, dtype=np.float32).reshape(2, 3))
+    b = pickle.loads(pickle.dumps((a * 2).plain()))
+    np.testing.assert_array_equal(b.numpy(), np.arange(6, dtype=np.float32).reshape(2, 3) * 2)
+
+
+def test_pickle_plain_struct_and_inner_shape_dtypes():
+    dt = np.dtype([("x", np.int16), ("y", np.float64, (2,))])
+    data = np.zeros(5, dtype=dt)
+    data["x"] = np.arange(5)
+    data["y"] = np.arange(10).reshape(5, 2)
+
+    b = pickle.loads(pickle.dumps(jix.asarray(data)))
+    assert b.dtype == dt
+    np.testing.assert_array_equal(b.numpy(), data)
+
+    # `numpy()` expands an inner shape into trailing dims, so the pickle keeps the dtype
+    y = jix.dtype_sub_field(jix.asarray(data), "y").plain()
+    assert y.__reduce__()[1][2][1] == {"dtype": np.dtype((np.float64, (2,)))}
+    b = pickle.loads(pickle.dumps(y))
+    assert (b.dtype, b.shape) == (y.dtype, y.shape)
+    np.testing.assert_array_equal(b.numpy(), data["y"])
+
+
+@pytest.mark.parametrize("value", [2.5, 7, True, np.float32(1.5), np.array(3, dtype=np.uint16)])
+def test_pickle_scalar(value):
+    a = jix.asarray(value)
+    assert a.__reduce__()[1][:2] == (1, "Plain")
+    b = pickle.loads(pickle.dumps(a))
+    assert (b.dtype, b.shape) == (a.dtype, ())
+    np.testing.assert_array_equal(b.numpy(), a.numpy())
+
+
+@pytest.mark.parametrize(
+    ("np_arr", "dtype", "error", "match"),
+    [
+        # A different base dtype would read the wrong number of bytes per element
+        (np.zeros((2, 2), np.int8), np.dtype((np.float64, (2,))), ValueError, "does not match"),
+        (np.zeros(4, np.int32), np.dtype(np.int64), ValueError, "does not match"),
+        # The trailing dims don't match the inner shape
+        (np.zeros((2, 3)), np.dtype((np.float64, (2,))), ValueError, "not compatible"),
+        ("not an array", np.dtype(np.float64), TypeError, None),
+        (np.zeros(2), "float64", TypeError, None),
+    ],
+)
+def test_unpickle_plain_bad_input_raises(np_arr, dtype, error, match):
+    with pytest.raises(error, match=match):
+        jix._unpickle_array(1, "Plain", (np_arr, {"dtype": dtype}))
+
+
+def test_pickle_plain_keeps_read_size():
+    a = jix.asarray(np.zeros((8, 8), np.float32), params={"read_size": 32})
+    assert a.__reduce__()[1][2][1] == {"read_size": (32, 32)}
+    assert pickle.loads(pickle.dumps(a)).__reduce__()[1][2][1] == {"read_size": (32, 32)}
 
 
 @pytest.mark.parametrize(
     ("version", "kind", "args", "match"),
     [
         (2, "Compact", (b"", {}), "version 2"),
-        (1, "Plain", (b"", {}), 'kind "Plain"'),
+        (1, "Scalar", (b"", {}), 'kind "Scalar"'),
     ],
 )
 def test_unpickle_bad_input_raises(version, kind, args, match):
