@@ -477,6 +477,12 @@ where
         ArrayStorageInfo::new("Plain")
     }
 
+    fn downcast_variant_ref(&self) -> Option<crate::storage::StorageVariantRef<'_>> {
+        // Re-tagging to `TypeDyn` never fails
+        let view = PlainView(self.as_view().element_type_change().unwrap());
+        Some(crate::storage::StorageVariantRef::Plain(view))
+    }
+
     type ElementTypeChange<NewET: ElementType> = PlainBase<A, NewET>;
     #[inline]
     fn element_type_change<NewET: ElementType>(self) -> Result<Self::ElementTypeChange<NewET>> {
@@ -520,6 +526,10 @@ macro_rules! forward_plain_storage {
 
         fn info(&self) -> crate::storage::ArrayStorageInfo<'_> {
             self.0.info()
+        }
+
+        fn downcast_variant_ref(&self) -> Option<crate::storage::StorageVariantRef<'_>> {
+            self.0.downcast_variant_ref()
         }
     };
 }

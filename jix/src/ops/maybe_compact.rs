@@ -93,12 +93,11 @@ where
         };
         ArrayStorageInfo::new_deps("MaybeCompact", [inner])
     }
-    fn as_compact(&self) -> Option<crate::storage::CompactView<'_, TypeDyn>> {
-        let compact = match &self.0 {
-            ToCompactInner::Original(s) => s.as_compact(),
-            ToCompactInner::Compact(c) => c.as_compact(),
-        };
-        Some(compact.unwrap())
+    fn downcast_variant_ref(&self) -> Option<crate::storage::StorageVariantRef<'_>> {
+        match &self.0 {
+            ToCompactInner::Original(s) => s.downcast_variant_ref(),
+            ToCompactInner::Compact(c) => c.downcast_variant_ref(),
+        }
     }
 
     type ElementTypeChange<NewET: ElementType> = MaybeCompact<S::ElementTypeChange<NewET>>;
@@ -161,9 +160,9 @@ mod tests {
 
     use super::ToCompactInner;
     use crate::dtype::Dtyped;
-    use crate::storage::{Compact, CompactParams};
+    use crate::storage::{ArrayStorageExt, Compact, CompactParams};
     use crate::util::{arr_params, carray_strategy_any};
-    use crate::{Array, CompactArray, ElementType, StorageBase};
+    use crate::{Array, CompactArray, ElementType};
 
     // -----------------------------------------------------------------------
     // Helpers

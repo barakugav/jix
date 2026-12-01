@@ -164,9 +164,9 @@ impl<S: StorageBase> StorageBase for Roll<S> {
     fn info(&self) -> ArrayStorageInfo<'_> {
         ArrayStorageInfo::new_deps("Roll", [&self.array])
     }
-    fn as_compact(&self) -> Option<crate::storage::CompactView<'_, TypeDyn>> {
+    fn downcast_variant_ref(&self) -> Option<crate::storage::StorageVariantRef<'_>> {
         if self.is_identity() {
-            self.array.as_compact()
+            self.array.downcast_variant_ref()
         } else {
             None
         }
@@ -205,7 +205,8 @@ impl<S: StorageBase> Array<S> {
 mod tests {
     use ndarray::{Ix2, array};
 
-    use crate::{Array, CompactArray, IntoDimension, StorageBase};
+    use crate::storage::ArrayStorageExt;
+    use crate::{Array, CompactArray, IntoDimension};
 
     // -----------------------------------------------------------------------
     // Helpers

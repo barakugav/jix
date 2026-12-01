@@ -1,6 +1,8 @@
 use std::io::Cursor;
 
-use jix_core::storage::{ArchiveValidation, CompactArrayMethods, CompactParams, ReadParams};
+use jix_core::storage::{
+    ArchiveValidation, CompactArrayMethods, CompactParams, ReadParams, StorageVariantRef,
+};
 use jix_core::{Array, StorageBase};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -19,7 +21,7 @@ pub(crate) fn reduce_array<'py>(
     let py = array.py();
     let array = array.get();
     let arr = &array.arr;
-    let Some(compact) = arr.storage().as_compact() else {
+    let Some(StorageVariantRef::Compact(compact)) = arr.storage().downcast_variant_ref() else {
         return Err(PyTypeError::new_err(format!(
             "Can't pickle jix array with storage `{}`, consider calling .compact() first",
             StorageFormatter(arr.storage()),

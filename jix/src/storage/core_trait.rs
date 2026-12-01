@@ -1,7 +1,9 @@
 use crate::dtype::{Dtype, Dtyped};
 use crate::error::{Result, check_dtype};
 use crate::ops::{ElementwisePipeline, OperandTyped};
-use crate::storage::{ArraySpec, ArrayStorageInfo, CompactView, Index, OutBuf, StridedBuf};
+use crate::storage::{
+    ArraySpec, ArrayStorageInfo, CompactView, Index, OutBuf, PlainView, StridedBuf,
+};
 use crate::{ElementType, ReadContext, TypeDyn};
 
 mod sealed {
@@ -137,10 +139,11 @@ pub trait StorageBase: sealed::ArrayStorageImpl {
     #[doc(hidden)]
     fn info(&self) -> ArrayStorageInfo<'_>;
 
-    /// If this storage is a compact block-compressed backend, return a borrowed view of itself.
+    /// If this storage is one of the storages of [`StorageVariantRef`], or forwards to one
+    /// unchanged, return a borrowed view of it.
     #[doc(hidden)]
     #[inline(always)]
-    fn as_compact(&self) -> Option<CompactView<'_, TypeDyn>> {
+    fn downcast_variant_ref(&self) -> Option<StorageVariantRef<'_>> {
         None
     }
 
@@ -159,6 +162,16 @@ pub trait StorageBase: sealed::ArrayStorageImpl {
     fn element_type_change<NewET: ElementType>(self) -> Result<Self::ElementTypeChange<NewET>>
     where
         Self: Sized;
+}
+
+/// A borrowed view of a storage of a specific kind, see [`StorageBase::downcast_variant_ref`].
+#[doc(hidden)]
+#[non_exhaustive]
+pub enum StorageVariantRef<'a> {
+    /// A block-compressed storage.
+    Compact(CompactView<'a, TypeDyn>),
+    /// A plain (uncompressed) storage.
+    Plain(PlainView<'a, TypeDyn>),
 }
 
 /// A [`StorageBase`] whose element type is statically known.
@@ -215,6 +228,25 @@ pub(crate) trait ArrayStorageExt: StorageBase {
         out: &mut StridedBuf<'a>,
     ) -> Result<()> {
         self.read_data(index, context, OutBuf::push(out))
+    }
+
+    /// If this storage is a compact block-compressed backend, return a borrowed view of itself.
+    #[inline]
+    fn as_compact(&self) -> Option<CompactView<'_, TypeDyn>> {
+        match self.downcast_variant_ref()? {
+            StorageVariantRef::Compact(view) => Some(view),
+            _ => None,
+        }
+    }
+
+    /// If this storage is a plain (uncompressed) backend, return a borrowed view of itself.
+    #[allow(dead_code)] // no caller outside the tests yet
+    #[inline]
+    fn as_plain(&self) -> Option<PlainView<'_, TypeDyn>> {
+        match self.downcast_variant_ref()? {
+            StorageVariantRef::Plain(view) => Some(view),
+            _ => None,
+        }
     }
 }
 impl<S: StorageBase + ?Sized> ArrayStorageExt for S {}

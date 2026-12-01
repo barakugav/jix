@@ -22,7 +22,7 @@ use crate::storage::{
 };
 use crate::util::iter::NdIter;
 use crate::util::{Func, NdCopier, PtrMutNoalias, PtrNoalias, calc_block_end, default_strides};
-use crate::{Array, Dim, DimDyn, DimVec, Dimension, ReadContext, StorageBase, TypeDyn};
+use crate::{Array, Dim, DimDyn, DimVec, Dimension, ReadContext, StorageBase};
 
 /// Heap-allocated, block-compressed nd-array storage.
 ///
@@ -141,9 +141,9 @@ macro_rules! impl_array_storage {
                 crate::storage::ArrayStorageInfo::new("Compact")
             }
 
-            fn as_compact(&self) -> Option<CompactView<'_, TypeDyn>> {
+            fn downcast_variant_ref(&self) -> Option<crate::storage::StorageVariantRef<'_>> {
                 let view = self.0.as_view().element_type_change().unwrap();
-                Some(CompactView(view))
+                Some(crate::storage::StorageVariantRef::Compact(CompactView(view)))
             }
 
             type ElementTypeChange<NewET: ElementType> = $Storage<$($lt,)? NewET>;

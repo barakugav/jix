@@ -8,7 +8,7 @@ use crate::dtype::Dtype;
 use crate::element_type::check_element_type;
 use crate::error::Result;
 use crate::storage::params::ArraySpecOwned;
-use crate::storage::{ArraySpec, ArrayStorageInfo, CompactView, Index, OutBuf};
+use crate::storage::{ArraySpec, ArrayStorageInfo, Index, OutBuf};
 use crate::{DimDyn, Dimension, ElementType, ReadContext, StorageBase, TypeDyn};
 
 /// A type-erased storage: any storage behind a reference-counted pointer, with reads forwarded to
@@ -192,8 +192,8 @@ impl<ET: ElementType> StorageBase for StorageAny<ET> {
     }
 
     #[inline]
-    fn as_compact(&self) -> Option<CompactView<'_, TypeDyn>> {
-        self.storage().as_compact()
+    fn downcast_variant_ref(&self) -> Option<crate::storage::StorageVariantRef<'_>> {
+        self.storage().downcast_variant_ref()
     }
 
     type ElementTypeChange<NewET: ElementType> = StorageAny<NewET>;
@@ -228,7 +228,9 @@ mod tests {
 
     use super::{AnyHeader, StorageAny, alloc_layout};
     use crate::dtype::Dtyped;
-    use crate::storage::{ArchiveValidation, Compact, CompactParams};
+    use crate::storage::{
+        ArchiveValidation, ArrayStorageExt, Compact, CompactParams, PlainArrayMethods,
+    };
     use crate::{Array, ArrayAny, StorageBase};
 
     fn small() -> Array<Compact<f32>> {
@@ -527,19 +529,36 @@ mod tests {
     #[test]
     fn any_of_plain() {
         let nd = array![[1u16, 2], [3, 4]];
-        let a = Array::plain_ndarray(nd.clone()).unwrap().into_any();
+        let a = Array::plain_ndarray(nd.clone()).unwrap();
+        let ptr = a.as_ptr();
+        let a = a.into_any();
         assert_eq!(a.to_ndarray::<Ix2>().unwrap(), nd);
         assert_eq!(
             a.clone().slice((.., 1..2)).to_ndarray::<Ix2>().unwrap(),
             nd.slice(s![.., 1..2])
         );
         assert!(a.storage().as_compact().is_none());
+
+        // `as_plain` sees through the erasure and an identity slice, not through a real slice
+        let view = Array::from_storage(a.storage().as_plain().unwrap());
+        assert_eq!(view.as_ptr(), ptr);
+        assert_eq!(
+            view.into_typed::<u16>()
+                .unwrap()
+                .to_ndarray::<Ix2>()
+                .unwrap(),
+            nd
+        );
+        let full = a.clone().slice((.., 0..2));
+        assert!(full.storage().as_plain().is_some());
+        assert!(a.slice((.., 1..2)).storage().as_plain().is_none());
     }
 
     #[test]
     fn any_forwards_as_compact_and_info() {
         let a = small().into_any();
         assert!(a.storage().as_compact().is_some());
+        assert!(a.storage().as_plain().is_none());
         assert!(a.is_compact());
         let info = a.storage().info();
         assert_eq!(info.name(), "Any");

@@ -234,9 +234,9 @@ impl<S: StorageBase> StorageBase for Slice<S> {
     fn info(&self) -> ArrayStorageInfo<'_> {
         ArrayStorageInfo::new_deps("Slice", [&self.array])
     }
-    fn as_compact(&self) -> Option<crate::storage::CompactView<'_, TypeDyn>> {
+    fn downcast_variant_ref(&self) -> Option<crate::storage::StorageVariantRef<'_>> {
         if self.is_identity() {
-            self.array.as_compact()
+            self.array.downcast_variant_ref()
         } else {
             None
         }

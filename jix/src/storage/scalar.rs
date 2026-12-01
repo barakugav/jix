@@ -3,11 +3,11 @@ use crate::error::{Result, check_dtype, check_get_range, check_ndim};
 use crate::ops::{ElementwisePipeline, ElementwisePipelineImpl, Operand};
 use crate::storage::params::{ArraySpecFlags, ArraySpecOwned, ReadTiling};
 use crate::storage::{
-    ArraySpec, ArrayStorageInfo, CompactParams, Index, OutBuf, OutBufInner, StorageBase,
-    StridedBuf, check_out_buf, write_out_buf_slot,
+    ArraySpec, ArrayStorageInfo, CompactParams, Index, OutBuf, OutBufInner, PlainView, StorageBase,
+    StorageVariantRef, StridedBuf, check_out_buf, write_out_buf_slot,
 };
 use crate::util::{cast_slice, cast_slice_mut, dim_arr};
-use crate::{DimDyn, Dimension, ReadContext};
+use crate::{Array, DimDyn, Dimension, ReadContext, TypeDyn};
 
 /// Storage that broadcasts a single scalar value across an arbitrary shape: a zero-copy
 /// constant array. A 0-D `Scalar` (empty `shape`) is a plain scalar value.
@@ -169,6 +169,22 @@ where
         ArrayStorageInfo::new("Scalar")
     }
 
+    fn downcast_variant_ref(&self) -> Option<StorageVariantRef<'_>> {
+        // A plain view of the one value, with every stride 0
+        let data = (&raw const self.data).cast::<u8>();
+        let strides = dim_arr(self.shape.ndim(), |_| 0);
+        let view = unsafe {
+            Array::<PlainView<'_, TypeDyn>>::plain_ndarray_ptr(
+                data,
+                self.shape.as_slice(),
+                &strides,
+                T::DTYPE,
+            )
+        };
+        // Fails only for a shape with too many elements for a plain array
+        Some(StorageVariantRef::Plain(view.ok()?.into_storage()))
+    }
+
     crate::ops::impl_element_type_change_default!();
 }
 
@@ -179,7 +195,7 @@ mod tests {
     use crate::__private::Scalar;
     use crate::dtype::Dtyped;
     use crate::error::Result;
-    use crate::storage::{ArrayStorageExt, Index};
+    use crate::storage::{ArrayStorageExt, Index, PlainArrayMethods};
     use crate::util::DimArray;
     use crate::{Array, ReadContext};
 
@@ -308,5 +324,24 @@ mod tests {
         let a = crate::Array::from_storage(Scalar::new(5i32, &[2, 3]).unwrap());
         let b = a.clone();
         assert_eq!(b.to_ndarray().unwrap(), array![[5, 5, 5], [5, 5, 5]]);
+    }
+
+    #[test]
+    fn scalar_is_a_broadcast_plain_view() {
+        let a = Array::from_storage(Scalar::new(5i32, &[2, 3]).unwrap());
+        let view = Array::from_storage(a.storage().as_plain().unwrap());
+        assert_eq!(view.strides(), &[0, 0]);
+        let view = view.into_typed::<i32>().unwrap();
+        assert_eq!(view.to_ndarray().unwrap(), array![[5, 5, 5], [5, 5, 5]]);
+        assert!(a.storage().as_compact().is_none());
+
+        let a = Array::from_storage(Scalar::new(2.5f64, &[]).unwrap());
+        let view = Array::from_storage(a.storage().as_plain().unwrap());
+        let view = view.into_typed::<f64>().unwrap();
+        assert_eq!(view.to_ndarray().unwrap(), ndarray::arr0(2.5));
+
+        // Too many elements for a plain array
+        let a = Array::from_storage(Scalar::new(1u8, &[1 << 40, 1 << 23]).unwrap());
+        assert!(a.storage().as_plain().is_none());
     }
 }
