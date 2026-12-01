@@ -19,6 +19,5 @@
 - f64 -> f16 cast round twice
 - every op copies the cache-ids of everything below it, so a deep chain of n ops holds n^2/2 ids
 - provide ops on dyn arrays in core, not just in jix-py
-- implement copy.copy,deepcopy
 - Compute integer and bool mean, var and std through the f64 kernels
-- implement CompactArrayMethods for Array<&S> where Array<S>: CompactArrayMethods
+- implement CompactArrayMethods for Array<S> where S: CompactArrayMethods

@@ -65,8 +65,8 @@ jobs:
       - name: Summary
         run: |
           mkdir -p "$RUNNER_TEMP/report"
-          python3 scripts/bench/valgrind_summary.py "$RUNNER_TEMP/valgrind.jsonl" > "$RUNNER_TEMP/report/1_instructions.md"
-          cat "$RUNNER_TEMP/report/1_instructions.md" >> "$GITHUB_STEP_SUMMARY"
+          python3 scripts/bench/valgrind_summary.py "$RUNNER_TEMP/valgrind.jsonl" > "$RUNNER_TEMP/report/0_instructions.md"
+          cat "$RUNNER_TEMP/report/0_instructions.md" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
           name: report-instructions
@@ -114,8 +114,8 @@ jobs:
       - name: Summary
         run: |
           mkdir -p "$RUNNER_TEMP/report"
-          python3 scripts/bench/binary_size_summary.py "$RUNNER_TEMP/base.so" "$RUNNER_TEMP/head.so" > "$RUNNER_TEMP/report/0_binary_size.md"
-          cat "$RUNNER_TEMP/report/0_binary_size.md" >> "$GITHUB_STEP_SUMMARY"
+          python3 scripts/bench/binary_size_summary.py "$RUNNER_TEMP/base.so" "$RUNNER_TEMP/head.so" > "$RUNNER_TEMP/report/1_binary_size.md"
+          cat "$RUNNER_TEMP/report/1_binary_size.md" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
           name: report-binary-size
