@@ -57,13 +57,13 @@ impl Default for ReadSize {
 /// A [`ReadContext`](crate::ReadContext) holds the params its reads use. An array holds the params
 /// that its reads without a context use, see [`Array::read_params`]; set them on a compact or plain
 /// array with `read_params_mut` (e.g.
-/// [`CompactArrayMethods::read_params_mut`](crate::storage::CompactArrayMethods::read_params_mut)),
+/// [`CompactArrayMethodsMut::read_params_mut`](crate::storage::CompactArrayMethodsMut::read_params_mut)),
 /// and the lazy views built on it inherit them.
 ///
 /// # Examples
 ///
 /// ```
-/// use jix::storage::PlainArrayMethods;
+/// use jix::storage::PlainArrayMethodsMut;
 /// use jix::{Array, ReadContext};
 ///
 /// let mut a = Array::plain_ndarray(ndarray::Array1::<i32>::zeros(100))?;

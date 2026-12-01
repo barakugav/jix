@@ -28,7 +28,7 @@ impl Array<Compact<TypeDyn>> {
     ///
     /// The array keeps the block shape, codec and filters of the file, and arrays later compacted
     /// from it inherit them. Its read size can be set with
-    /// [`CompactArrayMethods::read_params_mut`](crate::storage::CompactArrayMethods::read_params_mut).
+    /// [`CompactArrayMethodsMut::read_params_mut`](crate::storage::CompactArrayMethodsMut::read_params_mut).
     ///
     /// # Arguments
     ///
@@ -547,7 +547,9 @@ mod tests {
 
     use crate::archive::schema;
     use crate::dtype::Dtyped;
-    use crate::storage::{ArchiveValidation, Compact, CompactArrayMethods, CompactParams};
+    use crate::storage::{
+        ArchiveValidation, Compact, CompactArrayMethods, CompactArrayMethodsMut, CompactParams,
+    };
     use crate::util::{arr_params, carray_strategy_any};
     use crate::{Array, CompactArray, Dimension, IntoDimension, StorageBase, TypeDyn};
 

@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 
 use fastrand::Rng;
-use jix::storage::{CompactArrayMethods, CompactParams};
+use jix::storage::{CompactArrayMethodsMut, CompactParams};
 use jix::{Array, CompactArray};
 
 pub fn create_data<T: Scalar>(profile: Profile, shape: &[u64], seed: u64) -> ndarray::ArrayD<T> {

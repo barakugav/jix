@@ -804,7 +804,8 @@ impl<A, ET> PlainBase<A, ET> {
 /// Extension methods for arrays with plain (uncompressed) storage.
 ///
 /// Implemented for `Array` of [`Plain`], [`PlainView`] and [`PlainBase`]. These give direct,
-/// zero-copy access to the in-memory buffer behind the array, and set its read size.
+/// zero-copy access to the in-memory buffer behind the array. Its read size is set through
+/// [`PlainArrayMethodsMut`].
 pub trait PlainArrayMethods: crate::util::Sealed {
     /// The compile-time element type: the [`ElementType`](StorageBase::ElementType) of the
     /// storage.
@@ -973,10 +974,6 @@ pub trait PlainArrayMethods: crate::util::Sealed {
         Self::ElementType: Dtyped,
         D: ndarray::Dimension;
 
-    /// Mutable access to the read parameters of this array, e.g. its read size. See
-    /// [`Array::read_params`](crate::Array::read_params).
-    fn read_params_mut(&mut self) -> &mut crate::storage::ReadParams;
-
     /// A [`PlainView`] array that borrows the data of this array, without a copy.
     ///
     /// # Examples
@@ -1019,6 +1016,15 @@ pub trait PlainArrayMethods: crate::util::Sealed {
     /// # Ok::<(), jix::Error>(())
     /// ```
     fn into_owned(self) -> Result<Array<Plain<Self::ElementType>>>;
+}
+
+/// Extension methods for arrays with plain (uncompressed) storage that set its read size.
+///
+/// Implemented for the same types as [`PlainArrayMethods`].
+pub trait PlainArrayMethodsMut: PlainArrayMethods {
+    /// Mutable access to the read parameters of this array, e.g. its read size. See
+    /// [`Array::read_params`](crate::Array::read_params).
+    fn read_params_mut(&mut self) -> &mut crate::storage::ReadParams;
 }
 
 macro_rules! impl_plain_array_methods {
@@ -1071,11 +1077,6 @@ macro_rules! impl_plain_array_methods {
                 self.storage $(.$field)? .as_ndarray_view()
             }
 
-            #[inline]
-            fn read_params_mut(&mut self) -> &mut crate::storage::ReadParams {
-                self.storage $(.$field)? .spec.read_params_mut()
-            }
-
             fn as_plain_view(&self) -> Array<crate::storage::PlainView<'_, Self::ElementType>> {
                 Array::from_storage(crate::storage::plain::PlainView(
                     self.storage $(.$field)? .as_view(),
@@ -1085,6 +1086,13 @@ macro_rules! impl_plain_array_methods {
             fn into_owned(self) -> crate::error::Result<Array<crate::storage::Plain<Self::ElementType>>> {
                 let $array = self;
                 $into_owned
+            }
+        }
+
+        impl<$($gen)*> crate::storage::PlainArrayMethodsMut for Array<$S> {
+            #[inline]
+            fn read_params_mut(&mut self) -> &mut crate::storage::ReadParams {
+                self.storage $(.$field)? .spec.read_params_mut()
             }
         }
     };
@@ -1106,7 +1114,7 @@ mod tests {
 
     use crate::dtype::Dtyped;
     use crate::scalar::bool8;
-    use crate::storage::{Plain, PlainArrayMethods, PlainView, TypeDyn};
+    use crate::storage::{Plain, PlainArrayMethods, PlainArrayMethodsMut, PlainView, TypeDyn};
     use crate::{Array, ReadContext};
 
     // -----------------------------------------------------------------------

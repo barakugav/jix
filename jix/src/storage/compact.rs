@@ -601,8 +601,8 @@ impl<ET> Clone for CompactView<'_, ET> {
 /// Extension methods for arrays with block-compressed storage.
 ///
 /// Implemented for `Array` of [`Compact`], [`CompactView`] and [`CompactMmap`]. These describe how
-/// the array is split into blocks and compressed, and set hints for reading it and for arrays
-/// later compacted from it.
+/// the array is split into blocks and compressed. The methods that set hints for reading it are
+/// in [`CompactArrayMethodsMut`].
 pub trait CompactArrayMethods: crate::util::Sealed {
     /// The compile-time element type: the [`ElementType`](StorageBase::ElementType) of the
     /// storage.
@@ -687,24 +687,12 @@ pub trait CompactArrayMethods: crate::util::Sealed {
     /// ```
     fn filters(&self) -> &[crate::storage::Filter];
 
-    /// Mutable access to the read parameters of this array, e.g. its read size. See
-    /// [`Array::read_params`](crate::Array::read_params).
-    fn read_params_mut(&mut self) -> &mut crate::storage::ReadParams;
-
     /// Whether dimension `dim` of [`block_shape`](Self::block_shape) is fixed. See
-    /// [`set_block_shape_fixed_dims`](Self::set_block_shape_fixed_dims).
+    /// [`set_block_shape_fixed_dims`](CompactArrayMethodsMut::set_block_shape_fixed_dims).
     ///
     /// Fails with `InvalidArgument` if `dim` is out of bounds.
     #[doc(hidden)]
     fn block_shape_fixed_dim(&self, dim: usize) -> Result<bool>;
-
-    /// Sets, per dimension, whether that dimension of [`block_shape`](Self::block_shape) is fixed
-    /// when a later [`Array::compact`](crate::Array::compact) of this array, or of a view built on
-    /// it, inherits the block shape. A fixed dimension keeps its block length, a non-fixed one may
-    /// be resized toward the target block size.
-    ///
-    /// Fails with `InvalidArgument` if `fixed` does not have one entry per dimension.
-    fn set_block_shape_fixed_dims(&mut self, fixed: &[bool]) -> Result<()>;
 
     /// A [`CompactView`] array that borrows the blocks of this array, without a copy.
     ///
@@ -745,6 +733,25 @@ pub trait CompactArrayMethods: crate::util::Sealed {
     fn into_owned(self) -> Result<Array<Compact<Self::ElementType>>>;
 }
 
+/// Extension methods for arrays with block-compressed storage that set hints for reading it and
+/// for arrays later compacted from it.
+///
+/// Implemented for the same types as [`CompactArrayMethods`].
+pub trait CompactArrayMethodsMut: CompactArrayMethods {
+    /// Mutable access to the read parameters of this array, e.g. its read size. See
+    /// [`Array::read_params`](crate::Array::read_params).
+    fn read_params_mut(&mut self) -> &mut crate::storage::ReadParams;
+
+    /// Sets, per dimension, whether that dimension of
+    /// [`block_shape`](CompactArrayMethods::block_shape) is fixed when a later
+    /// [`Array::compact`](crate::Array::compact) of this array, or of a view built on it, inherits
+    /// the block shape. A fixed dimension keeps its block length, a non-fixed one may be resized
+    /// toward the target block size.
+    ///
+    /// Fails with `InvalidArgument` if `fixed` does not have one entry per dimension.
+    fn set_block_shape_fixed_dims(&mut self, fixed: &[bool]) -> Result<()>;
+}
+
 macro_rules! impl_compact_array_methods {
     ([$($gen:tt)*] $S:ty, into_owned: |$array:ident| $into_owned:expr) => {
         impl<$($gen)*> crate::util::Sealed for Array<$S> {}
@@ -771,10 +778,6 @@ macro_rules! impl_compact_array_methods {
                 self.storage.0.filters()
             }
 
-            fn read_params_mut(&mut self) -> &mut crate::storage::ReadParams {
-                self.storage.0.spec.read_params_mut()
-            }
-
             fn block_shape_fixed_dim(&self, dim: usize) -> crate::error::Result<bool> {
                 let ndim = self.storage.0.block_shape().len();
                 crate::error::ensure!(
@@ -783,6 +786,21 @@ macro_rules! impl_compact_array_methods {
                     "dim {dim} is out of bounds for an array with {ndim} dims"
                 );
                 Ok(self.storage.0.spec.as_ref().block_shape_fixed_dims().get(dim))
+            }
+
+            fn as_compact_view(&self) -> Array<CompactView<'_, Self::ElementType>> {
+                Array::from_storage(CompactView(self.storage.0.as_view()))
+            }
+
+            fn into_owned(self) -> Result<Array<Compact<Self::ElementType>>> {
+                let $array = self;
+                $into_owned
+            }
+        }
+
+        impl<$($gen)*> crate::storage::CompactArrayMethodsMut for Array<$S> {
+            fn read_params_mut(&mut self) -> &mut crate::storage::ReadParams {
+                self.storage.0.spec.read_params_mut()
             }
 
             fn set_block_shape_fixed_dims(&mut self, fixed: &[bool]) -> crate::error::Result<()> {
@@ -796,15 +814,6 @@ macro_rules! impl_compact_array_methods {
                 self.storage.0.spec.dynamic_mut().block_shape_fixed_dims =
                     fixed.iter().copied().collect();
                 Ok(())
-            }
-
-            fn as_compact_view(&self) -> Array<CompactView<'_, Self::ElementType>> {
-                Array::from_storage(CompactView(self.storage.0.as_view()))
-            }
-
-            fn into_owned(self) -> Result<Array<Compact<Self::ElementType>>> {
-                let $array = self;
-                $into_owned
             }
         }
     };
@@ -1678,7 +1687,7 @@ mod tests {
 
     #[test]
     fn methods_on_view_and_mmap() {
-        use crate::storage::{CompactArrayMethods, Filter};
+        use crate::storage::{CompactArrayMethods, CompactArrayMethodsMut, Filter};
 
         let nd = ndarray::Array2::from_shape_fn((6, 5), |(i, j)| (i * 5 + j) as f64);
         let params = CompactParams::new()

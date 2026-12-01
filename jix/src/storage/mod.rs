@@ -44,7 +44,7 @@ mod compact;
 pub use compact::*;
 
 pub(crate) mod plain;
-pub use plain::{Plain, PlainArrayMethods, PlainBase, PlainView};
+pub use plain::{Plain, PlainArrayMethods, PlainArrayMethodsMut, PlainBase, PlainView};
 
 pub(crate) mod params;
 pub use params::{ArraySpec, CompactParams, ReadParams};

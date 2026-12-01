@@ -727,7 +727,7 @@ mod tests {
     use super::Array;
     use crate::array::tests::*;
     use crate::error::ErrorKind;
-    use crate::storage::{CompactArrayMethods, CompactParams, StridedBuf};
+    use crate::storage::{CompactArrayMethodsMut, CompactParams, StridedBuf};
 
     // -----------------------------------------------------------------------
     // to_ndarray - 1D

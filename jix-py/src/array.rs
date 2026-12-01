@@ -4,8 +4,8 @@ use std::sync::Mutex;
 
 use jix_core::__private::ReadTiling;
 use jix_core::storage::{
-    Codec, CompactArrayMethods, CompactParams, Filter, PlainArrayMethods, StorageVariantRef,
-    StridedBuf,
+    Codec, CompactArrayMethods, CompactArrayMethodsMut, CompactParams, Filter, PlainArrayMethods,
+    StorageVariantRef, StridedBuf,
 };
 use jix_core::{Array, ArrayAny, StorageBase};
 use numpy::{PyArrayDescr, PyArrayDescrMethods, PyUntypedArray, PyUntypedArrayMethods};

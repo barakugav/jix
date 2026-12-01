@@ -340,7 +340,7 @@ mod tests {
     #[cfg(feature = "half")]
     use crate::scalar::f16;
     use crate::storage::{
-        ArrayStorageExt, CompactArrayMethods, CompactParams, Index, split_ranges,
+        ArrayStorageExt, CompactArrayMethodsMut, CompactParams, Index, split_ranges,
     };
 
     #[cfg(feature = "num-complex")]

@@ -1,6 +1,6 @@
 use jix_core::dtype::{Dtype, Dtyped, ScalarKind};
 use jix_core::scalar::{Complex, bool8, f16};
-use jix_core::storage::PlainArrayMethods;
+use jix_core::storage::PlainArrayMethodsMut;
 use jix_core::{Array, ArrayAny};
 use numpy::{PyArrayDescrMethods, PyUntypedArray, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};

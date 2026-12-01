@@ -400,7 +400,7 @@ pub(crate) mod tests {
 #[cfg(test)]
 mod thread_ctx_tests {
     use super::THREAD_CTX;
-    use crate::storage::{PlainArrayMethods, ReadParams};
+    use crate::storage::{PlainArrayMethodsMut, ReadParams};
     use crate::{Array, ReadContext};
 
     #[test]

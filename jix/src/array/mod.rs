@@ -233,7 +233,7 @@ impl<S: StorageBase> Array<S> {
     /// keeps them. A lazy view takes them from its input (a view over several arrays takes them
     /// from one of them, usually the first). Change them on a compact or plain array with
     /// `read_params_mut`, e.g.
-    /// [`CompactArrayMethods::read_params_mut`](crate::storage::CompactArrayMethods::read_params_mut).
+    /// [`CompactArrayMethodsMut::read_params_mut`](crate::storage::CompactArrayMethodsMut::read_params_mut).
     #[inline]
     pub fn read_params(&self) -> &ReadParams {
         self.storage.spec().read_params()
