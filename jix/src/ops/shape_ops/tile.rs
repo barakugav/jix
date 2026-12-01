@@ -80,7 +80,7 @@ impl<S: StorageBase> Tile<S> {
         check_shape_overflow(new_shape.as_slice(), array.dtype().itemsize() as _)?;
 
         let inner_spec = array.spec();
-        let mut block_shape = <_ as Clone>::clone(inner_spec.block_shape());
+        let mut block_shape = Clone::clone(inner_spec.block_shape());
         block_shape[dim] = block_shape[dim]
             .min(new_len.min(BlockSize::MAX as u64) as BlockSize)
             .max(1);

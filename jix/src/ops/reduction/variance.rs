@@ -94,7 +94,7 @@ pub(crate) mod traits {
                 #[inline(always)]
                 fn update(mut state: Self::State, item: Self) -> Self::State {
                     state.count += 1;
-                    let x = <_ as crate::scalar::Cast<$Mean>>::cast(item);
+                    let x = crate::scalar::Cast::<$Mean>::cast(item);
                     let delta = x - state.mean;
                     state.mean += delta / state.count as f64;
                     let delta2 = x - state.mean;
@@ -108,7 +108,7 @@ pub(crate) mod traits {
                     simd: S,
                 ) -> [Self::State; N] {
                     use crate::util::array_from_fn_inline;
-                    let x = items.map_inline(#[inline(always)] |x| <_ as crate::scalar::Cast<$Mean>>::cast(x));
+                    let x = items.map_inline(#[inline(always)] |x| crate::scalar::Cast::<$Mean>::cast(x));
                     let count = states.map_inline(#[inline(always)] |s| s.count + 1);
                     let count_f = count.map_inline(#[inline(always)] |c| c as f64);
                     let old_mean = states.map_inline(#[inline(always)] |s| s.mean);
@@ -155,7 +155,7 @@ pub(crate) mod traits {
                     let denom = nitems as f64 - ddof;
                     let res = if denom > 0.0 { m2 / denom } else { f64::NAN };
                     let res = if sqrt { res.sqrt() } else { res };
-                    <_ as crate::scalar::Cast<Self::Output>>::cast(res)
+                    crate::scalar::Cast::<Self::Output>::cast(res)
                 }
             }
         };

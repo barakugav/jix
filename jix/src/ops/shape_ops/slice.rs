@@ -80,7 +80,7 @@ impl<S: StorageBase> Slice<S> {
         let shape = DimDyn::from_fn(ndim, |dim| slice[dim].len());
 
         let inner_spec = array.spec();
-        let mut block_shape = <_ as Clone>::clone(inner_spec.block_shape());
+        let mut block_shape = Clone::clone(inner_spec.block_shape());
         for dim in 0..ndim {
             if shape[dim] == input_shape[dim] {
                 continue; // dim is unchanged

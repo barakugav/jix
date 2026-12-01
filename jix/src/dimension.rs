@@ -197,7 +197,7 @@ impl ndarray::IntoDimension for DimDyn {
 }
 impl Debug for DimDyn {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        <_ as Debug>::fmt(self.as_slice(), f)
+        Debug::fmt(self.as_slice(), f)
     }
 }
 impl<T> DimVec<T> for DimArray<T> {
@@ -292,7 +292,7 @@ macro_rules! impl_dim {
         }
         impl Debug for Dim<$dim> {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                <_ as Debug>::fmt(&self.0, f)
+                Debug::fmt(&self.0, f)
             }
         }
         impl<T> DimVec<T> for [T; $dim] {

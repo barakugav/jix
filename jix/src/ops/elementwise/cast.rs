@@ -183,8 +183,8 @@ pub(crate) mod traits {
                 #[inline(always)]
                 fn cast(self) -> Complex<$Dst> {
                     Complex {
-                        re: <_ as crate::scalar::Cast<$Dst>>::cast(self),
-                        im: <_ as crate::scalar::Cast<$Dst>>::cast(0.0),
+                        re: crate::scalar::Cast::<$Dst>::cast(self),
+                        im: crate::scalar::Cast::<$Dst>::cast(0.0),
                     }
                 }
             }
@@ -288,8 +288,8 @@ pub(crate) mod traits {
                 #[inline(always)]
                 fn cast(self) -> Complex<$Dst> {
                     Complex {
-                        re: <_ as crate::scalar::Cast<$Dst>>::cast(self.re),
-                        im: <_ as crate::scalar::Cast<$Dst>>::cast(self.im),
+                        re: crate::scalar::Cast::<$Dst>::cast(self.re),
+                        im: crate::scalar::Cast::<$Dst>::cast(self.im),
                     }
                 }
             }
@@ -307,9 +307,7 @@ pub(crate) mod traits {
                 #[inline(always)]
                 fn cast(self) -> bool8 {
                     bool8::from(
-                        self != (<_ as crate::scalar::Cast<Self>>::cast(
-                            crate::scalar::bool8::FALSE,
-                        )),
+                        self != (crate::scalar::Cast::<Self>::cast(crate::scalar::bool8::FALSE)),
                     )
                 }
             }
@@ -423,7 +421,7 @@ where
 
     #[inline(always)]
     fn apply(&self, x: T1, _status: &mut crate::error::ArithmeticStatus) -> Self::Output {
-        x.cast()
+        crate::scalar::Cast::cast(x)
     }
 
     #[inline(always)]
@@ -811,7 +809,7 @@ mod tests {
     fn cast_f64_to_f16_rounds_once() {
         use crate::scalar::Cast;
         let x = 1.0 + 2f64.powi(-11) + 2f64.powi(-40);
-        let got: f16 = x.cast();
+        let got: f16 = Cast::cast(x);
         assert_eq!(got.to_f64(), 1.0 + 2f64.powi(-10));
     }
 

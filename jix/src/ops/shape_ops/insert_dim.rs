@@ -81,7 +81,7 @@ where
 
         let mut shape = DimArray::from_slice(array.shape()).unwrap();
         let orig_spec = array.spec();
-        let mut block_shape = <_ as Clone>::clone(orig_spec.block_shape());
+        let mut block_shape = Clone::clone(orig_spec.block_shape());
         let mut block_shape_fixed_dims = orig_spec.block_shape_fixed_dims();
         // Inserting in ascending order puts each new dim at its final output position.
         for d in (0..new_ndim).filter(|&d| is_inserted[d]) {

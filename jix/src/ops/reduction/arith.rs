@@ -38,7 +38,7 @@ pub(crate) mod traits {
                 }
                 let items = items.map_inline(
                     #[inline(always)]
-                    |x| <_ as crate::scalar::Cast<Self::Output>>::cast(x),
+                    |x| crate::scalar::Cast::<Self::Output>::cast(x),
                 );
                 <Self::Output as crate::scalar::$OpTrait>::$f_bulk(states, items, simd)
             }
@@ -109,7 +109,7 @@ pub(crate) mod traits {
                 }
                 #[inline(always)]
                 fn update(state: Self::Output, item: Self) -> Self::Output {
-                    let item = <_ as crate::scalar::Cast<Self::Output>>::cast(item);
+                    let item = crate::scalar::Cast::<Self::Output>::cast(item);
                     crate::scalar::Add::add(state, item)
                 }
                 $($bulk)*
@@ -194,7 +194,7 @@ pub(crate) mod traits {
                 }
                 #[inline(always)]
                 fn update(state: Self::Output, item: Self) -> Self::Output {
-                    let item = <_ as crate::scalar::Cast<Self::Output>>::cast(item);
+                    let item = crate::scalar::Cast::<Self::Output>::cast(item);
                     crate::scalar::Mul::mul(state, item)
                 }
                 $($bulk)*
@@ -292,9 +292,9 @@ pub(crate) mod traits {
                     if nitems == 0 {
                         return None;
                     }
-                    let state = <_ as crate::scalar::Cast<$Finalize>>::cast(state);
+                    let state = crate::scalar::Cast::<$Finalize>::cast(state);
                     let mean = state / nitems as f64;
-                    Some(<_ as crate::scalar::Cast<Self::Output>>::cast(mean))
+                    Some(crate::scalar::Cast::<Self::Output>::cast(mean))
                 }
             }
         };
@@ -660,7 +660,7 @@ mod tests {
     test_reduction!(
         sum,
         approx,
-        |items| { items.fold(0.0f64, |m, x| m + <_ as crate::scalar::Cast<f64>>::cast(x)) },
+        |items| { items.fold(0.0f64, |m, x| m + crate::scalar::Cast::<f64>::cast(x)) },
         [f32, f64],
         op_safe_strategy
     );
@@ -670,7 +670,7 @@ mod tests {
         approx,
         |items| {
             items.fold(Complex::<f64>::default(), |m, x| {
-                m + <_ as crate::scalar::Cast<Complex<f64>>>::cast(x)
+                m + crate::scalar::Cast::<Complex<f64>>::cast(x)
             })
         },
         [complex_f32, complex_f64],
@@ -758,7 +758,7 @@ mod tests {
                 let mut sum: f64 = 0.0;
                 let mut count: usize = 0;
                 for x in items {
-                    sum += <_ as crate::scalar::Cast<f64>>::cast(x);
+                    sum += crate::scalar::Cast::<f64>::cast(x);
                     count += 1;
                 }
                 sum / count as f64
@@ -775,7 +775,7 @@ mod tests {
                 let mut sum: f64 = 0.0;
                 let mut count: usize = 0;
                 for x in items {
-                    sum += <_ as crate::scalar::Cast<f64>>::cast(x);
+                    sum += crate::scalar::Cast::<f64>::cast(x);
                     count += 1;
                 }
                 sum / count as f64
@@ -793,7 +793,7 @@ mod tests {
                 let mut sum: Complex<f64> = Complex::default();
                 let mut count: usize = 0;
                 for x in items {
-                    sum += <_ as crate::scalar::Cast<Complex<f64>>>::cast(x);
+                    sum += crate::scalar::Cast::<Complex<f64>>::cast(x);
                     count += 1;
                 }
                 sum / count as f64

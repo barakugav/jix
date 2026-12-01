@@ -1795,7 +1795,7 @@ pub(crate) mod tests {
         ) => {
             $(crate::ops::reduction::common::tests::test_reduction_dtype!(
                 $op_method,
-                |$items| { <_ as crate::scalar::Cast<$dtype>>::cast($body) },
+                |$items| { crate::scalar::Cast::<$dtype>::cast($body) },
                 $dtype,
                 $strategy
             );)+

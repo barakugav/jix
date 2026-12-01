@@ -935,7 +935,7 @@ impl std::fmt::Display for Dtype {
                 ScalarKind::Bool8 => f.write_str("bool8"),
             }
         } else {
-            <_ as std::fmt::Debug>::fmt(self, f)
+            std::fmt::Debug::fmt(self, f)
         }
     }
 }

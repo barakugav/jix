@@ -231,7 +231,7 @@ impl Operand {
                     Scalar::Complex(value) => match precision {
                         None | Some(Precision::P8) => create_scalar_array(value, &shape),
                         Some(Precision::P4) => create_scalar_array::<Complex<f32>>(
-                            <_ as jix_core::scalar::Cast<_>>::cast(value),
+                            jix_core::scalar::Cast::cast(value),
                             &shape,
                         ),
                         Some(_) => unreachable!(),
@@ -314,7 +314,7 @@ impl Scalar {
         use jix_core::scalar::Cast;
 
         fn cast_to<D>(value: impl Cast<D>) -> D {
-            value.cast()
+            Cast::cast(value)
         }
 
         macro_rules! cast_num {
