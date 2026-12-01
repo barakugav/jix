@@ -3,7 +3,10 @@ use std::ops::Range;
 use std::sync::Mutex;
 
 use jix_core::__private::ReadTiling;
-use jix_core::storage::{Codec, CompactArrayMethods, CompactParams, Filter, StridedBuf};
+use jix_core::storage::{
+    Codec, CompactArrayMethods, CompactParams, Filter, PlainArrayMethods, StorageVariantRef,
+    StridedBuf,
+};
 use jix_core::{Array, ArrayAny, StorageBase};
 use numpy::{PyArrayDescr, PyArrayDescrMethods, PyUntypedArray, PyUntypedArrayMethods};
 use pyo3::exceptions::{
@@ -839,6 +842,39 @@ impl PyArray {
         params: Option<Bound<'_, PyDict>>,
     ) -> PyResult<()> {
         crate::archive::write_array(slf, path_or_writer, append, params)
+    }
+
+    /// Copy the array. Supported for Compact and Plain arrays, otherwise raise `TypeError`.
+    pub fn __copy__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, Self>> {
+        let arr = &self.arr;
+        let copy = match arr.storage().downcast_variant_ref() {
+            Some(StorageVariantRef::Compact(view)) => py
+                .detach(|| Array::from_storage(view).into_owned())
+                .into_py_result()?
+                .into_any(),
+            Some(StorageVariantRef::Plain(view)) => py
+                .detach(|| Array::from_storage(view).into_owned())
+                .into_py_result()?
+                .into_any(),
+            _ => {
+                return Err(PyTypeError::new_err(format!(
+                    "Can't copy jix array with storage `{}`, consider calling .compact() or .plain() first",
+                    StorageFormatter(arr.storage()),
+                )));
+            }
+        };
+        let np_dtype = self.numpy_dtype(py)?.unbind();
+        Bound::new(py, Self::from_core_with_np_dtype(copy, np_dtype))
+    }
+
+    /// Deepcopy the array. Supported for Compact and Plain arrays, otherwise raise `TypeError`.
+    pub fn __deepcopy__<'py>(
+        &self,
+        py: Python<'py>,
+        memo: &Bound<'py, PyDict>,
+    ) -> PyResult<Bound<'py, Self>> {
+        let _ = memo;
+        self.__copy__(py)
     }
 
     /// Support for `pickle`.
