@@ -37,7 +37,6 @@ mod sealed {
     impl<S: Sealed> Sealed for Box<S> {}
     impl<S: Sealed> Sealed for std::rc::Rc<S> {}
     impl<S: Sealed> Sealed for std::sync::Arc<S> {}
-    impl<S: Sealed> Sealed for crate::Array<S> {}
 }
 pub(crate) use sealed::Sealed;
 

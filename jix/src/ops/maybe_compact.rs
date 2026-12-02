@@ -160,7 +160,7 @@ mod tests {
 
     use super::ToCompactInner;
     use crate::dtype::Dtyped;
-    use crate::storage::{ArrayStorageExt, Compact, CompactArrayMethods, CompactParams};
+    use crate::storage::{ArrayStorageExt, Compact, CompactParams, CompactStorageMethods};
     use crate::util::{arr_params, carray_strategy_any};
     use crate::{Array, CompactArray, ElementType};
 

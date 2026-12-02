@@ -1,8 +1,8 @@
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 
-use jix_core::storage::{CompactArrayMethodsMut, CompactParams};
-use jix_core::{Array, TypeDyn};
+use jix_core::Array;
+use jix_core::storage::{CompactParams, CompactStorageMethodsMut};
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::inspect::{PyStaticConstant, PyStaticExpr};
 use pyo3::prelude::*;
@@ -155,8 +155,8 @@ pub fn read_array(
 }
 
 /// Applies the `read_size` and `block_shape_fixed_dims` keys of a parsed `params` dict.
-pub(crate) fn apply_read_params(
-    array: &mut dyn CompactArrayMethodsMut<ElementType = TypeDyn>,
+pub(crate) fn apply_read_params<S: CompactStorageMethodsMut>(
+    array: &mut Array<S>,
     params: &ResolvedParams,
 ) -> PyResult<()> {
     if let Some(read_size) = params.read_size {

@@ -159,9 +159,11 @@ Codec pipeline (`jix/src/codec/`): `raw bytes -> filters (byte-shuffle default, 
 (zstd) -> stored bytes`, reversed on read. Write settings (block layout, codec, level, filters) live in
 `CompactParams`; the codec and filters are serialized into the archive, so readers never need to know
 them in advance. Read-time settings such as the read size (how much data one read pass pulls) live
-in `ReadParams` and are never stored: `ReadContext::read_params_mut`, or `read_params_mut` on a leaf
-array (`CompactArrayMethods` / `PlainArrayMethods`), whose `read_params()` the reads without a
-context use.
+in `ReadParams` and are never stored: `ReadContext::read_params_mut`, or `Array::read_params_mut` on
+a compact or plain array, whose `read_params()` the reads without a context use. Methods specific to
+compact or plain storages are defined on the storage traits `CompactStorageMethods(Mut)` /
+`PlainStorageMethods(Mut)` (plus `StorageReadParamsMut`, shared by both), and mirrored as inherent
+methods on `Array<S>` for such an `S`, so users don't import the traits; only storages implement them.
 
 ### Type system (`jix/src/dtype.rs`)
 

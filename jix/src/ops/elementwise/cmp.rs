@@ -951,7 +951,6 @@ mod tests {
     fn swapped_cmp_reports_operands_in_caller_order() {
         use ndarray::ShapeBuilder;
 
-        use crate::storage::PlainArrayMethodsMut;
         use crate::{Array, StorageBase};
 
         let c_order = ndarray::Array::from_shape_vec([3, 4], (0..12i32).collect()).unwrap();

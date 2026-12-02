@@ -4,8 +4,7 @@ use std::sync::Mutex;
 
 use jix_core::__private::ReadTiling;
 use jix_core::storage::{
-    Codec, CompactArrayMethods, CompactArrayMethodsMut, CompactParams, Filter, PlainArrayMethods,
-    StorageVariantRef, StridedBuf,
+    Codec, CompactParams, CompactStorageMethods, Filter, StorageVariantRef, StridedBuf,
 };
 use jix_core::{Array, ArrayAny, StorageBase};
 use numpy::{PyArrayDescr, PyArrayDescrMethods, PyUntypedArray, PyUntypedArrayMethods};
@@ -871,12 +870,14 @@ impl PyArray {
     pub fn __copy__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, Self>> {
         let arr = &self.arr;
         let copy = match arr.storage().downcast_variant_ref() {
-            Some(StorageVariantRef::Compact(view)) => {
-                py.detach(|| view.into_owned()).into_py_result()?.into_any()
-            }
-            Some(StorageVariantRef::Plain(view)) => {
-                py.detach(|| view.into_owned()).into_py_result()?.into_any()
-            }
+            Some(StorageVariantRef::Compact(view)) => py
+                .detach(|| Array::from_storage(view).clone_compact())
+                .into_py_result()?
+                .into_any(),
+            Some(StorageVariantRef::Plain(view)) => py
+                .detach(|| Array::from_storage(view).to_plain())
+                .into_py_result()?
+                .into_any(),
             _ => {
                 return Err(PyTypeError::new_err(format!(
                     "Can't copy jix array with storage `{}`, consider calling .compact() or .plain() first",

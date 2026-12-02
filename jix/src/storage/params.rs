@@ -56,14 +56,11 @@ impl Default for ReadSize {
 ///
 /// A [`ReadContext`](crate::ReadContext) holds the params its reads use. An array holds the params
 /// that its reads without a context use, see [`Array::read_params`]; set them on a compact or plain
-/// array with `read_params_mut` (e.g.
-/// [`CompactArrayMethodsMut::read_params_mut`](crate::storage::CompactArrayMethodsMut::read_params_mut)),
-/// and the lazy views built on it inherit them.
+/// array with [`Array::read_params_mut`], and the lazy views built on it inherit them.
 ///
 /// # Examples
 ///
 /// ```
-/// use jix::storage::PlainArrayMethodsMut;
 /// use jix::{Array, ReadContext};
 ///
 /// let mut a = Array::plain_ndarray(ndarray::Array1::<i32>::zeros(100))?;
@@ -108,6 +105,28 @@ impl ReadParams {
     /// The default is a range chosen according to the CPU cache sizes.
     pub fn set_read_size(&mut self, size_hint: (u64, u64)) {
         self.read_size = ReadSize::new(size_hint.0, size_hint.1);
+    }
+}
+
+/// Mutable access to the [`ReadParams`] of a compact or plain storage, and of pointers to them.
+///
+/// An [`Array`] of such a storage has the same method, [`Array::read_params_mut`].
+pub trait StorageReadParamsMut: crate::util::Sealed {
+    /// See [`Array::read_params_mut`].
+    fn read_params_mut(&mut self) -> &mut ReadParams;
+}
+
+impl<S: StorageReadParamsMut> StorageReadParamsMut for &mut S {
+    #[inline]
+    fn read_params_mut(&mut self) -> &mut ReadParams {
+        (**self).read_params_mut()
+    }
+}
+
+impl<S: StorageReadParamsMut> StorageReadParamsMut for Box<S> {
+    #[inline]
+    fn read_params_mut(&mut self) -> &mut ReadParams {
+        (**self).read_params_mut()
     }
 }
 
@@ -1463,7 +1482,7 @@ mod tests {
 
     #[test]
     fn views_inherit_the_codec_of_the_first_compact_input() {
-        use crate::storage::{CompactArrayMethods, Filter};
+        use crate::storage::Filter;
 
         let nd = ndarray::Array1::from_iter(0..16i32);
         let params = CompactParams::new().filters(&[Filter::BitShuffle]).unwrap();
@@ -1473,11 +1492,11 @@ mod tests {
         assert!(plain.storage().spec().encoder_params().is_none());
 
         let c = (plain.view() + bit.view()).compact().unwrap();
-        assert!(matches!(c.filters(), [Filter::BitShuffle]));
+        assert!(matches!(c.compression_filters(), [Filter::BitShuffle]));
         let c = (bit.view() + byte.view()).compact().unwrap();
-        assert!(matches!(c.filters(), [Filter::BitShuffle]));
+        assert!(matches!(c.compression_filters(), [Filter::BitShuffle]));
         let c = (-plain.view()).reshape(&[4, 4]).compact().unwrap();
-        assert!(matches!(c.filters(), [Filter::ByteShuffle]));
+        assert!(matches!(c.compression_filters(), [Filter::ByteShuffle]));
     }
 
     #[test]

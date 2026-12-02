@@ -44,10 +44,10 @@ mod compact;
 pub use compact::*;
 
 pub(crate) mod plain;
-pub use plain::{Plain, PlainArrayMethods, PlainArrayMethodsMut, PlainBase, PlainView};
+pub use plain::{Plain, PlainBase, PlainStorageMethods, PlainStorageMethodsMut, PlainView};
 
 pub(crate) mod params;
-pub use params::{ArraySpec, CompactParams, ReadParams};
+pub use params::{ArraySpec, CompactParams, ReadParams, StorageReadParamsMut};
 
 pub use crate::archive::ArchiveValidation;
 pub use crate::codec::{Codec, Filter};

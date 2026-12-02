@@ -38,7 +38,8 @@ use crate::{Array, Dim, DimDyn, DimVec, Dimension, ReadContext, StorageBase};
 /// [`Array::compact`](crate::Array::compact) and their variants or by deserializing an archive
 /// file. The memory-mapped equivalent is [`CompactMmap`].
 ///
-/// Its block layout and compression settings are available through [`CompactArrayMethods`].
+/// Its block layout and compression settings are available through methods of `Array`, e.g.
+/// [`Array::block_shape`].
 ///
 /// # Block codec pipeline
 ///
@@ -88,7 +89,8 @@ pub struct Compact<ET>(pub(crate) ArrayBlockTableStorageBase<crate::storage::blo
 /// instead of owning them. Used internally when constructing temporary views into a
 /// pre-encoded buffer.
 ///
-/// Its block layout and compression settings are available through [`CompactArrayMethods`].
+/// Its block layout and compression settings are available through methods of `Array`, e.g.
+/// [`Array::block_shape`].
 pub struct CompactView<'a, ET>(
     pub(crate) ArrayBlockTableStorageBase<crate::storage::block::View<'a>, ET>,
 );
@@ -102,7 +104,8 @@ pub struct CompactView<'a, ET>(
 ///
 /// Created by [`Array::read_from_file_mmap`](crate::Array::read_from_file_mmap).
 ///
-/// Its block layout and compression settings are available through [`CompactArrayMethods`].
+/// Its block layout and compression settings are available through methods of `Array`, e.g.
+/// [`Array::block_shape`].
 pub struct CompactMmap<ET>(pub(crate) ArrayBlockTableStorageBase<crate::storage::block::Mmap, ET>);
 macro_rules! impl_array_storage {
     ($Storage:ident < $($lt:lifetime,)? ET >) => {
@@ -530,6 +533,32 @@ where
         self.blocks.decoder_config().filters.as_ref()
     }
 
+    fn block_shape_fixed_dim(&self, dim: usize) -> Result<bool> {
+        let ndim = self.block_shape().len();
+        crate::error::ensure!(
+            dim < ndim,
+            InvalidArgument,
+            "dim {dim} is out of bounds for an array with {ndim} dims"
+        );
+        Ok(self.spec.as_ref().block_shape_fixed_dims().get(dim))
+    }
+
+    fn read_params_mut(&mut self) -> &mut crate::storage::ReadParams {
+        self.spec.read_params_mut()
+    }
+
+    fn set_block_shape_fixed_dims(&mut self, fixed: &[bool]) -> Result<()> {
+        let ndim = self.block_shape().len();
+        crate::error::ensure!(
+            fixed.len() == ndim,
+            InvalidArgument,
+            "ndim does not match block_shape_fixed_dims length: expected {ndim}, got {}",
+            fixed.len()
+        );
+        self.spec.dynamic_mut().block_shape_fixed_dims = fixed.iter().copied().collect();
+        Ok(())
+    }
+
     fn as_view(&self) -> ArrayBlockTableStorageBase<View<'_>, ET>
     where
         ET: ElementType,
@@ -577,9 +606,7 @@ where
 
 impl<ET: ElementType> Clone for Compact<ET> {
     fn clone(&self) -> Self {
-        let view = CompactView(self.0.as_view());
-        let owned = view.into_owned().expect("Failed to clone Compact storage");
-        owned.into_storage()
+        Compact(self.0.to_owned().expect("Failed to clone Compact storage"))
     }
 }
 impl<ET> Clone for CompactView<'_, ET> {
@@ -594,144 +621,46 @@ impl<ET> Clone for CompactView<'_, ET> {
     }
 }
 
-/// Extension methods for arrays with block-compressed storage.
+/// Methods of the block-compressed storages [`Compact`], [`CompactView`] and [`CompactMmap`], and
+/// of pointers to them.
 ///
-/// Implemented for an `Array` of [`Compact`], [`CompactView`] and [`CompactMmap`].
+/// An [`Array`] of such a storage has the same methods (see e.g. [`Array::block_shape`]).
 ///
-/// See also [`CompactArrayMethodsMut`].
-pub trait CompactArrayMethods: crate::util::Sealed {
-    /// The compile-time element type: the [`ElementType`](StorageBase::ElementType) of the
-    /// storage.
-    type ElementType: ElementType;
-
-    /// The shape of one block, in elements per dimension.
-    ///
-    /// Each block is compressed on its own, so a read decompresses every block it touches, in
-    /// full. Blocks at the end of a dim may be padded with zeros out past the array's shape.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use jix::Array;
-    /// use jix::storage::CompactArrayMethods;
-    /// use jix::storage::CompactParams;
-    /// use ndarray::Array2;
-    ///
-    /// let data = Array2::<f32>::zeros((100, 100));
-    /// let params = CompactParams::new().block_shape(&[32, 64])?;
-    /// let a = Array::compact_ndarray_with(&data, params)?;
-    /// assert_eq!(a.block_shape(), &[32, 64]);
-    /// # Ok::<(), jix::Error>(())
-    /// ```
+/// See also [`CompactStorageMethodsMut`].
+pub trait CompactStorageMethods: StorageBase + crate::util::Sealed {
+    /// See [`Array::block_shape`].
     fn block_shape(&self) -> &[BlockSize];
 
-    /// The codec the blocks were compressed with.
-    ///
-    /// Comes from the stored data, so for an array read from a file it is the codec the file was
-    /// written with.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use jix::Array;
-    /// use jix::storage::{Codec, CompactArrayMethods};
-    /// use ndarray::array;
-    ///
-    /// let a = Array::compact_ndarray(&array![1.0f32, 2.0, 3.0])?;
-    /// assert!(matches!(a.codec(), Codec::Zstd));
-    /// # Ok::<(), jix::Error>(())
-    /// ```
+    /// See [`Array::codec`].
     fn codec(&self) -> &crate::storage::Codec;
 
-    /// The filters applied to each block before compression, in the order they were applied.
-    ///
-    /// Comes from the stored data, like [`codec`](Self::codec).
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use jix::Array;
-    /// use jix::storage::CompactParams;
-    /// use jix::storage::{CompactArrayMethods, Filter};
-    /// use ndarray::array;
-    ///
-    /// let data = array![1u32, 2, 3];
-    /// let params = CompactParams::new().filters(&[Filter::BitShuffle])?;
-    /// let a = Array::compact_ndarray_with(&data, params)?;
-    /// assert!(matches!(a.filters(), [Filter::BitShuffle]));
-    /// # Ok::<(), jix::Error>(())
-    /// ```
-    fn filters(&self) -> &[crate::storage::Filter];
+    /// See [`Array::compression_filters`].
+    fn compression_filters(&self) -> &[crate::storage::Filter];
 
-    /// Whether dimension `dim` of [`block_shape`](Self::block_shape) is fixed. See
-    /// [`set_block_shape_fixed_dims`](CompactArrayMethodsMut::set_block_shape_fixed_dims).
-    ///
-    /// Fails with `InvalidArgument` if `dim` is out of bounds.
+    /// See [`Array::block_shape_fixed_dim`].
     #[doc(hidden)]
     fn block_shape_fixed_dim(&self, dim: usize) -> Result<bool>;
 
-    /// A [`CompactView`] array that borrows the blocks of this array, without a copy.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use jix::Array;
-    /// use jix::storage::CompactArrayMethods;
-    /// use ndarray::array;
-    ///
-    /// let a = Array::compact_ndarray(&array![1i32, 2, 3])?;
-    /// let view = a.as_compact_view();
-    /// assert_eq!(view.to_ndarray()?, array![1, 2, 3]);
-    /// # Ok::<(), jix::Error>(())
-    /// ```
-    fn as_compact_view(&self) -> Array<CompactView<'_, Self::ElementType>>;
-
-    /// Turn this array into a [`Compact`] that owns its data, e.g. to keep a [`CompactView`] or
-    /// [`CompactMmap`] array past the buffer or file it reads from.
-    ///
-    /// A `Compact` array is returned as is. Otherwise the compressed blocks are copied as they
-    /// are, without decompressing them.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use jix::Array;
-    /// use jix::storage::CompactArrayMethods;
-    /// use ndarray::array;
-    ///
-    /// let a = Array::compact_ndarray(&array![1i32, 2, 3])?;
-    /// let copy = a.as_compact_view().into_owned()?;
-    /// drop(a);
-    /// assert_eq!(copy.to_ndarray()?, array![1, 2, 3]);
-    /// # Ok::<(), jix::Error>(())
-    /// ```
-    fn into_owned(self) -> Result<Array<Compact<Self::ElementType>>>;
+    /// See [`Array::clone_compact`].
+    fn clone_compact(&self) -> Result<Compact<Self::ElementType>>
+    where
+        Self: Sized;
 }
 
-/// Extension methods for arrays with block-compressed storage that allow mutable access.
+/// Methods of the block-compressed storages that allow mutable access.
 ///
-/// See also [`CompactArrayMethods`].
-pub trait CompactArrayMethodsMut: CompactArrayMethods {
-    /// Mutable access to the read parameters of this array, e.g. its read size. See
-    /// [`Array::read_params`](crate::Array::read_params).
-    fn read_params_mut(&mut self) -> &mut crate::storage::ReadParams;
-
-    /// Sets, per dimension, whether that dimension of
-    /// [`block_shape`](CompactArrayMethods::block_shape) is fixed when a later
-    /// [`Array::compact`](crate::Array::compact) of this array, or of a view built on it, inherits
-    /// the block shape. A fixed dimension keeps its block length, a non-fixed one may be resized
-    /// toward the target block size.
-    ///
-    /// Fails with `InvalidArgument` if `fixed` does not have one entry per dimension.
+/// See also [`CompactStorageMethods`].
+pub trait CompactStorageMethodsMut:
+    CompactStorageMethods + crate::storage::StorageReadParamsMut
+{
+    /// See [`Array::set_block_shape_fixed_dims`].
     fn set_block_shape_fixed_dims(&mut self, fixed: &[bool]) -> Result<()>;
 }
 
-macro_rules! impl_compact_array_methods {
-    ([$($gen:tt)*] $S:ty, into_owned: |$storage:ident| $into_owned:expr) => {
+macro_rules! impl_compact_storage_methods {
+    ([$($gen:tt)*] $S:ty) => {
         impl<$($gen)*> crate::util::Sealed for $S {}
-        impl<$($gen)*> crate::storage::CompactArrayMethods for $S {
-            type ElementType = <$S as crate::storage::StorageBase>::ElementType;
-
+        impl<$($gen)*> crate::storage::CompactStorageMethods for $S {
             #[inline]
             fn block_shape(&self) -> &[crate::storage::BlockSize] {
                 self.0.block_shape()
@@ -743,112 +672,166 @@ macro_rules! impl_compact_array_methods {
             }
 
             #[inline]
-            fn filters(&self) -> &[crate::storage::Filter] {
+            fn compression_filters(&self) -> &[crate::storage::Filter] {
                 self.0.filters()
             }
 
+            #[inline]
             fn block_shape_fixed_dim(&self, dim: usize) -> crate::error::Result<bool> {
-                let ndim = self.0.block_shape().len();
-                crate::error::ensure!(
-                    dim < ndim,
-                    InvalidArgument,
-                    "dim {dim} is out of bounds for an array with {ndim} dims"
-                );
-                Ok(self.0.spec.as_ref().block_shape_fixed_dims().get(dim))
+                self.0.block_shape_fixed_dim(dim)
             }
 
-            fn as_compact_view(&self) -> Array<CompactView<'_, Self::ElementType>> {
-                Array::from_storage(CompactView(self.0.as_view()))
-            }
-
-            fn into_owned(self) -> Result<Array<Compact<Self::ElementType>>> {
-                let $storage = self;
-                $into_owned
+            fn clone_compact(&self) -> Result<Compact<Self::ElementType>> {
+                Ok(Compact(self.0.to_owned()?))
             }
         }
 
-        impl<$($gen)*> crate::storage::CompactArrayMethodsMut for $S {
+        impl<$($gen)*> crate::storage::StorageReadParamsMut for $S {
+            #[inline]
             fn read_params_mut(&mut self) -> &mut crate::storage::ReadParams {
-                self.0.spec.read_params_mut()
+                self.0.read_params_mut()
             }
+        }
 
+        impl<$($gen)*> crate::storage::CompactStorageMethodsMut for $S {
+            #[inline]
             fn set_block_shape_fixed_dims(&mut self, fixed: &[bool]) -> crate::error::Result<()> {
-                let ndim = self.0.block_shape().len();
-                crate::error::ensure!(
-                    fixed.len() == ndim,
-                    InvalidArgument,
-                    "ndim does not match block_shape_fixed_dims length: expected {ndim}, got {}",
-                    fixed.len()
-                );
-                self.0.spec.dynamic_mut().block_shape_fixed_dims =
-                    fixed.iter().copied().collect();
-                Ok(())
+                self.0.set_block_shape_fixed_dims(fixed)
             }
         }
     };
 }
 
-impl_compact_array_methods!([ET: crate::ElementType] Compact<ET>, into_owned: |storage| Ok(Array::from_storage(storage)));
-impl_compact_array_methods!(
-    ['a, ET: crate::ElementType] CompactView<'a, ET>,
-    into_owned: |storage| Ok(Array::from_storage(Compact(storage.0.to_owned()?)))
-);
-impl_compact_array_methods!(
-    [ET: crate::ElementType] CompactMmap<ET>,
-    into_owned: |storage| Ok(Array::from_storage(Compact(storage.0.to_owned()?)))
-);
+impl_compact_storage_methods!([ET: crate::ElementType] Compact<ET>);
+impl_compact_storage_methods!(['a, ET: crate::ElementType] CompactView<'a, ET>);
+impl_compact_storage_methods!([ET: crate::ElementType] CompactMmap<ET>);
 
-impl<S: CompactArrayMethods> CompactArrayMethods for Array<S> {
-    type ElementType = S::ElementType;
-
+impl<S: CompactStorageMethods> Array<S> {
+    /// The shape of one block, in elements per dimension.
+    ///
+    /// Each block is compressed on its own, so a read decompresses every block it touches, in
+    /// full. Blocks at the end of a dim may be padded with zeros out past the array's shape.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use jix::Array;
+    /// use jix::storage::CompactParams;
+    /// use ndarray::Array2;
+    ///
+    /// let data = Array2::<f32>::zeros((100, 100));
+    /// let params = CompactParams::new().block_shape(&[32, 64])?;
+    /// let a = Array::compact_ndarray_with(&data, params)?;
+    /// assert_eq!(a.block_shape(), &[32, 64]);
+    /// # Ok::<(), jix::Error>(())
+    /// ```
     #[inline]
-    fn block_shape(&self) -> &[BlockSize] {
+    pub fn block_shape(&self) -> &[BlockSize] {
         self.storage.block_shape()
     }
 
+    /// The codec the blocks were compressed with.
+    ///
+    /// Comes from the stored data, so for an array read from a file it is the codec the file was
+    /// written with.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use jix::Array;
+    /// use jix::storage::Codec;
+    /// use ndarray::array;
+    ///
+    /// let a = Array::compact_ndarray(&array![1.0f32, 2.0, 3.0])?;
+    /// assert!(matches!(a.codec(), Codec::Zstd));
+    /// # Ok::<(), jix::Error>(())
+    /// ```
     #[inline]
-    fn codec(&self) -> &crate::storage::Codec {
+    pub fn codec(&self) -> &crate::storage::Codec {
         self.storage.codec()
     }
 
+    /// The filters applied to each block before compression, in the order they were applied.
+    ///
+    /// Comes from the stored data, like [`codec`](Self::codec).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use jix::Array;
+    /// use jix::storage::{CompactParams, Filter};
+    /// use ndarray::array;
+    ///
+    /// let data = array![1u32, 2, 3];
+    /// let params = CompactParams::new().filters(&[Filter::BitShuffle])?;
+    /// let a = Array::compact_ndarray_with(&data, params)?;
+    /// assert!(matches!(a.compression_filters(), [Filter::BitShuffle]));
+    /// # Ok::<(), jix::Error>(())
+    /// ```
     #[inline]
-    fn filters(&self) -> &[crate::storage::Filter] {
-        self.storage.filters()
+    pub fn compression_filters(&self) -> &[crate::storage::Filter] {
+        self.storage.compression_filters()
     }
 
+    /// Whether dimension `dim` of [`block_shape`](Self::block_shape) is fixed. See
+    /// [`set_block_shape_fixed_dims`](Self::set_block_shape_fixed_dims).
+    ///
+    /// Fails with `InvalidArgument` if `dim` is out of bounds.
+    #[doc(hidden)]
     #[inline]
-    fn block_shape_fixed_dim(&self, dim: usize) -> Result<bool> {
+    pub fn block_shape_fixed_dim(&self, dim: usize) -> Result<bool> {
         self.storage.block_shape_fixed_dim(dim)
     }
 
+    /// Copy this array into a new [`Compact`] that owns its data.
+    ///
+    /// The compressed blocks are copied as they are, without decompressing them, so it is much
+    /// cheaper than [`compact`](Array::compact), which decodes and re-encodes the data. The copy
+    /// keeps the block shape, codec, filters and read params.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use jix::Array;
+    /// use jix::storage::ArchiveValidation;
+    /// use ndarray::array;
+    ///
+    /// let tmp_dir = tempfile::tempdir()?;
+    /// let path = tmp_dir.path().join("data.jix");
+    /// Array::compact_ndarray(&array![1i32, 2, 3])?.write_to_file(&path)?;
+    ///
+    /// let len = std::fs::metadata(&path)?.len();
+    /// // Safety: the file is not modified while it is mapped.
+    /// let mmap = unsafe { Array::read_from_file_mmap(&path, 0, len, ArchiveValidation::default())? };
+    /// let copy = mmap.clone_compact()?;
+    /// drop(mmap);
+    /// drop(tmp_dir);
+    /// assert_eq!(copy.into_typed::<i32>()?.to_ndarray()?, array![1, 2, 3]);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     #[inline]
-    fn as_compact_view(&self) -> Array<CompactView<'_, Self::ElementType>> {
-        self.storage.as_compact_view()
-    }
-
-    #[inline]
-    fn into_owned(self) -> Result<Array<Compact<Self::ElementType>>> {
-        self.storage.into_owned()
+    pub fn clone_compact(&self) -> Result<Array<Compact<S::ElementType>>> {
+        self.storage.clone_compact().map(Array::from_storage)
     }
 }
 
-impl<S: CompactArrayMethodsMut> CompactArrayMethodsMut for Array<S> {
+/// Methods of an array with block-compressed storage that allow mutable access.
+impl<S: CompactStorageMethodsMut> Array<S> {
+    /// Sets, per dimension, whether that dimension of [`block_shape`](Self::block_shape) is fixed
+    /// when a later [`Array::compact`](crate::Array::compact) of this array, or of a view built on
+    /// it, inherits the block shape. A fixed dimension keeps its block length, a non-fixed one may
+    /// be resized toward the target block size.
+    ///
+    /// Fails with `InvalidArgument` if `fixed` does not have one entry per dimension.
     #[inline]
-    fn read_params_mut(&mut self) -> &mut crate::storage::ReadParams {
-        self.storage.read_params_mut()
-    }
-
-    #[inline]
-    fn set_block_shape_fixed_dims(&mut self, fixed: &[bool]) -> Result<()> {
+    pub fn set_block_shape_fixed_dims(&mut self, fixed: &[bool]) -> Result<()> {
         self.storage.set_block_shape_fixed_dims(fixed)
     }
 }
 
-macro_rules! impl_compact_array_methods_ptr {
-    ($Ptr:ty, into_owned: |$ptr:ident| $into_owned:expr) => {
-        impl<S: CompactArrayMethods> CompactArrayMethods for $Ptr {
-            type ElementType = S::ElementType;
-
+macro_rules! impl_compact_storage_methods_ptr {
+    ($Ptr:ty) => {
+        impl<S: CompactStorageMethods> CompactStorageMethods for $Ptr {
             #[inline]
             fn block_shape(&self) -> &[BlockSize] {
                 (**self).block_shape()
@@ -860,8 +843,8 @@ macro_rules! impl_compact_array_methods_ptr {
             }
 
             #[inline]
-            fn filters(&self) -> &[crate::storage::Filter] {
-                (**self).filters()
+            fn compression_filters(&self) -> &[crate::storage::Filter] {
+                (**self).compression_filters()
             }
 
             #[inline]
@@ -870,32 +853,22 @@ macro_rules! impl_compact_array_methods_ptr {
             }
 
             #[inline]
-            fn as_compact_view(&self) -> Array<CompactView<'_, Self::ElementType>> {
-                (**self).as_compact_view()
-            }
-
-            fn into_owned(self) -> Result<Array<Compact<Self::ElementType>>> {
-                let $ptr = self;
-                $into_owned
+            fn clone_compact(&self) -> Result<Compact<Self::ElementType>> {
+                (**self).clone_compact()
             }
         }
     };
 }
 
-impl_compact_array_methods_ptr!(&S, into_owned: |s| s.as_compact_view().into_owned());
-impl_compact_array_methods_ptr!(&mut S, into_owned: |s| s.as_compact_view().into_owned());
-impl_compact_array_methods_ptr!(Box<S>, into_owned: |s| (*s).into_owned());
-impl_compact_array_methods_ptr!(std::rc::Rc<S>, into_owned: |s| s.as_compact_view().into_owned());
-impl_compact_array_methods_ptr!(std::sync::Arc<S>, into_owned: |s| s.as_compact_view().into_owned());
+impl_compact_storage_methods_ptr!(&S);
+impl_compact_storage_methods_ptr!(&mut S);
+impl_compact_storage_methods_ptr!(Box<S>);
+impl_compact_storage_methods_ptr!(std::rc::Rc<S>);
+impl_compact_storage_methods_ptr!(std::sync::Arc<S>);
 
-macro_rules! impl_compact_array_methods_mut_ptr {
+macro_rules! impl_compact_storage_methods_mut_ptr {
     ($Ptr:ty) => {
-        impl<S: CompactArrayMethodsMut> CompactArrayMethodsMut for $Ptr {
-            #[inline]
-            fn read_params_mut(&mut self) -> &mut crate::storage::ReadParams {
-                (**self).read_params_mut()
-            }
-
+        impl<S: CompactStorageMethodsMut> CompactStorageMethodsMut for $Ptr {
             #[inline]
             fn set_block_shape_fixed_dims(&mut self, fixed: &[bool]) -> Result<()> {
                 (**self).set_block_shape_fixed_dims(fixed)
@@ -904,8 +877,8 @@ macro_rules! impl_compact_array_methods_mut_ptr {
     };
 }
 
-impl_compact_array_methods_mut_ptr!(&mut S);
-impl_compact_array_methods_mut_ptr!(Box<S>);
+impl_compact_storage_methods_mut_ptr!(&mut S);
+impl_compact_storage_methods_mut_ptr!(Box<S>);
 
 #[cfg(test)]
 #[allow(clippy::single_range_in_vec_init)]
@@ -919,8 +892,7 @@ mod tests {
     use crate::scalar::bool8;
     use crate::storage::cache_id::{ArrayCacheId, ArrayCacheIdSet};
     use crate::storage::{
-        ArraySpec, ArrayStorageExt, CompactArrayMethods, CompactParams, Index, OutBuf, StridedBuf,
-        split_ranges,
+        ArraySpec, ArrayStorageExt, CompactParams, Index, OutBuf, StridedBuf, split_ranges,
     };
     use crate::util::DimArray;
     use crate::{Array, ReadContext, Storage, StorageBase};
@@ -1730,26 +1702,26 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // CompactArrayMethods
+    // CompactStorageMethods
     // -----------------------------------------------------------------------
 
     #[test]
     fn methods_describe_blocks_and_codec() {
-        use crate::storage::{Codec, CompactArrayMethods, Filter};
+        use crate::storage::{Codec, Filter};
 
         let nd = ndarray::Array2::from_shape_fn((5, 7), |(i, j)| (i * 7 + j) as i32);
         let params = CompactParams::new().block_shape(&[2, 3]).unwrap();
         let a = Array::compact_ndarray_with(&nd, params).unwrap();
         assert_eq!(a.block_shape(), &[2, 3]);
         assert!(matches!(a.codec(), Codec::Zstd));
-        assert!(matches!(a.filters(), [Filter::ByteShuffle]));
+        assert!(matches!(a.compression_filters(), [Filter::ByteShuffle]));
 
         let params = CompactParams::new()
             .filters(&[Filter::BitShuffle, Filter::ByteShuffle])
             .unwrap();
         let b = Array::compact_ndarray_with(&nd, params).unwrap();
         assert!(matches!(
-            b.filters(),
+            b.compression_filters(),
             [Filter::BitShuffle, Filter::ByteShuffle]
         ));
     }
@@ -1758,35 +1730,32 @@ mod tests {
     fn methods_through_pointers() {
         use std::rc::Rc;
 
-        use crate::storage::{CompactArrayMethods, CompactArrayMethodsMut};
-
         let nd = ndarray::Array2::from_shape_fn((5, 7), |(i, j)| (i * 7 + j) as i32);
         let params = CompactParams::new().block_shape(&[2, 3]).unwrap();
         let a = Array::compact_ndarray_with(&nd, params).unwrap();
         let data_ptr = |a: &super::Compact<i32>| a.0.blocks.block_data.as_ptr();
         let ptr = data_ptr(a.storage());
 
-        // Through a `Box` the blocks are moved
+        // Through a `Box`, which allows mutable access
         let mut boxed = Array::from_storage(Box::new(a.into_storage()));
         assert_eq!(boxed.block_shape(), &[2, 3]);
         boxed.read_params_mut().set_read_size((16, 32));
         boxed.set_block_shape_fixed_dims(&[true, false]).unwrap();
-        let a = boxed.into_owned().unwrap();
-        assert_eq!(data_ptr(a.storage()), ptr);
-        assert_eq!(a.read_params().read_size(), (16, 32));
-        assert!(a.block_shape_fixed_dim(0).unwrap());
+        let copy = boxed.clone_compact().unwrap();
+        assert_ne!(data_ptr(copy.storage()), ptr);
+        assert_eq!(copy.read_params().read_size(), (16, 32));
+        assert!(copy.block_shape_fixed_dim(0).unwrap());
 
-        // Through a shared pointer they are copied
-        let copy = a.view().into_owned().unwrap();
+        // Through a shared pointer
+        let rc = Array::from_storage(Rc::new(boxed.into_storage()));
+        let copy = rc.view().clone_compact().unwrap();
         assert_ne!(data_ptr(copy.storage()), ptr);
         assert_eq!(copy.to_ndarray().unwrap(), nd);
-        let rc = Array::from_storage(Rc::new(copy.into_storage()));
-        assert_eq!(rc.into_owned().unwrap().to_ndarray().unwrap(), nd);
     }
 
     #[test]
     fn methods_on_view_and_mmap() {
-        use crate::storage::{CompactArrayMethods, CompactArrayMethodsMut, Filter};
+        use crate::storage::{CompactStorageMethods, Filter};
 
         let nd = ndarray::Array2::from_shape_fn((6, 5), |(i, j)| (i * 5 + j) as f64);
         let params = CompactParams::new()
@@ -1798,7 +1767,7 @@ mod tests {
 
         let view = a.storage().as_compact().unwrap();
         assert_eq!(view.block_shape(), &[4, 2]);
-        assert!(matches!(view.filters(), [Filter::BitShuffle]));
+        assert!(matches!(view.compression_filters(), [Filter::BitShuffle]));
 
         // The block shape and filters come from the file, and a later compact keeps the filters.
         let dir = tempfile::tempdir().unwrap();
@@ -1808,9 +1777,9 @@ mod tests {
         let validation = crate::storage::ArchiveValidation::default();
         let mut mmap = unsafe { Array::read_from_file_mmap(&path, 0, len, validation) }.unwrap();
         assert_eq!(mmap.block_shape(), &[4, 2]);
-        assert!(matches!(mmap.filters(), [Filter::BitShuffle]));
+        assert!(matches!(mmap.compression_filters(), [Filter::BitShuffle]));
         assert!(matches!(
-            mmap.compact().unwrap().filters(),
+            mmap.compact().unwrap().compression_filters(),
             [Filter::BitShuffle]
         ));
 
@@ -1879,29 +1848,27 @@ mod tests {
     }
 
     #[test]
-    fn into_owned_keeps_a_compact_and_copies_a_view() {
-        use crate::storage::CompactArrayMethods;
-
+    fn clone_compact_copies_the_blocks() {
         let nd = ndarray::Array2::from_shape_fn((7, 9), |(i, j)| (i * 9 + j) as i32);
         let params = CompactParams::new().block_shape(&[3, 4]).unwrap();
         let a = Array::compact_ndarray_with(&nd, params).unwrap();
         let data = a.storage.0.blocks.block_data.as_ptr();
 
-        let view = a.as_compact_view();
+        let view = Array::from_storage(super::CompactView(a.storage.0.as_view()));
         assert_eq!(view.storage.0.blocks.block_data.as_ptr(), data);
-        let copy = view.into_owned().unwrap();
+        let copy = view.clone_compact().unwrap();
         assert_ne!(copy.storage.0.blocks.block_data.as_ptr(), data);
         assert_ne!(copy.storage.0.cache_id, a.storage.0.cache_id);
         assert_eq!(copy.to_ndarray().unwrap(), nd);
 
-        let a = a.into_owned().unwrap();
-        assert_eq!(a.storage.0.blocks.block_data.as_ptr(), data);
+        let copy = a.clone_compact().unwrap();
+        assert_ne!(copy.storage.0.blocks.block_data.as_ptr(), data);
+        assert_ne!(copy.storage.0.cache_id, a.storage.0.cache_id);
+        assert_eq!(copy.to_ndarray().unwrap(), nd);
     }
 
     #[test]
-    fn into_owned_copies_an_mmap() {
-        use crate::storage::CompactArrayMethods;
-
+    fn clone_compact_copies_an_mmap() {
         let nd = ndarray::Array2::from_shape_fn((7, 9), |(i, j)| (i * 9 + j) as i32);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.jix");
@@ -1912,7 +1879,8 @@ mod tests {
         let len = path.metadata().unwrap().len();
         let validation = crate::storage::ArchiveValidation::default();
         let mmap = unsafe { Array::read_from_file_mmap(&path, 0, len, validation) }.unwrap();
-        let owned = mmap.into_owned().unwrap();
+        let owned = mmap.clone_compact().unwrap();
+        drop(mmap);
         std::fs::remove_file(&path).unwrap();
         assert_eq!(owned.into_typed::<i32>().unwrap().to_ndarray().unwrap(), nd);
     }

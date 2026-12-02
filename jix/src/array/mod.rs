@@ -1,5 +1,5 @@
 use crate::dtype::Dtype;
-use crate::storage::{ReadParams, StorageAny};
+use crate::storage::{ReadParams, StorageAny, StorageReadParamsMut};
 use crate::{ArrayAny, ElementType, StorageBase};
 
 mod construct;
@@ -232,11 +232,22 @@ impl<S: StorageBase> Array<S> {
     /// Reads without a [`ReadContext`](crate::ReadContext) use them, and [`compact`](Array::compact)
     /// keeps them. A lazy view takes them from its input (a view over several arrays takes them
     /// from one of them, usually the first). Change them on a compact or plain array with
-    /// `read_params_mut`, e.g.
-    /// [`CompactArrayMethodsMut::read_params_mut`](crate::storage::CompactArrayMethodsMut::read_params_mut).
+    /// [`read_params_mut`](Array::read_params_mut).
     #[inline]
     pub fn read_params(&self) -> &ReadParams {
         self.storage.spec().read_params()
+    }
+
+    /// Mutable access to the read parameters of this array, e.g. its read size. See
+    /// [`Array::read_params`].
+    ///
+    /// Available for a compact or plain array, not for a lazy view.
+    #[inline]
+    pub fn read_params_mut(&mut self) -> &mut ReadParams
+    where
+        S: StorageReadParamsMut,
+    {
+        self.storage.read_params_mut()
     }
 
     /// Borrow this array as an `Array<&S>`, without cloning the storage.

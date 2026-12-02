@@ -228,9 +228,7 @@ mod tests {
 
     use super::{AnyHeader, StorageAny, alloc_layout};
     use crate::dtype::Dtyped;
-    use crate::storage::{
-        ArchiveValidation, ArrayStorageExt, Compact, CompactParams, PlainArrayMethods,
-    };
+    use crate::storage::{ArchiveValidation, ArrayStorageExt, Compact, CompactParams};
     use crate::{Array, ArrayAny, StorageBase};
 
     fn small() -> Array<Compact<f32>> {
@@ -530,7 +528,7 @@ mod tests {
     fn any_of_plain() {
         let nd = array![[1u16, 2], [3, 4]];
         let a = Array::plain_ndarray(nd.clone()).unwrap();
-        let ptr = a.as_ptr();
+        let ptr = a.data_ptr();
         let a = a.into_any();
         assert_eq!(a.to_ndarray::<Ix2>().unwrap(), nd);
         assert_eq!(
@@ -541,7 +539,7 @@ mod tests {
 
         // `as_plain` sees through the erasure and an identity slice, not through a real slice
         let view = Array::from_storage(a.storage().as_plain().unwrap());
-        assert_eq!(view.as_ptr(), ptr);
+        assert_eq!(view.data_ptr(), ptr);
         assert_eq!(
             view.into_typed::<u16>()
                 .unwrap()

@@ -12,8 +12,8 @@ use crate::codec::{DecoderCodecConfig, EncoderParams};
 use crate::error::{Error, Result, check_ndim, ensure, error};
 use crate::storage::block::{BlockSize, BlockTable, BlockTableStorage};
 use crate::storage::{
-    ArchiveValidation, ArrayBlockTableStorageBase, ArrayStorageExt, Compact, CompactArrayMethods,
-    CompactMmap, CompactParams,
+    ArchiveValidation, ArrayBlockTableStorageBase, ArrayStorageExt, Compact, CompactMmap,
+    CompactParams, CompactStorageMethods,
 };
 use crate::util::{IterExt, dim_arr};
 use crate::{Array, DimDyn, Dimension, StorageBase, TypeDyn};
@@ -28,7 +28,7 @@ impl Array<Compact<TypeDyn>> {
     ///
     /// The array keeps the block shape, codec and filters of the file, and arrays later compacted
     /// from it inherit them. Its read size can be set with
-    /// [`CompactArrayMethodsMut::read_params_mut`](crate::storage::CompactArrayMethodsMut::read_params_mut).
+    /// [`read_params_mut`](Array::read_params_mut).
     ///
     /// # Arguments
     ///
@@ -547,9 +547,7 @@ mod tests {
 
     use crate::archive::schema;
     use crate::dtype::Dtyped;
-    use crate::storage::{
-        ArchiveValidation, Compact, CompactArrayMethods, CompactArrayMethodsMut, CompactParams,
-    };
+    use crate::storage::{ArchiveValidation, Compact, CompactParams};
     use crate::util::{arr_params, carray_strategy_any};
     use crate::{Array, CompactArray, Dimension, IntoDimension, StorageBase, TypeDyn};
 

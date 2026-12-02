@@ -1,7 +1,7 @@
 use std::io::Cursor;
 
 use jix_core::storage::{
-    ArchiveValidation, CompactArrayMethods, CompactParams, ReadParams, StorageVariantRef,
+    ArchiveValidation, CompactParams, CompactStorageMethods, ReadParams, StorageVariantRef,
 };
 use jix_core::{Array, StorageBase};
 use numpy::{PyArrayDescr, PyArrayDescrMethods, PyUntypedArray, PyUntypedArrayMethods};

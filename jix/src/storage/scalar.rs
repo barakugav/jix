@@ -195,7 +195,7 @@ mod tests {
     use crate::__private::Scalar;
     use crate::dtype::Dtyped;
     use crate::error::Result;
-    use crate::storage::{ArrayStorageExt, Index, PlainArrayMethods};
+    use crate::storage::{ArrayStorageExt, Index};
     use crate::util::DimArray;
     use crate::{Array, ReadContext};
 

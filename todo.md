@@ -19,4 +19,5 @@
 - f64 -> f16 cast round twice
 - every op copies the cache-ids of everything below it, so a deep chain of n ops holds n^2/2 ids
 - provide ops on dyn arrays in core, not just in jix-py
-- Compute integer and bool mean, var and std through the f64 kernels
+- remove is_compact from public API
+- remove fixed_dims from public API

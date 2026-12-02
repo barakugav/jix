@@ -655,7 +655,8 @@ impl<S: StorageBase> Array<S> {
     /// the lazy storage chain - an operation pipeline or a shape view such as the output of
     /// [`reshape`](Array::reshape) - so that later reads use the stored result instead of
     /// re-running the pipeline. Unlike `compact` it skips compression, so it is cheaper to produce
-    /// and to read back, at the cost of holding the full data uncompressed in memory.
+    /// and to read back, at the cost of holding the full data uncompressed in memory. Like
+    /// `compact`, it keeps the [read params](Array::read_params) of `self`.
     ///
     /// This pays off most when an expensive view is broadcast into another operation: broadcasting
     /// reads the same elements many times, and each read would re-evaluate the view. For example,
@@ -715,7 +716,10 @@ impl<S: StorageBase> Array<S> {
             let mut out = unsafe { StridedBuf::from_slice_mut(buf, strides.clone()) };
             self.to_buf_strided_checked(&index, OutBuf::push(&mut out), None)?;
         }
-        unsafe { Array::plain_owned(allocation, data_ptr, shape, &strides, dtype.clone()) }
+        let mut array =
+            unsafe { Array::plain_owned(allocation, data_ptr, shape, &strides, dtype.clone()) }?;
+        *array.read_params_mut() = self.read_params().clone();
+        Ok(array)
     }
 }
 
@@ -727,7 +731,7 @@ mod tests {
     use super::Array;
     use crate::array::tests::*;
     use crate::error::ErrorKind;
-    use crate::storage::{CompactArrayMethodsMut, CompactParams, StridedBuf};
+    use crate::storage::{CompactParams, StridedBuf};
 
     // -----------------------------------------------------------------------
     // to_ndarray - 1D
@@ -1162,5 +1166,14 @@ mod tests {
             r.err().map(|e| e.kind()),
             Some(ErrorKind::InvalidShapeOperation)
         );
+    }
+
+    #[test]
+    fn to_plain_keeps_the_read_params() {
+        let mut a = Array::compact_ndarray(&array![1i32, 2, 3]).unwrap();
+        a.read_params_mut().set_read_size((16, 32));
+        let plain = (a + 1).to_plain().unwrap();
+        assert_eq!(plain.read_params().read_size(), (16, 32));
+        assert_eq!(plain.to_ndarray().unwrap(), array![2, 3, 4]);
     }
 }
