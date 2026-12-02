@@ -153,7 +153,7 @@ Arrays are an n-d grid of fixed-size blocks, each compressed independently; `Blo
 scratch buffers, a zstd decompressor, the read params and a read cache. `StorageBase::read_data`
 takes one explicitly; the `to_buf_*` methods take an `Option<&Context>`, and with `None` (as do
 all other `Array` read/compact/write methods) create one per call that borrows a thread-local
-decompressor (`Context::thread_ctx_with`). When no block shape is given, one is auto-selected
+decompressor (`Context::thread_ctx`). When no block shape is given, one is auto-selected
 according to the CPU cache sizes.
 Codec pipeline (`jix/src/codec/`): `raw bytes -> filters (byte-shuffle default, bit-shuffle) -> codec
 (zstd) -> stored bytes`, reversed on read. Write settings (block layout, codec, level, filters) live in

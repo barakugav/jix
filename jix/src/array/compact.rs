@@ -148,7 +148,8 @@ fn compact_into_builder_dyn_dispatch<B: BlockTableBuilder>(
         /* decoder_config */ DecoderCodecConfig,
     ) -> Result<B>,
 ) -> Result<B::Output> {
-    let context = Context::thread_ctx_with(read_params)?;
+    let mut context = Context::thread_ctx();
+    *context.as_mut().read_params_mut() = read_params.clone();
     let compact_fn = match storage.shape().len() {
         1 => compact_into_builder_dyn::<_, Dim<1>>,
         2 => compact_into_builder_dyn::<_, Dim<2>>,

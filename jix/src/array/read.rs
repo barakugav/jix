@@ -456,11 +456,12 @@ impl<S: StorageBase> Array<S> {
         context: Option<&Context>,
     ) -> Result<()> {
         let spec = self.storage.spec();
-        let thread_ctx;
+        let mut thread_ctx;
         let context = match context {
             Some(context) => context,
             None => {
-                thread_ctx = Context::thread_ctx_with(spec.read_params())?;
+                thread_ctx = Context::thread_ctx();
+                *thread_ctx.as_mut().read_params_mut() = spec.read_params().clone();
                 thread_ctx.as_ref()
             }
         };
@@ -606,7 +607,8 @@ impl<S: StorageBase> Array<S> {
         };
         let mut out = unsafe { StridedBuf::from_slice_mut(buf, dim_arr(index.ndim(), |_| 0)) };
         let spec = self.storage.spec();
-        let context = Context::thread_ctx_with(spec.read_params())?;
+        let mut context = Context::thread_ctx();
+        *context.as_mut().read_params_mut() = spec.read_params().clone();
         let context = context.as_ref();
         let _cache_scope = context.cache_scope(&spec.dynamic().arrays_to_cache);
         self.storage
