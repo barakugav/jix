@@ -33,8 +33,6 @@ jobs:
           workspaces: jix
       - name: Install valgrind
         run: sudo apt-get update && sudo apt-get install -y valgrind
-      - name: Install gungraun-runner
-        run: cargo install gungraun-runner --version 0.20.0 --locked
       - name: Fetch merge base
         id: merge-base
         uses: ./.github/actions/fetch-merge-base
@@ -52,6 +50,8 @@ jobs:
         run: |
           git checkout --quiet "$BASE_SHA"
           if [ -f jix/benches/valgrind.rs ]; then
+            # gungraun-runner must match the gungraun version pinned by the checked out commit
+            cargo install gungraun-runner --locked --version "$(sed -n 's/^gungraun = "=\(.*\)"$/\1/p' jix/Cargo.toml)"
             cargo bench --manifest-path jix/Cargo.toml --bench valgrind -- --save-baseline=base
           else
             echo "Base $BASE_SHA has no valgrind bench; reporting head counts only."
@@ -61,6 +61,7 @@ jobs:
           GUNGRAUN_HOME: ${{ runner.temp }}/gungraun
         run: |
           git checkout --quiet "$HEAD_SHA"
+          cargo install gungraun-runner --locked --version "$(sed -n 's/^gungraun = "=\(.*\)"$/\1/p' jix/Cargo.toml)"
           cargo bench --manifest-path jix/Cargo.toml --bench valgrind -- --baseline=base --output-format=json > "$RUNNER_TEMP/valgrind.jsonl"
       - name: Summary
         run: |

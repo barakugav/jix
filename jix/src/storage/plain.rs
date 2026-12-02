@@ -571,7 +571,6 @@ where
 
 impl<ET: ElementType> Clone for Plain<ET> {
     fn clone(&self) -> Self {
-        // Like `Vec::with_capacity`, panics if the copy does not fit in memory
         Plain(self.0.to_owned().expect("Failed to clone Plain storage"))
     }
 }

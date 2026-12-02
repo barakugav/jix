@@ -690,19 +690,18 @@ impl<S: StorageBase> Array<S> {
     /// ```
     pub fn to_plain(&self) -> Result<PlainArray<S::ElementType>> {
         let shape = self.shape();
-        let full_range = dim_arr(shape.len(), |dim| 0..shape[dim]);
-        let (start, size) = split_ranges(&full_range);
+        let shape_usize = dim_arr(shape.len(), |dim| shape[dim] as usize);
         let dtype = self.dtype();
         let itemsize = dtype.itemsize() as usize;
-        check_alloc_size(&size, itemsize)?;
-        let is_empty = size.contains(&0);
+        check_alloc_size(&shape_usize, itemsize)?;
+        let is_empty = shape.contains(&0);
 
         // Lay the buffer out in the order the storage hints
-        let mut strides = dim_arr(size.len(), |_| 0);
+        let mut strides = dim_arr(shape.len(), |_| 0);
         let mut nbytes = itemsize;
         for &dim in self.storage.spec().read_layout_order().iter().rev() {
             strides[dim as usize] = nbytes;
-            nbytes *= size[dim as usize].max(1);
+            nbytes *= shape_usize[dim as usize].max(1);
         }
         let nbytes = if is_empty { 0 } else { nbytes };
         let mut allocation =
@@ -711,7 +710,8 @@ impl<S: StorageBase> Array<S> {
         advise_huge_pages(data_ptr, nbytes);
 
         if !is_empty {
-            let index = unsafe { Index::new_unchecked(&start, &size) };
+            let start = dim_arr(shape.len(), |_| 0);
+            let index = unsafe { Index::new_unchecked(&start, &shape_usize) };
             let buf = unsafe { std::slice::from_raw_parts_mut(data_ptr, nbytes) };
             let mut out = unsafe { StridedBuf::from_slice_mut(buf, strides.clone()) };
             self.to_buf_strided_checked(&index, OutBuf::push(&mut out), None)?;

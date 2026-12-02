@@ -236,10 +236,7 @@ where
     pub(crate) fn to_owned(&self) -> Result<BlockTable<Owned, ET>> {
         let nblocks = self.nblocks();
         let data_len = (0..nblocks)
-            .filter_map(|i| {
-                let x = self.block_bytes(i).ok();
-                Some(x?.len() as u64)
-            })
+            .filter_map(|i| Some(self.block_bytes(i).ok()?.len() as u64))
             .sum::<u64>();
 
         let mut block_data = Vec::with_capacity(usize::try_from(data_len).unwrap());
