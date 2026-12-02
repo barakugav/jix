@@ -455,4 +455,16 @@ pub mod __private {
     pub use crate::storage::scalar::Scalar;
     #[doc(hidden)]
     pub use crate::util::bench_util;
+
+    /// Which dims of the block shape of a compact array are fixed, i.e. keep their block length
+    /// when a later `compact` inherits the block shape. Not part of the public API: jix-py uses
+    /// it to keep them through a pickle round trip.
+    pub trait BlockShapeFixedDims {
+        /// One bool per dim, `true` for a fixed dim.
+        fn block_shape_fixed_dims(&self) -> Vec<bool>;
+
+        /// Sets which dims are fixed. Fails with `InvalidArgument` if `fixed` does not have one
+        /// entry per dim.
+        fn set_block_shape_fixed_dims(&mut self, fixed: &[bool]) -> crate::error::Result<()>;
+    }
 }

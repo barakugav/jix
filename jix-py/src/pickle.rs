@@ -1,8 +1,7 @@
 use std::io::Cursor;
 
-use jix_core::storage::{
-    ArchiveValidation, CompactParams, CompactStorageMethods, ReadParams, StorageVariantRef,
-};
+use jix_core::__private::BlockShapeFixedDims;
+use jix_core::storage::{ArchiveValidation, CompactParams, ReadParams, StorageVariantRef};
 use jix_core::{Array, StorageBase};
 use numpy::{PyArrayDescr, PyArrayDescrMethods, PyUntypedArray, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyTypeError, PyValueError};
@@ -33,11 +32,7 @@ pub(crate) fn reduce_array<'py>(
 
     let (kind, data) = match arr.storage().downcast_variant_ref() {
         Some(StorageVariantRef::Compact(compact)) => {
-            let fixed_dims = (0..arr.ndim())
-                .map(|dim| compact.block_shape_fixed_dim(dim))
-                .collect::<Result<Vec<_>, _>>()
-                .into_py_result()?;
-            params.set_item("block_shape_fixed_dims", fixed_dims)?;
+            params.set_item("block_shape_fixed_dims", compact.block_shape_fixed_dims())?;
 
             let mut bytes = Cursor::new(Vec::new());
             py.detach(|| arr.write_to(&mut bytes, CompactParams::default()))
@@ -95,13 +90,22 @@ pub fn _unpickle_array(args: &Bound<'_, PyTuple>) -> PyResult<PyArray> {
     match kind.as_str() {
         "Compact" => {
             let (bytes, params) = kind_args.extract::<(Bound<'_, PyBytes>, Bound<'_, PyDict>)>()?;
-            let params = known_params(&params, &["read_size", "block_shape_fixed_dims"])?;
+            let fixed_dims = params
+                .get_item("block_shape_fixed_dims")?
+                .map(|v| v.extract::<Vec<bool>>())
+                .transpose()?;
+            let params = known_params(&params, &["read_size"])?;
 
             let bytes = bytes.as_bytes();
             let mut array = py
                 .detach(|| Array::read_from(Cursor::new(bytes), None, ArchiveValidation::default()))
                 .into_py_result()?;
-            apply_read_params(&mut array, &params)?;
+            apply_read_params(&mut array, &params);
+            if let Some(fixed_dims) = fixed_dims {
+                array
+                    .set_block_shape_fixed_dims(&fixed_dims)
+                    .into_py_result()?;
+            }
             Ok(PyArray::from_core(array.into_any()))
         }
         "Plain" => {

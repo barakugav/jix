@@ -545,6 +545,7 @@ mod tests {
 
     use ndarray::ArrayD;
 
+    use crate::__private::BlockShapeFixedDims;
     use crate::archive::schema;
     use crate::dtype::Dtyped;
     use crate::storage::{ArchiveValidation, Compact, CompactParams};
@@ -660,8 +661,7 @@ mod tests {
         .unwrap();
         a.set_block_shape_fixed_dims(&[false, false]).unwrap();
         assert_eq!(a.block_shape(), &[8, 32]);
-        assert!(!a.block_shape_fixed_dim(0).unwrap());
-        assert!(!a.block_shape_fixed_dim(1).unwrap());
+        assert_eq!(a.block_shape_fixed_dims(), [false, false]);
         assert_eq!(
             a.into_typed::<i32>()
                 .unwrap()

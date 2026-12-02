@@ -533,14 +533,11 @@ where
         self.blocks.decoder_config().filters.as_ref()
     }
 
-    fn block_shape_fixed_dim(&self, dim: usize) -> Result<bool> {
-        let ndim = self.block_shape().len();
-        crate::error::ensure!(
-            dim < ndim,
-            InvalidArgument,
-            "dim {dim} is out of bounds for an array with {ndim} dims"
-        );
-        Ok(self.spec.as_ref().block_shape_fixed_dims().get(dim))
+    fn block_shape_fixed_dims(&self) -> Vec<bool> {
+        let fixed = self.spec.as_ref().block_shape_fixed_dims();
+        (0..self.block_shape().len())
+            .map(|d| fixed.get(d))
+            .collect()
     }
 
     fn read_params_mut(&mut self) -> &mut crate::storage::ReadParams {
@@ -637,10 +634,6 @@ pub trait CompactStorageMethods: StorageBase + crate::util::Sealed {
     /// See [`Array::compression_filters`].
     fn compression_filters(&self) -> &[crate::storage::Filter];
 
-    /// See [`Array::block_shape_fixed_dim`].
-    #[doc(hidden)]
-    fn block_shape_fixed_dim(&self, dim: usize) -> Result<bool>;
-
     /// See [`Array::clone_compact`].
     fn clone_compact(&self) -> Result<Compact<Self::ElementType>>
     where
@@ -653,8 +646,6 @@ pub trait CompactStorageMethods: StorageBase + crate::util::Sealed {
 pub trait CompactStorageMethodsMut:
     CompactStorageMethods + crate::storage::StorageReadParamsMut
 {
-    /// See [`Array::set_block_shape_fixed_dims`].
-    fn set_block_shape_fixed_dims(&mut self, fixed: &[bool]) -> Result<()>;
 }
 
 macro_rules! impl_compact_storage_methods {
@@ -676,11 +667,6 @@ macro_rules! impl_compact_storage_methods {
                 self.0.filters()
             }
 
-            #[inline]
-            fn block_shape_fixed_dim(&self, dim: usize) -> crate::error::Result<bool> {
-                self.0.block_shape_fixed_dim(dim)
-            }
-
             fn clone_compact(&self) -> Result<Compact<Self::ElementType>> {
                 Ok(Compact(self.0.to_owned()?))
             }
@@ -693,8 +679,13 @@ macro_rules! impl_compact_storage_methods {
             }
         }
 
-        impl<$($gen)*> crate::storage::CompactStorageMethodsMut for $S {
-            #[inline]
+        impl<$($gen)*> crate::storage::CompactStorageMethodsMut for $S {}
+
+        impl<$($gen)*> crate::__private::BlockShapeFixedDims for $S {
+            fn block_shape_fixed_dims(&self) -> Vec<bool> {
+                self.0.block_shape_fixed_dims()
+            }
+
             fn set_block_shape_fixed_dims(&mut self, fixed: &[bool]) -> crate::error::Result<()> {
                 self.0.set_block_shape_fixed_dims(fixed)
             }
@@ -773,16 +764,6 @@ impl<S: CompactStorageMethods> Array<S> {
         self.storage.compression_filters()
     }
 
-    /// Whether dimension `dim` of [`block_shape`](Self::block_shape) is fixed. See
-    /// [`set_block_shape_fixed_dims`](Self::set_block_shape_fixed_dims).
-    ///
-    /// Fails with `InvalidArgument` if `dim` is out of bounds.
-    #[doc(hidden)]
-    #[inline]
-    pub fn block_shape_fixed_dim(&self, dim: usize) -> Result<bool> {
-        self.storage.block_shape_fixed_dim(dim)
-    }
-
     /// Copy this array into a new [`Compact`] that owns its data.
     ///
     /// The compressed blocks are copied as they are, without decompressing them, so it is much
@@ -815,16 +796,12 @@ impl<S: CompactStorageMethods> Array<S> {
     }
 }
 
-/// Methods of an array with block-compressed storage that allow mutable access.
-impl<S: CompactStorageMethodsMut> Array<S> {
-    /// Sets, per dimension, whether that dimension of [`block_shape`](Self::block_shape) is fixed
-    /// when a later [`Array::compact`](crate::Array::compact) of this array, or of a view built on
-    /// it, inherits the block shape. A fixed dimension keeps its block length, a non-fixed one may
-    /// be resized toward the target block size.
-    ///
-    /// Fails with `InvalidArgument` if `fixed` does not have one entry per dimension.
-    #[inline]
-    pub fn set_block_shape_fixed_dims(&mut self, fixed: &[bool]) -> Result<()> {
+impl<S: crate::__private::BlockShapeFixedDims> crate::__private::BlockShapeFixedDims for Array<S> {
+    fn block_shape_fixed_dims(&self) -> Vec<bool> {
+        self.storage.block_shape_fixed_dims()
+    }
+
+    fn set_block_shape_fixed_dims(&mut self, fixed: &[bool]) -> Result<()> {
         self.storage.set_block_shape_fixed_dims(fixed)
     }
 }
@@ -848,11 +825,6 @@ macro_rules! impl_compact_storage_methods_ptr {
             }
 
             #[inline]
-            fn block_shape_fixed_dim(&self, dim: usize) -> Result<bool> {
-                (**self).block_shape_fixed_dim(dim)
-            }
-
-            #[inline]
             fn clone_compact(&self) -> Result<Compact<Self::ElementType>> {
                 (**self).clone_compact()
             }
@@ -868,12 +840,7 @@ impl_compact_storage_methods_ptr!(std::sync::Arc<S>);
 
 macro_rules! impl_compact_storage_methods_mut_ptr {
     ($Ptr:ty) => {
-        impl<S: CompactStorageMethodsMut> CompactStorageMethodsMut for $Ptr {
-            #[inline]
-            fn set_block_shape_fixed_dims(&mut self, fixed: &[bool]) -> Result<()> {
-                (**self).set_block_shape_fixed_dims(fixed)
-            }
-        }
+        impl<S: CompactStorageMethodsMut> CompactStorageMethodsMut for $Ptr {}
     };
 }
 
@@ -1728,11 +1695,13 @@ mod tests {
 
     #[test]
     fn methods_through_pointers() {
+        use crate::__private::BlockShapeFixedDims;
         use std::rc::Rc;
 
         let nd = ndarray::Array2::from_shape_fn((5, 7), |(i, j)| (i * 7 + j) as i32);
         let params = CompactParams::new().block_shape(&[2, 3]).unwrap();
-        let a = Array::compact_ndarray_with(&nd, params).unwrap();
+        let mut a = Array::compact_ndarray_with(&nd, params).unwrap();
+        a.set_block_shape_fixed_dims(&[true, false]).unwrap();
         let data_ptr = |a: &super::Compact<i32>| a.0.blocks.block_data.as_ptr();
         let ptr = data_ptr(a.storage());
 
@@ -1740,11 +1709,10 @@ mod tests {
         let mut boxed = Array::from_storage(Box::new(a.into_storage()));
         assert_eq!(boxed.block_shape(), &[2, 3]);
         boxed.read_params_mut().set_read_size((16, 32));
-        boxed.set_block_shape_fixed_dims(&[true, false]).unwrap();
         let copy = boxed.clone_compact().unwrap();
         assert_ne!(data_ptr(copy.storage()), ptr);
         assert_eq!(copy.read_params().read_size(), (16, 32));
-        assert!(copy.block_shape_fixed_dim(0).unwrap());
+        assert_eq!(copy.block_shape_fixed_dims(), [true, false]);
 
         // Through a shared pointer
         let rc = Array::from_storage(Rc::new(boxed.into_storage()));
@@ -1755,6 +1723,7 @@ mod tests {
 
     #[test]
     fn methods_on_view_and_mmap() {
+        use crate::__private::BlockShapeFixedDims;
         use crate::storage::{CompactStorageMethods, Filter};
 
         let nd = ndarray::Array2::from_shape_fn((6, 5), |(i, j)| (i * 5 + j) as f64);
@@ -1785,9 +1754,7 @@ mod tests {
 
         assert!(mmap.set_block_shape_fixed_dims(&[true]).is_err());
         mmap.set_block_shape_fixed_dims(&[true, false]).unwrap();
-        assert!(mmap.block_shape_fixed_dim(0).unwrap());
-        assert!(!mmap.block_shape_fixed_dim(1).unwrap());
-        assert!(mmap.block_shape_fixed_dim(2).is_err());
+        assert_eq!(mmap.block_shape_fixed_dims(), [true, false]);
     }
 
     #[test]

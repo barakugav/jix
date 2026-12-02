@@ -1714,16 +1714,14 @@ impl PyArray {
 ///         - `block_shape`: The block shape, as a list of integers (one per dimension), each
 ///             clamped to the array boundary. For example, if you always read row slices,
 ///             `[1, <row_length>]` avoids decompressing neighboring rows. When not set, the shape
-///             is auto-computed to fit approximately `block_size` bytes.
-///         - `block_shape_fixed_dims`: One bool per dimension, controlling how `block_shape` is
-///             scaled when a downstream operation auto-computes a new block shape: `True` pins the
-///             block length of that dimension (the default for every dimension when `block_shape`
-///             is set); `False` lets it be freely resized (used when an op makes the original
-///             length irrelevant, e.g. a broadcast dimension). Requires `block_shape`, set or
-///             inherited from `array`.
-///         - `block_size`: Target block size in bytes, used when auto-computing or scaling the
-///             block shape for dimensions that are not fixed. Ignored when all dimensions are
-///             fixed. Defaults to a size chosen automatically according to the CPU cache sizes.
+///             is auto-computed to fit approximately `block_size` bytes. A block shape set here is
+///             kept by arrays later compacted from the result, or from lazy views over it, except
+///             along dims an op makes irrelevant, such as a broadcast dim.
+///         - `block_size`: Target block size in bytes, used when the block shape is
+///             auto-computed. That includes recomputing an auto-computed block shape inherited
+///             from `array`, and resizing dims an op made irrelevant, such as a broadcast dim. A
+///             block shape set with `block_shape`, here or when `array` was compacted, is kept as
+///             is. Defaults to a size chosen automatically according to the CPU cache sizes.
 ///         - `read_size`: The target byte range for a single read region of the returned array
 ///             and of the lazy arrays built on it, as `(min, max)`, given as either a scalar `s`
 ///             (treated as `(s, s)`) or a 2-element `(min, max)` tuple of non-negative ints. It
@@ -1804,7 +1802,6 @@ pub fn compact<'py>(
         params,
         &[
             "block_shape",
-            "block_shape_fixed_dims",
             "block_size",
             "read_size",
             "codec",
@@ -1827,7 +1824,6 @@ pub(crate) struct ResolvedParams {
     /// Every key but `read_size`.
     pub(crate) params: CompactParams,
     pub(crate) read_size: Option<(u64, u64)>,
-    pub(crate) block_shape_fixed_dims: Option<Vec<bool>>,
 }
 
 /// Parses a `params` dict, raising `TypeError` on a key that is not in `allowed`.
@@ -1839,7 +1835,6 @@ pub(crate) fn resolve_array_params(
     let mut resolved = ResolvedParams {
         params: CompactParams::default(),
         read_size: None,
-        block_shape_fixed_dims: None,
     };
     let Some(kwargs) = params else {
         return Ok(resolved);
@@ -1877,7 +1872,6 @@ pub(crate) fn resolve_array_params(
         };
     }
     let block_shape = extract_arg!("block_shape", Vec<u32>)?;
-    let block_shape_fixed_dims = extract_arg!("block_shape_fixed_dims", Vec<bool>)?;
     let block_size = extract_arg!("block_size", u64)?;
     let read_size = extract_arg!("read_size", ItemOrTuple<u64>)?;
     let codec = extract_arg!("codec", String)?;
@@ -1888,12 +1882,6 @@ pub(crate) fn resolve_array_params(
     if let Some(block_shape) = block_shape {
         params = params.block_shape(&block_shape).into_py_result()?;
     }
-    if let Some(block_shape_fixed_dims) = &block_shape_fixed_dims {
-        params = params
-            .block_shape_fixed_dims(block_shape_fixed_dims)
-            .into_py_result()?;
-    }
-    resolved.block_shape_fixed_dims = block_shape_fixed_dims;
     if let Some(block_size) = block_size {
         params = params.block_size(block_size);
     }

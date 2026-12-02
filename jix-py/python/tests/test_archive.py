@@ -492,13 +492,12 @@ def test_pickle_format():
 
 def test_pickle_keeps_params():
     a = jix.compact(np.zeros((8, 8), np.float32), params={"block_shape": [4, 8], "read_size": (64, 128)})
-    buf = io.BytesIO()
-    jix.write_array(a, buf)
-    buf.seek(0)
-    a2 = jix.read_array(buf, params={"block_shape_fixed_dims": [True, False], "read_size": 32})
+    # Broadcasting unfixes the broadcast dim of the block shape
+    row = jix.compact(np.zeros((1, 8), np.float32), params={"block_shape": [1, 8]})
+    a2 = jix.compact(row.broadcast((8, 8)), params={"read_size": 32})
     for arr, params in [
         (a, {"block_shape_fixed_dims": [True, True], "read_size": (64, 128)}),
-        (a2, {"block_shape_fixed_dims": [True, False], "read_size": (32, 32)}),
+        (a2, {"block_shape_fixed_dims": [False, True], "read_size": (32, 32)}),
     ]:
         assert arr.__reduce__()[1][2][1] == params
         assert pickle.loads(pickle.dumps(arr)).__reduce__()[1][2][1] == params
