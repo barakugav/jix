@@ -150,7 +150,7 @@ where
     fn read_data_uncached<'a>(
         &'a self,
         index: &Index<'_>,
-        context: &ReadContext,
+        context: &Context,
         out: OutBuf<'_, 'a>,
     ) -> Result<()> {
         check_out_buf(&out, self.shape(), index, self.dtype().itemsize() as usize)?;
@@ -345,7 +345,7 @@ where
     fn read_data<'a>(
         &'a self,
         index: &Index<'_>,
-        context: &ReadContext,
+        context: &Context,
         out: OutBuf<'_, 'a>,
     ) -> Result<()> {
         context.read_cached(self.cache_id, index, self.dtype(), out, |out| {
@@ -357,7 +357,7 @@ where
     fn read_as_elementwise_pipeline<'a, T>(
         &'a self,
         index: &Index<'_>,
-        context: &ReadContext,
+        context: &Context,
     ) -> Result<impl ElementwisePipeline<T> + use<'a, T, SC, SX, SY>>
     where
         T: Dtyped,
@@ -481,7 +481,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::Select;
-    use crate::ReadContext;
+    use crate::Context;
     use crate::array::Array;
     use crate::dtype::Dtyped;
     use crate::scalar::bool8;
@@ -893,7 +893,7 @@ mod tests {
             Array::compact_ndarray_with(x, params()).unwrap(),
             Array::compact_ndarray_with(y, params()).unwrap(),
         );
-        let ctx = ReadContext::new_for_array(&view).unwrap();
+        let ctx = Context::new_for_array(&view).unwrap();
         let storage = view.into_storage();
 
         // Destination byte strides: `inner_gap` slots on the innermost dim, propagated outward so

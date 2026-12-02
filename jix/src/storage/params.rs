@@ -54,20 +54,20 @@ impl Default for ReadSize {
 
 /// Parameters controlling how reads are performed, independent of how the data was written.
 ///
-/// A [`ReadContext`](crate::ReadContext) holds the params its reads use. An array holds the params
+/// A [`Context`](crate::Context) holds the params its reads use. An array holds the params
 /// that its reads without a context use, see [`Array::read_params`]; set them on a compact or plain
 /// array with [`Array::read_params_mut`], and the lazy views built on it inherit them.
 ///
 /// # Examples
 ///
 /// ```
-/// use jix::{Array, ReadContext};
+/// use jix::{Array, Context};
 ///
 /// let mut a = Array::plain_ndarray(ndarray::Array1::<i32>::zeros(100))?;
 /// a.read_params_mut().set_read_size((64, 128));
 ///
 /// // new_for_array() starts from the read params of the array, and can override them.
-/// let mut context = ReadContext::new_for_array(&a)?;
+/// let mut context = Context::new_for_array(&a)?;
 /// assert_eq!(context.read_params().read_size(), (64, 128));
 /// context.read_params_mut().set_read_size((16, 32));
 /// # Ok::<(), jix::Error>(())

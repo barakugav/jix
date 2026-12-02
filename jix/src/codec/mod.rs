@@ -8,7 +8,7 @@ pub use filter::*;
 mod bit_shuffle;
 mod byte_shuffle;
 
-use crate::ReadContext;
+use crate::Context;
 use crate::dtype::{Alignment, Dtype};
 #[allow(unused_imports)]
 use crate::error::{Result, ensure, error};
@@ -216,14 +216,14 @@ pub(crate) struct DecoderCodecConfig {
 }
 
 pub(crate) struct Decoder<'a> {
-    context: &'a ReadContext,
+    context: &'a Context,
 
     dtype: &'a Dtype,
     filters: &'a [Filter],
 }
 impl<'a> Decoder<'a> {
     #[inline]
-    pub(crate) fn new(context: &'a ReadContext, config: &'a DecoderCodecConfig) -> Self {
+    pub(crate) fn new(context: &'a Context, config: &'a DecoderCodecConfig) -> Self {
         Self {
             context,
             dtype: &config.dtype,
@@ -323,7 +323,7 @@ mod tests {
     #[cfg_attr(miri, ignore)] // the miri stand-in for zstd needs equal lengths
     fn a_short_decode_errors_before_the_filters_touch_dst() {
         let src = zstd::bulk::compress(&[1u8; 8], 3).unwrap();
-        let ctx = ReadContext::default();
+        let ctx = Context::default();
         for nfilters in [0, 1, 3] {
             let config = DecoderCodecConfig {
                 codec: Codec::Zstd,

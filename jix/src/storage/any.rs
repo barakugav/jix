@@ -9,7 +9,7 @@ use crate::element_type::check_element_type;
 use crate::error::Result;
 use crate::storage::params::ArraySpecOwned;
 use crate::storage::{ArraySpec, ArrayStorageInfo, Index, OutBuf};
-use crate::{DimDyn, Dimension, ElementType, ReadContext, StorageBase, TypeDyn};
+use crate::{Context, DimDyn, Dimension, ElementType, StorageBase, TypeDyn};
 
 /// A type-erased storage: any storage behind a reference-counted pointer, with reads forwarded to
 /// it dynamically.
@@ -166,7 +166,7 @@ impl<ET: ElementType> StorageBase for StorageAny<ET> {
     fn read_data<'a>(
         &'a self,
         index: &Index<'_>,
-        context: &ReadContext,
+        context: &Context,
         out: OutBuf<'_, 'a>,
     ) -> Result<()> {
         self.storage().read_data(index, context, out)

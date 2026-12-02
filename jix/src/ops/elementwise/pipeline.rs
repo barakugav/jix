@@ -15,7 +15,7 @@ use crate::util::{
     PtrMutNoalias, PtrNoalias, REQUIRE_ALIGNED, array_from_fn_inline, const_min,
     default_strides_slice, fill_contiguous, prev_power_of_two, strided_span_bytes,
 };
-use crate::{DimArray, DimIdx, ReadContext, dim_arr};
+use crate::{Context, DimArray, DimIdx, dim_arr};
 
 /// A lazy pipeline of element-wise operations over a rectangular region.
 ///
@@ -61,12 +61,7 @@ pub(crate) trait ElementwisePipelineImpl<T> {
     ) -> [T; N];
 
     #[inline(always)]
-    fn to_buf(
-        &mut self,
-        index: &Index<'_>,
-        context: &ReadContext,
-        out: OutBuf<'_, '_>,
-    ) -> Result<()>
+    fn to_buf(&mut self, index: &Index<'_>, context: &Context, out: OutBuf<'_, '_>) -> Result<()>
     where
         T: Dtyped,
         Self: Sized,
@@ -83,7 +78,7 @@ pub(crate) trait ElementwisePipelineImpl<T> {
         let to_buf_fn = const {
             #[allow(clippy::type_complexity)]
             let mut to_buf_fn: Option<
-                fn(&Self, &Index<'_>, &mut StridedBuf<'_>, &ReadContext) -> Result<()>,
+                fn(&Self, &Index<'_>, &mut StridedBuf<'_>, &Context) -> Result<()>,
             > = None;
 
             if let Some(n_operands) = Self::N_OPERANDS {
@@ -129,7 +124,7 @@ fn to_buf_impl<T, const N_OPERANDS: usize>(
     pipeline: &impl ElementwisePipelineImpl<T>,
     index: &Index<'_>,
     out: &mut StridedBuf<'_>,
-    context: &ReadContext,
+    context: &Context,
 ) -> Result<()>
 where
     T: Dtyped,
@@ -168,7 +163,7 @@ fn to_buf_impl_dyn<T>(
     pipeline: &impl ElementwisePipelineImpl<T>,
     index: &Index<'_>,
     out: &mut StridedBuf<'_>,
-    context: &ReadContext,
+    context: &Context,
 ) -> Result<()>
 where
     T: Dtyped,
@@ -203,7 +198,7 @@ where
 fn to_buf_type_erased<const N_OPERANDS: usize>(
     operands: [&Operand<'_>; N_OPERANDS],
     index: &Index<'_>,
-    context: &ReadContext,
+    context: &Context,
     inner_loop: &InnerLoop<'_>,
 ) -> Result<()> {
     let strides = operands.map_inline_ref(|operand| operand.strides());
@@ -330,7 +325,7 @@ fn to_buf_type_erased<const N_OPERANDS: usize>(
 fn to_buf_type_erased_dyn(
     operands: &[&Operand<'_>],
     index: &Index<'_>,
-    context: &ReadContext,
+    context: &Context,
     inner_loop: &InnerLoop<'_>,
 ) -> Result<()> {
     let strides = operands
@@ -530,7 +525,7 @@ struct Staging {
 impl Staging {
     const BUFFER_SIZE: usize = 8192;
 
-    fn new(context: &ReadContext, dtype: &Dtype, chunk_len_max: usize) -> Self {
+    fn new(context: &Context, dtype: &Dtype, chunk_len_max: usize) -> Self {
         Self {
             buf: context.allocate_buf(chunk_len_max * dtype.itemsize() as usize, dtype.alignment()),
             copier: NdCopier::new(dtype),
@@ -835,7 +830,7 @@ impl<'a> Operand<'a> {
 
     /// Gives the input buffer back to `context`'s pool. The operand's pointers dangle from here on.
     #[inline]
-    fn return_buf_to(&self, context: &ReadContext) {
+    fn return_buf_to(&self, context: &Context) {
         self.current_ptr.set(std::ptr::null());
         ManuallyDrop::into_inner(self.buf.take()).return_to(&context.buffer_pool);
     }
@@ -914,7 +909,7 @@ fn materialize_pipeline_out_buf<'o, 'b, 's>(
     index: &Index<'_>,
     operands: &mut dyn Iterator<Item = &'s Operand<'s>>,
     output_dtype: &Dtype,
-    context: &ReadContext,
+    context: &Context,
     out: OutBuf<'o, 'b>,
 ) -> &'o mut StridedBuf<'b> {
     let slot = match out.0 {
@@ -1154,7 +1149,7 @@ mod tests {
             Array::plain_ndarray_ptr(rhs.ptr(), &shape_u64, &strides[2], T::DTYPE).unwrap()
         };
 
-        let context = ReadContext::default();
+        let context = Context::default();
         let start = vec![0; shape.len()];
         let index = Index::new(&start, shape).unwrap();
 
@@ -1550,7 +1545,7 @@ mod tests {
         S: StorageBase,
         T: Dtyped + std::fmt::Debug + PartialEq,
     {
-        let context = ReadContext::default();
+        let context = Context::default();
         let shape = index
             .iter()
             .map(|r| (r.end - r.start) as usize)
@@ -1608,7 +1603,7 @@ mod tests {
         S: StorageBase,
         T: Dtyped,
     {
-        let context = ReadContext::default();
+        let context = Context::default();
         let shape = index
             .iter()
             .map(|r| (r.end - r.start) as usize)
@@ -1637,7 +1632,7 @@ mod tests {
         fn declared<T, P: ElementwisePipelineImpl<T>>(_pipeline: &P) -> Option<usize> {
             P::N_OPERANDS
         }
-        let context = ReadContext::default();
+        let context = Context::default();
         let (start, size) = split_ranges(index);
         let pipeline = storage
             .read_as_elementwise_pipeline::<T>(&Index::new(&start, &size).unwrap(), &context)
@@ -1740,7 +1735,7 @@ mod tests {
 
         // Both operands point straight into the two ndarrays: nothing was copied, and the
         // permuted one contributes its remapped strides rather than a repacked buffer.
-        let context = ReadContext::default();
+        let context = Context::default();
         let (start, size) = split_ranges(&index);
         let pipeline = sum
             .storage
@@ -1773,7 +1768,7 @@ mod tests {
             .unwrap()
             .add(Array::compact_ndarray(&nd).unwrap());
         let index = full_index(sum.storage.shape());
-        let context = ReadContext::default();
+        let context = Context::default();
         let (start, size) = split_ranges(&index);
         assert!(
             sum.storage
@@ -1816,7 +1811,7 @@ mod tests {
         S: StorageBase,
         T: Dtyped,
     {
-        let context = ReadContext::default();
+        let context = Context::default();
         let shape = index
             .iter()
             .map(|r| (r.end - r.start) as usize)
@@ -1917,7 +1912,7 @@ mod tests {
         let shape = [4usize, 5];
         let strides = crate::util::default_strides_slice(&shape, itemsize);
         let mut dst = Bytes::new(20 * itemsize, 0);
-        let context = ReadContext::default();
+        let context = Context::default();
         {
             let mut out = unsafe {
                 StridedBuf::from_raw_parts_mut(dst.ptr_mut(), &shape, strides.as_ref(), itemsize)
@@ -2090,7 +2085,7 @@ mod tests {
         fn declared<T, P: ElementwisePipelineImpl<T>>(_pipeline: &P) -> usize {
             P::MAX_ITEMSIZE
         }
-        let context = ReadContext::default();
+        let context = Context::default();
         let (start, size) = split_ranges(index);
         let pipeline = storage
             .read_as_elementwise_pipeline::<T>(&Index::new(&start, &size).unwrap(), &context)

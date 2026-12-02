@@ -4,7 +4,7 @@ use crate::ops::{ElementwisePipeline, OperandTyped};
 use crate::storage::{
     ArraySpec, ArrayStorageInfo, CompactView, Index, OutBuf, PlainView, StridedBuf,
 };
-use crate::{ElementType, ReadContext, TypeDyn};
+use crate::{Context, ElementType, TypeDyn};
 
 mod sealed {
     /// Seals [`StorageBase`](super::StorageBase).
@@ -83,7 +83,7 @@ pub trait StorageBase: sealed::ArrayStorageImpl {
     ///
     /// - `index` - a start and a size per dimension, one per dimension of `self.shape()`.
     ///   The region must be within the array shape bounds; an [`Index`] is never empty.
-    /// - `context` - read context carrying reusable buffers and decoder state.
+    /// - `context` - context carrying reusable buffers and decoder state.
     /// - `out` - the destination, as described above.
     ///
     /// # Alignment
@@ -94,7 +94,7 @@ pub trait StorageBase: sealed::ArrayStorageImpl {
     fn read_data<'a>(
         &'a self,
         index: &Index<'_>,
-        context: &ReadContext,
+        context: &Context,
         out: OutBuf<'_, 'a>,
     ) -> Result<()>;
 
@@ -114,7 +114,7 @@ pub trait StorageBase: sealed::ArrayStorageImpl {
     fn read_as_elementwise_pipeline<'a, T>(
         &'a self,
         index: &Index<'_>,
-        context: &ReadContext,
+        context: &Context,
     ) -> Result<impl ElementwisePipeline<T> + use<'a, T, Self>>
     where
         T: Dtyped,
@@ -200,7 +200,7 @@ pub(crate) trait ArrayStorageExt: StorageBase {
     fn read_data_pull<'a>(
         &'a self,
         index: &Index<'_>,
-        context: &ReadContext,
+        context: &Context,
     ) -> Result<StridedBuf<'a>> {
         let mut slot = None;
         self.read_data_pull_in(index, context, &mut slot)?;
@@ -211,7 +211,7 @@ pub(crate) trait ArrayStorageExt: StorageBase {
     fn read_data_pull_in<'s, 'a>(
         &'a self,
         index: &Index<'_>,
-        context: &ReadContext,
+        context: &Context,
         slot: &'s mut Option<StridedBuf<'a>>,
     ) -> Result<&'s mut StridedBuf<'a>> {
         self.read_data(index, context, OutBuf::pull(slot))?;
@@ -224,7 +224,7 @@ pub(crate) trait ArrayStorageExt: StorageBase {
     fn read_data_push<'a>(
         &'a self,
         index: &Index<'_>,
-        context: &ReadContext,
+        context: &Context,
         out: &mut StridedBuf<'a>,
     ) -> Result<()> {
         self.read_data(index, context, OutBuf::push(out))

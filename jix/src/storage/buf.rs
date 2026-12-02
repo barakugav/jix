@@ -8,7 +8,7 @@ use crate::util::{
     DimArray, NdCopier, PtrMutNoalias, PtrNoalias, SliceExt, default_strides_slice, dim_arr,
     strided_span_bytes, strides_for_layout_order,
 };
-use crate::{DimDyn, DimIdx, ReadContext, StorageBase};
+use crate::{Context, DimDyn, DimIdx, StorageBase};
 
 /// A borrowed, strided view over a region of array bytes - the value produced and consumed by
 /// [`StorageBase::read_data`](crate::StorageBase::read_data).
@@ -454,7 +454,7 @@ pub(crate) fn check_out_buf_impl(
 
 #[inline]
 pub(crate) fn alloc_out_buf(
-    context: &ReadContext,
+    context: &Context,
     shape: &[usize],
     dtype: &Dtype,
     layout_order: &[DimIdx],
@@ -496,7 +496,7 @@ impl<'s, 'a> OutBuf<'s, 'a> {
     #[inline]
     pub(crate) fn materialize(
         self,
-        context: &ReadContext,
+        context: &Context,
         shape: &[usize],
         dtype: &Dtype,
         layout_order: &[DimIdx],
@@ -515,7 +515,7 @@ impl<'s, 'a> OutBuf<'s, 'a> {
         data: StridedBuf<'a>,
         index: &Index<'_>,
         dtype: &Dtype,
-        context: &ReadContext,
+        context: &Context,
     ) -> Result<()> {
         match self.0 {
             OutBufInner::Pull(slot) => _ = write_out_buf_slot(slot, data),
@@ -568,7 +568,7 @@ pub(crate) fn write_out_buf_slot<'a, 'b>(
 pub(crate) unsafe fn read_data_and_map_strides<'a>(
     inner: &'a impl StorageBase,
     inner_index: &Index<'_>,
-    context: &ReadContext,
+    context: &Context,
     out: OutBuf<'_, 'a>,
     inner2outer_strides_fn: impl FnOnce(&[usize]) -> DimArray<usize>,
     outer2inner_strides_fn: impl FnOnce(&[usize]) -> DimArray<usize>,

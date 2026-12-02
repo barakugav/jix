@@ -402,7 +402,7 @@ mod array;
 pub use array::Array;
 
 mod context;
-pub use context::ReadContext;
+pub use context::Context;
 
 pub(crate) mod codec;
 

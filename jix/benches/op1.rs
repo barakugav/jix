@@ -3,7 +3,7 @@ mod common;
 use std::ops::Neg;
 
 use criterion::{BenchmarkGroup, Criterion, criterion_group, criterion_main};
-use jix::{Array, ReadContext, Storage};
+use jix::{Array, Context, Storage};
 use ndarray::Ix2;
 
 use crate::common::{Profile, create_data};
@@ -58,7 +58,7 @@ fn bench_op1_plain_transposed(c: &mut Criterion) {
 
             let index = neg.shape().iter().map(|&n| 0..n).collect::<Vec<_>>();
             let nitems = neg.shape().iter().product::<u64>() as usize;
-            let ctx = ReadContext::new_for_array(&neg).unwrap();
+            let ctx = Context::new_for_array(&neg).unwrap();
 
             let id = format!("{shape:?} output_transpose={output_transpose}");
             group.bench_function(&id, |b| {

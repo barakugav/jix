@@ -13,27 +13,27 @@ use crate::{Array, DimDyn, StorageBase};
 
 /// A context with reusable buffers and a long-lived decoder instance.
 ///
-/// Pass one `ReadContext` to many successive reads (the `to_buf_*` methods of [`Array`] take one):
+/// Pass one `Context` to many successive reads (the `to_buf_*` methods of [`Array`] take one):
 /// it saves allocating scratch buffers on every read, a cost that matters most for small reads.
 /// Reads without one, and the other read methods, create one per call with the read parameters of
-/// the array, borrowing the decompressor of the current thread (see [`ReadContext::thread_ctx`]).
+/// the array, borrowing the decompressor of the current thread (see [`Context::thread_ctx`]).
 /// The read parameters of a context override the ones of the array.
 ///
-/// `ReadContext` is `!Sync`: for concurrent reads, create one per thread.
+/// `Context` is `!Sync`: for concurrent reads, create one per thread.
 ///
-/// # Obtaining a `ReadContext`
+/// # Obtaining a `Context`
 ///
-/// The preferred way is [`ReadContext::new_for_array`], which picks up the read parameters of the
+/// The preferred way is [`Context::new_for_array`], which picks up the read parameters of the
 /// array, such as its read size (see [`ReadParams`]):
 ///
 /// ```
-/// use jix::{Array, ReadContext};
+/// use jix::{Array, Context};
 /// use ndarray::array;
 ///
 /// let za = Array::compact_ndarray(&array![1i32, 2, 3, 4])?;
 ///
 /// // new_for_array() takes the read size of the array.
-/// let ctx = ReadContext::new_for_array(&za)?;
+/// let ctx = Context::new_for_array(&za)?;
 /// // Reuse it, and its scratch buffers, for many reads.
 /// for start in 0..3 {
 ///     let mut out = [0u8; 8];
@@ -43,23 +43,23 @@ use crate::{Array, DimDyn, StorageBase};
 /// # Ok::<(), jix::Error>(())
 /// ```
 ///
-/// A context made by [`new`](ReadContext::new), [`new_for_array`](ReadContext::new_for_array) or
-/// [`default`](ReadContext::default) creates its own decompressor on its first block read, and
-/// keeps it until dropped. [`ReadContext::thread_ctx`] borrows the one of the current thread
+/// A context made by [`new`](Context::new), [`new_for_array`](Context::new_for_array) or
+/// [`default`](Context::default) creates its own decompressor on its first block read, and
+/// keeps it until dropped. [`Context::thread_ctx`] borrows the one of the current thread
 /// instead.
 ///
-/// `ReadContext::default()` creates a context independent of any array:
+/// `Context::default()` creates a context independent of any array:
 /// ```
-/// use jix::{Array, ReadContext};
+/// use jix::{Array, Context};
 /// use ndarray::array;
 ///
 /// let za = Array::compact_ndarray(&array![42i32, 17, 6, 99, 51])?;
 /// let mut out = [0u8; 4];
-/// za.to_buf_slice(&[2..3], &mut out, Some(&ReadContext::default()))?;
+/// za.to_buf_slice(&[2..3], &mut out, Some(&Context::default()))?;
 /// assert_eq!(out, [6, 0, 0, 0]);
 /// # Ok::<(), jix::Error>(())
 /// ```
-pub struct ReadContext {
+pub struct Context {
     pub(crate) decompressor: RefCell<Option<zstd::bulk::Decompressor<'static>>>,
     pub(crate) buffer_pool: BufferPool,
 
@@ -72,15 +72,15 @@ pub struct ReadContext {
     #[allow(clippy::vec_box)]
     temp_cache_maps: RefCell<Vec<Box<CacheMap>>>,
 
-    params: ReadParams,
+    read_params: ReadParams,
 }
 
-impl ReadContext {
-    /// Creates a new `ReadContext` configured with the given read parameters.
+impl Context {
+    /// Creates a new `Context` configured with the given read parameters.
     ///
-    /// Prefer [`ReadContext::new_for_array`] over calling this directly - it uses the read
+    /// Prefer [`Context::new_for_array`] over calling this directly - it uses the read
     /// parameters of the array.
-    pub fn new(params: ReadParams) -> Result<Self> {
+    pub fn new(read_params: ReadParams) -> Result<Self> {
         Ok(Self {
             decompressor: RefCell::new(None),
             buffer_pool: BufferPool::new(),
@@ -89,17 +89,17 @@ impl ReadContext {
             is_cache_enabled: Cell::new(false),
             temp_cache_maps: RefCell::new(Vec::new()),
 
-            params,
+            read_params,
         })
     }
 
-    /// Creates a new `ReadContext` with the [read parameters](Array::read_params) of `array`,
+    /// Creates a new `Context` with the [read parameters](Array::read_params) of `array`,
     /// e.g. its read size.
     pub fn new_for_array(array: &Array<impl StorageBase>) -> Result<Self> {
         Self::new(array.read_params().clone())
     }
 
-    /// A read context with the default read parameters, borrowing the decompressor of the current
+    /// A context with the default read parameters, borrowing the decompressor of the current
     /// thread until the returned handle is dropped.
     ///
     /// The read methods of [`Array`] create one like it, with the read parameters of the array,
@@ -110,42 +110,42 @@ impl ReadContext {
     /// Pass the handle to many reads to also reuse its scratch buffers, without creating a second
     /// decompressor. While it is alive, the other reads of the thread find no decompressor to
     /// borrow and create their own.
-    pub fn thread_ctx() -> impl AsRef<ReadContext> {
+    pub fn thread_ctx() -> impl AsRef<Context> {
         Self::thread_ctx_with(&ReadParams::default()).unwrap()
     }
 
-    /// A read context with `params`, borrowing the decompressor of the current thread until the
+    /// A context with `params`, borrowing the decompressor of the current thread until the
     /// returned handle is dropped.
     #[inline]
-    pub(crate) fn thread_ctx_with(params: &ReadParams) -> Result<impl AsRef<ReadContext> + use<>> {
+    pub(crate) fn thread_ctx_with(params: &ReadParams) -> Result<impl AsRef<Context> + use<>> {
         let decompressor = THREAD_CTX
             .try_with(|state| state.decompressor.take())
             .ok()
             .flatten();
-        let context = ReadContext::new(params.clone())?;
+        let context = Context::new(params.clone())?;
         context.decompressor.replace(decompressor);
         Ok(ThreadCtx(context))
     }
 
     /// The read parameters of the reads using this context, e.g. the read size.
     ///
-    /// [`ReadContext::new_for_array`] starts from the array's
-    /// [`read_params`](crate::Array::read_params), [`ReadContext::default()`] from the default
+    /// [`Context::new_for_array`] starts from the array's
+    /// [`read_params`](crate::Array::read_params), [`Context::default()`] from the default
     /// ones.
     #[inline]
     pub fn read_params(&self) -> &ReadParams {
-        &self.params
+        &self.read_params
     }
 
     /// Mutable access to the read parameters, see [`read_params`](Self::read_params).
     #[inline]
     pub fn read_params_mut(&mut self) -> &mut ReadParams {
-        &mut self.params
+        &mut self.read_params
     }
 
     #[inline]
     pub(crate) fn read_size(&self) -> ReadSize {
-        self.params.read_size
+        self.read_params.read_size
     }
 
     #[inline]
@@ -170,10 +170,10 @@ impl ReadContext {
 }
 const _: fn() = || {
     fn assert_send<T: Send>() {}
-    assert_send::<ReadContext>();
+    assert_send::<Context>();
 };
 
-impl Default for ReadContext {
+impl Default for Context {
     fn default() -> Self {
         Self::new(ReadParams::default()).unwrap()
     }
@@ -187,10 +187,10 @@ thread_local! {
         decompressor: Cell::new(None),
     } };
 }
-struct ThreadCtx(ReadContext);
-impl AsRef<ReadContext> for ThreadCtx {
+struct ThreadCtx(Context);
+impl AsRef<Context> for ThreadCtx {
     #[inline]
-    fn as_ref(&self) -> &ReadContext {
+    fn as_ref(&self) -> &Context {
         &self.0
     }
 }
@@ -222,12 +222,12 @@ pub(crate) struct CacheScope {
 }
 impl CacheScope {
     #[inline]
-    pub(crate) fn enter<'a>(&self, context: &'a ReadContext) -> CacheScopeGuard<'a> {
+    pub(crate) fn enter<'a>(&self, context: &'a Context) -> CacheScopeGuard<'a> {
         context.cache_scope(&self.arrays_to_cache)
     }
 }
 pub(crate) struct CacheScopeGuard<'a> {
-    context: &'a ReadContext,
+    context: &'a Context,
     /// The read cache of the enclosing scope, hidden from the reads in the scope and restored when
     /// it ends. `None` if the scope changes nothing, as neither it nor the enclosing scope uses
     /// the read cache.
@@ -243,7 +243,7 @@ impl Drop for CacheScopeGuard<'_> {
     }
 }
 
-impl ReadContext {
+impl Context {
     /// Read the region `index` of the storage `id` into `out` with `read`, through the read cache
     /// if `id` is one of the arrays to cache of the current cache scope.
     #[inline(always)]
@@ -389,7 +389,7 @@ impl ReadContext {
 
 pub(crate) mod tests {
     #[allow(unused)]
-    pub(crate) fn context_read_cache_len(context: &super::ReadContext) -> usize {
+    pub(crate) fn context_read_cache_len(context: &super::Context) -> usize {
         match &*context.read_cache.borrow() {
             Some(cache) => cache.map.keys().count(),
             None => 0,
@@ -401,22 +401,22 @@ pub(crate) mod tests {
 mod thread_ctx_tests {
     use super::THREAD_CTX;
     use crate::storage::ReadParams;
-    use crate::{Array, ReadContext};
+    use crate::{Array, Context};
 
     #[test]
     fn contexts_take_the_read_params() {
         let mut a = Array::plain_ndarray(ndarray::Array1::<i32>::zeros(100)).unwrap();
         a.read_params_mut().set_read_size((64, 128));
 
-        let context = ReadContext::thread_ctx_with(a.read_params()).unwrap();
+        let context = Context::thread_ctx_with(a.read_params()).unwrap();
         assert_eq!(context.as_ref().read_params(), a.read_params());
         assert_eq!(
-            ReadContext::thread_ctx().as_ref().read_params(),
+            Context::thread_ctx().as_ref().read_params(),
             &ReadParams::default()
         );
-        assert_eq!(ReadContext::default().read_params(), &ReadParams::default());
+        assert_eq!(Context::default().read_params(), &ReadParams::default());
 
-        let mut context = ReadContext::new_for_array(&a).unwrap();
+        let mut context = Context::new_for_array(&a).unwrap();
         assert_eq!(context.read_params(), a.read_params());
         context.read_params_mut().set_read_size((16, 32));
         assert_eq!(context.read_params().read_size(), (16, 32));
@@ -440,11 +440,11 @@ mod thread_ctx_tests {
         a.to_ndarray::<ndarray::Ix1>().unwrap();
         assert!(has_thread_decompressor());
         {
-            let context = ReadContext::thread_ctx();
+            let context = Context::thread_ctx();
             assert!(!has_thread_decompressor());
             assert!(context.as_ref().decompressor.borrow().is_some());
             // A nested context finds none to borrow, and keeps the thread's when it is dropped.
-            let inner = ReadContext::thread_ctx();
+            let inner = Context::thread_ctx();
             assert!(inner.as_ref().decompressor.borrow().is_none());
         }
         assert!(has_thread_decompressor());

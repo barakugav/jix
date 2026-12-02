@@ -80,7 +80,7 @@ use std::sync::Arc;
 use crate::dtype::{Dtype, Dtyped};
 use crate::error::Result;
 use crate::ops::ElementwisePipeline;
-use crate::{ElementType, ReadContext, TypeDyn};
+use crate::{Context, ElementType, TypeDyn};
 
 macro_rules! impl_array_storage_smart_ptr {
     (<$($gen:tt),*>, $Ptr:ty) => {
@@ -97,7 +97,7 @@ macro_rules! impl_array_storage_smart_ptr {
             fn read_data<'a>(
                 &'a self,
                 index: &crate::storage::Index<'_>,
-                context: &crate::ReadContext,
+                context: &crate::Context,
                 out: OutBuf<'_, 'a>,
             ) -> crate::error::Result<()> {
                 (**self).read_data(index, context, out)
@@ -108,7 +108,7 @@ macro_rules! impl_array_storage_smart_ptr {
             fn read_as_elementwise_pipeline<'a, T>(
                 &'a self,
                 index: &crate::storage::Index<'_>,
-                context: &crate::ReadContext,
+                context: &crate::Context,
             ) -> crate::error::Result<impl ElementwisePipeline<T> + use<'a, T, S>>
             where
                 T: Dtyped,
@@ -167,7 +167,7 @@ impl StorageBase for &dyn StorageBase {
     fn read_data<'a>(
         &'a self,
         index: &Index<'_>,
-        context: &ReadContext,
+        context: &Context,
         out: OutBuf<'_, 'a>,
     ) -> Result<()> {
         (**self).read_data(index, context, out)
@@ -210,7 +210,7 @@ macro_rules! impl_array_storage_forward {
         fn read_data<'rd>(
             &'rd self,
             index: &crate::storage::Index<'_>,
-            context: &crate::ReadContext,
+            context: &crate::Context,
             out: crate::storage::OutBuf<'_, 'rd>,
         ) -> crate::error::Result<()> {
             self.0.read_data(index, context, out)
@@ -221,7 +221,7 @@ macro_rules! impl_array_storage_forward {
         fn read_as_elementwise_pipeline<$lifetime, $T>(
             &$lifetime self,
             index: &crate::storage::Index<'_>,
-            context: &crate::ReadContext,
+            context: &crate::Context,
         ) -> crate::error::Result<impl crate::ops::ElementwisePipeline<$T> + use<$lifetime, $T, $($generics),*>>
         where
             $T: crate::dtype::Dtyped,

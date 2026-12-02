@@ -6,7 +6,7 @@ use crate::dtype::Dtype;
 use crate::element_type::check_element_type;
 use crate::error::{Result, ensure, error};
 use crate::util::{SendSyncPtr, Unaligned};
-use crate::{ElementType, ReadContext};
+use crate::{Context, ElementType};
 
 const _: () = const {
     assert!(
@@ -190,19 +190,14 @@ where
     /// - `block_idx` - zero-based block index in `0..(nitems / block_size)`.
     ///   **Panics** if out of range.
     /// - `buf` - destination buffer. Must be exactly `block_size * dtype.itemsize()` bytes.
-    /// - `context` - read context carrying reusable buffers and decoder state.
+    /// - `context` - context carrying reusable buffers and decoder state.
     ///
     /// # Errors
     ///
     /// Returns `InvalidBufferSize` if `buf` has the wrong length, and `InvalidArchive` if the
     /// block lies outside `block_data`. Propagates any codec error.
     #[inline]
-    pub(crate) fn read_block(
-        &self,
-        block_idx: u64,
-        buf: &mut [u8],
-        context: &ReadContext,
-    ) -> Result<()>
+    pub(crate) fn read_block(&self, block_idx: u64, buf: &mut [u8], context: &Context) -> Result<()>
     where
         ET: ElementType,
     {
@@ -510,7 +505,7 @@ impl BlockTableStorage for Mmap {
 #[cfg(test)]
 mod tests {
     use super::{BlockSize, BlockTable};
-    use crate::ReadContext;
+    use crate::Context;
     use crate::codec::EncoderParams;
     use crate::dtype::Dtyped;
     use crate::error::Result;
@@ -518,11 +513,7 @@ mod tests {
     use crate::storage::block::{BlockTableStorage, Owned};
     use crate::util::{AlignedBytes, cast_slice};
 
-    fn decode_block<S, ET>(
-        table: &BlockTable<S, ET>,
-        idx: usize,
-        context: &mut ReadContext,
-    ) -> Vec<u8>
+    fn decode_block<S, ET>(table: &BlockTable<S, ET>, idx: usize, context: &mut Context) -> Vec<u8>
     where
         S: BlockTableStorage,
         ET: ElementType,
@@ -555,7 +546,7 @@ mod tests {
         let table = build_from_items(&items, 8, &EncoderParams::default()).unwrap();
         assert_eq!(table.nblocks(), 1);
         assert_eq!(table.nitems, 8);
-        let mut context = ReadContext::default();
+        let mut context = Context::default();
         assert_eq!(decode_block(&table, 0, &mut context), items);
     }
 
@@ -565,7 +556,7 @@ mod tests {
         let table = build_from_items(&items, 4, &EncoderParams::default()).unwrap();
         assert_eq!(table.nblocks(), 3);
         assert_eq!(table.nitems, 12);
-        let mut context = ReadContext::default();
+        let mut context = Context::default();
         assert_eq!(decode_block(&table, 0, &mut context), items[0..4]);
         assert_eq!(decode_block(&table, 1, &mut context), items[4..8]);
         assert_eq!(decode_block(&table, 2, &mut context), items[8..12]);
@@ -587,7 +578,7 @@ mod tests {
         let table = build_from_items(&items, 2, &EncoderParams::default()).unwrap();
         assert_eq!(table.nblocks(), 2);
         assert_eq!(table.nitems, 4);
-        let mut context = ReadContext::default();
+        let mut context = Context::default();
         assert_eq!(decode_block(&table, 0, &mut context), unsafe {
             cast_slice::<u32, u8>(&items[0..2])
         });
@@ -606,10 +597,7 @@ mod tests {
         let bad = bad.unwrap();
         assert!(bad.block_bytes(0).is_err());
         let mut buf = [0u8; 4];
-        assert!(
-            bad.read_block(0, &mut buf, &ReadContext::default())
-                .is_err()
-        );
+        assert!(bad.read_block(0, &mut buf, &Context::default()).is_err());
     }
 
     #[test]
@@ -630,7 +618,7 @@ mod tests {
         let shuffled = BlockTable::<super::View<'_>, u8>::new(&data, &locs, 3, 4, config);
 
         let owned = shuffled.unwrap().to_owned().unwrap();
-        let mut context = ReadContext::default();
+        let mut context = Context::default();
         let mut offset = 0;
         for i in 0..3 {
             assert_eq!(owned.block_location(i).0, offset);
@@ -670,7 +658,7 @@ mod tests {
         T: Dtyped,
         S: BlockTableStorage,
     {
-        let context = ReadContext::default();
+        let context = Context::default();
         let block_bytes = storage.block_size as usize * storage.dtype().itemsize() as usize;
         let mut buf =
             AlignedBytes::with_capacity_exact(T::DTYPE.alignment().as_usize(), block_bytes);
@@ -715,7 +703,7 @@ mod tests {
         let items: Vec<u8> = (0..4).collect();
         let s = make_storage(&items, 4, &EncoderParams::default());
         let mut buf = vec![0u8; 3]; // one byte short
-        let context = ReadContext::default();
+        let context = Context::default();
         assert!(s.read_block(0, &mut buf, &context).is_err());
     }
 }

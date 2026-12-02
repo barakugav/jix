@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use fastrand::Rng;
-use jix::{Array, ReadContext, StorageBase};
+use jix::{Array, Context, StorageBase};
 use ndarray::Ix2;
 
 use crate::common::{create_compact, create_ndarray};
@@ -14,7 +14,7 @@ use crate::common::{create_compact, create_ndarray};
 fn to_ndarray_sub_ctx(
     array: &Array<impl StorageBase>,
     region: &[Range<u64>; 2],
-    ctx: &ReadContext,
+    ctx: &Context,
 ) -> ndarray::Array2<i32> {
     let shape = region
         .clone()
@@ -110,7 +110,7 @@ fn bench_compact_read_region(c: &mut Criterion) {
                         shuffled
                     });
 
-                    let ctx = ReadContext::new_for_array(&array).unwrap();
+                    let ctx = Context::new_for_array(&array).unwrap();
                     b.iter_batched(
                         || {
                             let region = region_iter.next().unwrap();
@@ -226,7 +226,7 @@ fn bench_plain_read(c: &mut Criterion) {
     let mut run_buf_nocopy = true;
     for &(shape, nregions) in configs {
         let array = Array::plain_ndarray(create_ndarray(&shape, &mut rng)).unwrap();
-        let ctx = ReadContext::new_for_array(&array).unwrap();
+        let ctx = Context::new_for_array(&array).unwrap();
 
         let mut group = c.benchmark_group(format!("plain_read_tiny {shape:?}"));
         for read_shape in read_shapes {

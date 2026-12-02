@@ -16,7 +16,7 @@ use crate::util::iter::NdIter;
 use crate::util::{
     advise_huge_pages, calc_block_end, cast_slice_mut, default_strides_slice, dim_arr,
 };
-use crate::{Dim, DimDyn, Dimension, NDIM_MAX, PlainArray, ReadContext, Storage, StorageBase};
+use crate::{Context, Dim, DimDyn, Dimension, NDIM_MAX, PlainArray, Storage, StorageBase};
 
 impl<S: StorageBase> Array<S> {
     /// Read the entire array into a new heap-allocated [`ndarray::Array`].
@@ -108,9 +108,9 @@ impl<S: StorageBase> Array<S> {
     /// scramble the mapping such that a small output range still touches many input blocks;
     /// materialize with [`compact`](Array::compact) before iterating sub-regions to avoid this.
     ///
-    /// # `ReadContext` reuse
+    /// # `Context` reuse
     ///
-    /// Each call reads with a [`ReadContext`] of its own, whose scratch buffers are allocated
+    /// Each call reads with a [`Context`] of its own, whose scratch buffers are allocated
     /// new (the decompressor is kept per thread). For many small reads, read into buffers of
     /// your own with [`to_buf_slice`](Array::to_buf_slice) or
     /// [`to_buf_strided_into`](Array::to_buf_strided_into), passing them one shared context.
@@ -242,9 +242,9 @@ impl<S: StorageBase> Array<S> {
     ///
     /// - `index` - one half-open range (`start..end`) per dimension, within the array bounds.
     /// - `buf` - the destination.
-    /// - `context` - read context carrying reusable buffers, decoder state and the read size.
+    /// - `context` - context carrying reusable buffers, decoder state and the read size.
     ///   `None` creates one for this call, with the read parameters of the array; pass the same one
-    ///   to many reads to reuse its buffers (see [`ReadContext`]).
+    ///   to many reads to reuse its buffers (see [`Context`]).
     ///
     /// # Errors
     ///
@@ -261,12 +261,12 @@ impl<S: StorageBase> Array<S> {
     /// # Examples
     ///
     /// ```
-    /// use jix::{Array, ReadContext};
+    /// use jix::{Array, Context};
     /// use ndarray::array;
     ///
     /// let a = Array::compact_ndarray(&array![[1i32, 2, 3], [4, 5, 6], [7, 8, 9]])?;
     ///
-    /// let context = ReadContext::new_for_array(&a)?;
+    /// let context = Context::new_for_array(&a)?;
     /// let mut buf = vec![0u32; 4];
     /// {
     ///     let buf =
@@ -281,7 +281,7 @@ impl<S: StorageBase> Array<S> {
         &self,
         index: &[Range<u64>],
         buf: &mut [u8],
-        context: Option<&ReadContext>,
+        context: Option<&Context>,
     ) -> Result<()> {
         let dtype = self.dtype();
         check_ranges(self.shape(), index)?;
@@ -310,9 +310,9 @@ impl<S: StorageBase> Array<S> {
     /// # Arguments
     ///
     /// - `index` - one half-open range (`start..end`) per dimension, within the array bounds.
-    /// - `context` - read context carrying reusable buffers, decoder state and the read size.
+    /// - `context` - context carrying reusable buffers, decoder state and the read size.
     ///   `None` creates one for this call, with the read parameters of the array; pass the same one
-    ///   to many reads to reuse its buffers (see [`ReadContext`]).
+    ///   to many reads to reuse its buffers (see [`Context`]).
     ///
     /// # Alignment
     ///
@@ -333,11 +333,11 @@ impl<S: StorageBase> Array<S> {
     /// The array hands back a buffer, and the strides say where each element lives:
     ///
     /// ```
-    /// use jix::{Array, ReadContext};
+    /// use jix::{Array, Context};
     /// use ndarray::array;
     ///
     /// let a = Array::compact_ndarray(&array![[1i32, 2, 3], [4, 5, 6], [7, 8, 9]])?;
-    /// let context = ReadContext::new_for_array(&a)?;
+    /// let context = Context::new_for_array(&a)?;
     ///
     /// let buf = a.to_buf_strided(&[1..3, 1..3], Some(&context))?;
     /// let (base, strides) = (buf.data_ptr(), buf.strides());
@@ -355,7 +355,7 @@ impl<S: StorageBase> Array<S> {
     pub fn to_buf_strided<'a>(
         &'a self,
         index: &[Range<u64>],
-        context: Option<&ReadContext>,
+        context: Option<&Context>,
     ) -> Result<StridedBuf<'a>> {
         check_ranges(self.shape(), index)?;
         let (start, size) = split_ranges(index);
@@ -387,9 +387,9 @@ impl<S: StorageBase> Array<S> {
     /// - `index` - one half-open range (`start..end`) per dimension, within the array bounds.
     /// - `out` - the destination: writable, with one stride per array dimension, and holding the
     ///   region at its strides without overlap. No alignment is required of it.
-    /// - `context` - read context carrying reusable buffers, decoder state and the read size.
+    /// - `context` - context carrying reusable buffers, decoder state and the read size.
     ///   `None` creates one for this call, with the read parameters of the array; pass the same one
-    ///   to many reads to reuse its buffers (see [`ReadContext`]).
+    ///   to many reads to reuse its buffers (see [`Context`]).
     ///
     /// # Errors
     ///
@@ -410,11 +410,11 @@ impl<S: StorageBase> Array<S> {
     ///
     /// ```
     /// use jix::storage::StridedBuf;
-    /// use jix::{Array, ReadContext};
+    /// use jix::{Array, Context};
     /// use ndarray::array;
     ///
     /// let a = Array::compact_ndarray(&array![[1i32, 2, 3], [4, 5, 6], [7, 8, 9]])?;
-    /// let context = ReadContext::new_for_array(&a)?;
+    /// let context = Context::new_for_array(&a)?;
     ///
     /// // 2x2 destination, column-major: stride 4 bytes down a column, 8 bytes across a row.
     /// let mut dst = [0i32; 4];
@@ -432,7 +432,7 @@ impl<S: StorageBase> Array<S> {
         &self,
         index: &[Range<u64>],
         out: &mut StridedBuf<'_>,
-        context: Option<&ReadContext>,
+        context: Option<&Context>,
     ) -> Result<()> {
         check_ranges(self.shape(), index)?;
         let (start, size) = split_ranges(index);
@@ -453,14 +453,14 @@ impl<S: StorageBase> Array<S> {
         &'a self,
         index: &Index<'_>,
         out: OutBuf<'_, 'a>,
-        context: Option<&ReadContext>,
+        context: Option<&Context>,
     ) -> Result<()> {
         let spec = self.storage.spec();
         let thread_ctx;
         let context = match context {
             Some(context) => context,
             None => {
-                thread_ctx = ReadContext::thread_ctx_with(spec.read_params())?;
+                thread_ctx = Context::thread_ctx_with(spec.read_params())?;
                 thread_ctx.as_ref()
             }
         };
@@ -484,7 +484,7 @@ impl<S: StorageBase> Array<S> {
 fn to_buf_strided_slow<'a, S: StorageBase>(
     storage: &'a S,
     index: &Index<'_>,
-    context: &ReadContext,
+    context: &Context,
     out: OutBuf<'_, 'a>,
 ) -> Result<()> {
     // Erase the storage so the body is monomorphized once
@@ -496,7 +496,7 @@ fn to_buf_strided_slow<'a, S: StorageBase>(
 fn to_buf_strided_slow_dyn_dispatch<'a>(
     storage: &'a dyn StorageBase,
     index: &Index<'_>,
-    context: &ReadContext,
+    context: &Context,
     out: OutBuf<'_, 'a>,
 ) -> Result<()> {
     let to_ndarray_fn = match storage.shape().len() {
@@ -519,7 +519,7 @@ fn to_buf_strided_slow_dyn_dispatch<'a>(
 fn to_buf_strided_slow_dyn<'a, D: Dimension>(
     storage: &'a dyn StorageBase,
     index: &Index<'_>,
-    context: &ReadContext,
+    context: &Context,
     out: OutBuf<'_, 'a>,
 ) -> Result<()> {
     let shape = storage.shape();
@@ -606,7 +606,7 @@ impl<S: StorageBase> Array<S> {
         };
         let mut out = unsafe { StridedBuf::from_slice_mut(buf, dim_arr(index.ndim(), |_| 0)) };
         let spec = self.storage.spec();
-        let context = ReadContext::thread_ctx_with(spec.read_params())?;
+        let context = Context::thread_ctx_with(spec.read_params())?;
         let context = context.as_ref();
         let _cache_scope = context.cache_scope(&spec.dynamic().arrays_to_cache);
         self.storage

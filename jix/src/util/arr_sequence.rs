@@ -6,7 +6,7 @@ use crate::error::{ArithmeticStatus, Result};
 use crate::ops::{ElementwisePipelineImpl, Operand, max_itemsize, n_operands_mul, n_operands_sum};
 use crate::storage::{ArraySpec, Index, OutBuf};
 use crate::util::{ArrayExt, array_from_fn_inline};
-use crate::{ElementType, ReadContext, Storage, StorageBase};
+use crate::{Context, ElementType, Storage, StorageBase};
 
 /// A sequence of arrays passed to multi-array operations such as [`stack`](crate::ops::stack)
 /// and [`concatenate`](crate::ops::concatenate).
@@ -63,7 +63,7 @@ pub(crate) trait ArraySequenceImpl {
         &'a self,
         arr: usize,
         index: &Index<'_>,
-        context: &ReadContext,
+        context: &Context,
         out: OutBuf<'_, 'a>,
     ) -> Result<()>;
     fn shape(&self, arr: usize) -> &[u64];
@@ -108,7 +108,7 @@ pub(crate) trait ArraySequenceTypedImpl<ArraysT: ArraySequenceTyped + ?Sized = S
     fn read_as_elementwise_pipeline<'a>(
         &'a self,
         index: &Index<'_>,
-        context: &ReadContext,
+        context: &Context,
     ) -> Result<impl ElementwisePipelineTuple<ArraysT> + use<'a, ArraysT, Self>>;
 }
 
@@ -164,7 +164,7 @@ where
         &'a self,
         arr: usize,
         index: &Index<'_>,
-        context: &ReadContext,
+        context: &Context,
         out: OutBuf<'_, 'a>,
     ) -> Result<()> {
         self[arr].storage.read_data(index, context, out)
@@ -202,7 +202,7 @@ impl<S: Storage, const N: usize> ArraySequenceTypedImpl for [Array<S>; N] {
     fn read_as_elementwise_pipeline<'a>(
         &'a self,
         index: &Index<'_>,
-        context: &ReadContext,
+        context: &Context,
     ) -> Result<impl ElementwisePipelineTuple<Self> + use<'a, S, N>> {
         let inners = self.each_ref().try_map_inline(|arr| {
             arr.storage
@@ -264,7 +264,7 @@ where
         &'a self,
         arr: usize,
         index: &Index<'_>,
-        context: &ReadContext,
+        context: &Context,
         out: OutBuf<'_, 'a>,
     ) -> Result<()> {
         self[arr].storage.read_data(index, context, out)
@@ -301,7 +301,7 @@ impl<'b, S: Storage, const N: usize> ArraySequenceTypedImpl for &'b [Array<S>; N
     fn read_as_elementwise_pipeline<'a>(
         &'a self,
         index: &Index<'_>,
-        context: &ReadContext,
+        context: &Context,
     ) -> Result<impl ElementwisePipelineTuple<Self> + use<'a, 'b, S, N>> {
         let inners = self.each_ref().try_map_inline(|arr| {
             arr.storage
@@ -363,7 +363,7 @@ where
         &'a self,
         arr: usize,
         index: &Index<'_>,
-        context: &ReadContext,
+        context: &Context,
         out: OutBuf<'_, 'a>,
     ) -> Result<()> {
         self[arr].storage.read_data(index, context, out)
@@ -399,7 +399,7 @@ impl<S: Storage> ArraySequenceTypedImpl for Vec<Array<S>> {
     fn read_as_elementwise_pipeline<'a>(
         &'a self,
         index: &Index<'_>,
-        context: &ReadContext,
+        context: &Context,
     ) -> Result<impl ElementwisePipelineTuple<Self> + use<'a, S>> {
         let inners = self
             .iter()
@@ -486,7 +486,7 @@ where
         &'a self,
         arr: usize,
         index: &Index<'_>,
-        context: &ReadContext,
+        context: &Context,
         out: OutBuf<'_, 'a>,
     ) -> Result<()> {
         self[arr].storage.read_data(index, context, out)
@@ -522,7 +522,7 @@ impl<'b, S: Storage> ArraySequenceTypedImpl for &'b [Array<S>] {
     fn read_as_elementwise_pipeline<'a>(
         &'a self,
         index: &Index<'_>,
-        context: &ReadContext,
+        context: &Context,
     ) -> Result<impl ElementwisePipelineTuple<Self> + use<'a, 'b, S>> {
         let inners = self
             .iter()
@@ -614,7 +614,7 @@ macro_rules! impl_array_sequence_for_tuple {
                 &'read self,
                 arr: usize,
                 index: &Index<'_>,
-                context: &ReadContext,
+                context: &Context,
                 out: OutBuf<'_, 'read>,
             ) -> Result<()> {
                 match arr {
@@ -676,7 +676,7 @@ macro_rules! impl_array_sequence_for_tuple {
             fn read_as_elementwise_pipeline<'a>(
                 &'a self,
                 index: &Index<'_>,
-                context: &ReadContext,
+                context: &Context,
             ) -> Result<impl ElementwisePipelineTuple<Self> + use<'a, $($S),+>> {
                 struct PipelineTupleImpl<$($D),+>($($D),+);
                 impl<$($S),+, $($D),+> ElementwisePipelineTuple<($(Array<$S>,)+)> for PipelineTupleImpl<$($D),+>

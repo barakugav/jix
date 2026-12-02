@@ -98,7 +98,7 @@ where
     fn read_data<'a>(
         &'a self,
         index: &Index<'_>,
-        context: &ReadContext,
+        context: &Context,
         out: OutBuf<'_, 'a>,
     ) -> Result<()> {
         check_out_buf(&out, self.shape(), index, self.dtype().itemsize() as usize)?;
@@ -248,7 +248,7 @@ mod tests {
 
     #[test]
     fn pull_returns_zero_copy_field_view() {
-        use crate::ReadContext;
+        use crate::Context;
 
         let pts = ndarray::array![
             Pair { x: 1, y: 10 },
@@ -257,7 +257,7 @@ mod tests {
         ];
         let za = Array::compact_ndarray(&pts).unwrap();
         let field = za.dtype_sub_field::<i32>("y");
-        let ctx = ReadContext::default();
+        let ctx = Context::default();
 
         // Pull path (out = None) must return a strided view of the parent buffer, not a copy.
         let view = field

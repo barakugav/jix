@@ -11,7 +11,7 @@ use crate::util::{
     AlignedBytes, IterExt, NdCopier, PtrMutNoalias, PtrNoalias, SliceExt, default_logical_strides,
     default_strides, scale_read_shape,
 };
-use crate::{Dim, DimDyn, DimVec, Dimension, ReadContext, StorageBase};
+use crate::{Context, Dim, DimDyn, DimVec, Dimension, StorageBase};
 
 impl<S: StorageBase> Array<S> {
     /// Compress the data of this array into a new `Array<Compact>` with new blocks.
@@ -148,7 +148,7 @@ fn compact_into_builder_dyn_dispatch<B: BlockTableBuilder>(
         /* decoder_config */ DecoderCodecConfig,
     ) -> Result<B>,
 ) -> Result<B::Output> {
-    let context = ReadContext::thread_ctx_with(read_params)?;
+    let context = Context::thread_ctx_with(read_params)?;
     let compact_fn = match storage.shape().len() {
         1 => compact_into_builder_dyn::<_, Dim<1>>,
         2 => compact_into_builder_dyn::<_, Dim<2>>,
@@ -162,7 +162,7 @@ fn compact_into_builder_dyn_dispatch<B: BlockTableBuilder>(
 fn compact_into_builder_dyn<B: BlockTableBuilder, D: Dimension>(
     storage: &dyn StorageBase,
     params: &mut CompactParams,
-    context: &ReadContext,
+    context: &Context,
     builder_init: impl FnOnce(
         /* nblocks */ u64,
         /* block_shape */ &[BlockSize],

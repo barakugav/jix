@@ -87,7 +87,7 @@ where
     fn read_data<'a>(
         &'a self,
         index: &Index<'_>,
-        context: &ReadContext,
+        context: &Context,
         out: OutBuf<'_, 'a>,
     ) -> Result<()> {
         self.array.read_data(index, context, out)
@@ -161,7 +161,7 @@ mod tests {
     use crate::storage::params::ReadTiling;
     use crate::storage::{ArrayStorageExt, Index, StridedBuf};
     use crate::util::assert_array_matches;
-    use crate::{Array, ReadContext, StorageBase};
+    use crate::{Array, Context, StorageBase};
 
     /// An 8-byte struct dtype, to check that a transmute handles a composite element type and not
     /// just scalars.
@@ -312,7 +312,7 @@ mod tests {
         let src = ndarray::array![1.0f32, 2.0, 3.0];
         let arr = Array::plain_ndarray_ref(&src).unwrap();
         let t = arr.transmute_elements::<u32>();
-        let ctx = ReadContext::default();
+        let ctx = Context::default();
 
         let view = t
             .storage()
@@ -330,7 +330,7 @@ mod tests {
         let arr =
             Array::compact_ndarray(&ndarray::array![[1.0f32, 2.0, 3.0], [4.0, 5.0, 6.0]]).unwrap();
         let t = arr.transmute_elements::<u32>();
-        let ctx = ReadContext::new_for_array(&t).unwrap();
+        let ctx = Context::new_for_array(&t).unwrap();
 
         // 4 bytes down a column, 8 bytes across a row, plus one slot of slack to catch a write
         // that spills past the region.

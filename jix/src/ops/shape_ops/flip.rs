@@ -90,7 +90,7 @@ impl<S: StorageBase> StorageBase for Flip<S> {
     fn read_data<'a>(
         &'a self,
         index: &Index<'_>,
-        context: &ReadContext,
+        context: &Context,
         out: OutBuf<'_, 'a>,
     ) -> Result<()> {
         if self.is_identity() {

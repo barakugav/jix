@@ -15,7 +15,7 @@ use crate::storage::{
 use crate::util::{
     DimArray, DimIdx, IterExt, NdCopier, PtrMutNoalias, PtrNoalias, SendSyncPtr, dim_arr,
 };
-use crate::{Array, DimDyn, Dimension, PlainArray, ReadContext, Storage, StorageBase};
+use crate::{Array, Context, DimDyn, Dimension, PlainArray, Storage, StorageBase};
 
 /// Uncompressed nd-array storage that owns its data.
 ///
@@ -430,7 +430,7 @@ where
     fn read_data<'a>(
         &'a self,
         index: &Index<'_>,
-        _context: &ReadContext,
+        _context: &Context,
         out: OutBuf<'_, 'a>,
     ) -> Result<()> {
         let dtype = self.dtype();
@@ -508,7 +508,7 @@ macro_rules! forward_plain_storage {
         fn read_data<'rd>(
             &'rd self,
             index: &crate::storage::Index<'_>,
-            context: &crate::ReadContext,
+            context: &crate::Context,
             out: crate::storage::OutBuf<'_, 'rd>,
         ) -> crate::error::Result<()> {
             self.0.read_data(index, context, out)
@@ -1032,7 +1032,7 @@ mod tests {
     use crate::dtype::Dtyped;
     use crate::scalar::bool8;
     use crate::storage::{Plain, PlainView, TypeDyn};
-    use crate::{Array, ReadContext};
+    use crate::{Array, Context};
 
     // -----------------------------------------------------------------------
     /// Reading an empty region whose start sits at the end of a dim must not compute an
@@ -1319,7 +1319,7 @@ mod tests {
         let vals = (0..4 * 10).collect::<Vec<i32>>();
         let nd = ArrayD::from_shape_vec(vec![4, 10], vals).unwrap();
         let a = Array::plain_ndarray(nd.clone()).unwrap();
-        let mut context = ReadContext::new_for_array(&a).unwrap();
+        let mut context = Context::new_for_array(&a).unwrap();
         context.read_params_mut().set_read_size((16, 32));
 
         let neg = a.view().neg();

@@ -467,7 +467,7 @@ mod tests {
     use std::io::{Read, Seek, Write};
     use std::marker::PhantomData;
 
-    use crate::ReadContext;
+    use crate::Context;
     use crate::archive::common::{ArchiveReader, ArchiveWriter};
     use crate::archive::schema;
     use crate::codec::EncoderParams;
@@ -507,7 +507,7 @@ mod tests {
         let block_bytes = table.block_size as usize * size_of::<T>();
         for (i, block) in buf.chunks_mut(block_bytes).enumerate() {
             table
-                .read_block(i as u64, block, &ReadContext::default())
+                .read_block(i as u64, block, &Context::default())
                 .unwrap();
         }
         buf

@@ -22,7 +22,7 @@ use crate::storage::{
 };
 use crate::util::iter::NdIter;
 use crate::util::{Func, NdCopier, PtrMutNoalias, PtrNoalias, calc_block_end, default_strides};
-use crate::{Array, Dim, DimDyn, DimVec, Dimension, ReadContext, StorageBase};
+use crate::{Array, Context, Dim, DimDyn, DimVec, Dimension, StorageBase};
 
 /// Heap-allocated, block-compressed nd-array storage.
 ///
@@ -75,9 +75,9 @@ use crate::{Array, Dim, DimDyn, DimVec, Dimension, ReadContext, StorageBase};
 /// most numeric data; [`Filter::BitShuffle`](crate::storage::Filter::BitShuffle) can compress low-entropy
 /// data further at higher CPU cost.
 ///
-/// ## Read context
+/// ## Context
 ///
-/// [`ReadContext`](crate::ReadContext) holds a long-lived decompressor and reusable scratch
+/// [`Context`](crate::Context) holds a long-lived decompressor and reusable scratch
 /// buffers. Reads without one create one per call, borrowing the decompressor of the thread; pass
 /// one to the `to_buf_*` reads (e.g. [`Array::to_buf_slice`](crate::Array::to_buf_slice)) to also
 /// reuse the scratch buffers across many block reads.
@@ -120,7 +120,7 @@ macro_rules! impl_array_storage {
             fn read_data<'rd>(
                 &'rd self,
                 index: &Index<'_>,
-                context: &ReadContext,
+                context: &Context,
                 out: crate::storage::OutBuf<'_, 'rd>,
             ) -> Result<()> {
                 self.0.read_data(index, context, out)
@@ -249,7 +249,7 @@ where
     fn read_data<'rd>(
         &'rd self,
         index: &Index<'_>,
-        context: &ReadContext,
+        context: &Context,
         out: OutBuf<'_, 'rd>,
     ) -> Result<()>
     where
@@ -310,7 +310,7 @@ where
     fn read_data_uncached<'rd>(
         &'rd self,
         index: &Index<'_>,
-        context: &ReadContext,
+        context: &Context,
         out: OutBuf<'_, 'rd>,
     ) -> Result<()>
     where
@@ -402,7 +402,7 @@ fn read_data_slow<ActualD: Dimension>(
     storage: &DynStorage<'_>,
     index: &Index<'_>,
     out: &mut StridedBuf<'_>,
-    context: &ReadContext,
+    context: &Context,
     single_block_idx: Option<u64>,
 ) -> Result<()> {
     let shape = storage.shape;
@@ -862,7 +862,7 @@ mod tests {
         ArraySpec, ArrayStorageExt, CompactParams, Index, OutBuf, StridedBuf, split_ranges,
     };
     use crate::util::DimArray;
-    use crate::{Array, ReadContext, Storage, StorageBase};
+    use crate::{Array, Context, Storage, StorageBase};
 
     /// Read `index` from a compact `i32` array both into a plain contiguous buffer and into a
     /// *strided* destination whose inner spacing is doubled (a one-element gap between consecutive
@@ -883,7 +883,7 @@ mod tests {
         .unwrap();
         let params = CompactParams::new().block_shape(block_shape).unwrap();
         let za = Array::compact_ndarray_with(&nd, params).unwrap();
-        let ctx = ReadContext::new_for_array(&za).unwrap();
+        let ctx = Context::new_for_array(&za).unwrap();
         let storage = za.into_storage();
 
         let ndim = index.len();
@@ -995,7 +995,7 @@ mod tests {
         .unwrap();
         let params = CompactParams::new().block_shape(block_shape).unwrap();
         let za = Array::compact_ndarray_with(&nd, params).unwrap();
-        let ctx = ReadContext::new_for_array(&za).unwrap();
+        let ctx = Context::new_for_array(&za).unwrap();
         let storage = za.into_storage();
 
         let ndim = index.len();
@@ -1098,7 +1098,7 @@ mod tests {
         .unwrap();
         let params = CompactParams::new().block_shape(&[1, 2, 4]).unwrap();
         let za = Array::compact_ndarray_with(&nd, params).unwrap();
-        let ctx = ReadContext::new_for_array(&za).unwrap();
+        let ctx = Context::new_for_array(&za).unwrap();
         let storage = za.into_storage();
 
         // C-order byte strides for [1, 8, 4] i32 are [128, 16, 4]; give dim 0 (length 1) a bogus
@@ -1131,7 +1131,7 @@ mod tests {
         // Single block covering the whole array.
         let params = CompactParams::new().block_shape(&[2, 3]).unwrap();
         let za = Array::compact_ndarray_with(&nd, params).unwrap();
-        let ctx = ReadContext::new_for_array(&za).unwrap();
+        let ctx = Context::new_for_array(&za).unwrap();
         let storage = za.into_storage();
 
         // Byte buffer whose window starts one byte past a 4-aligned address.
@@ -1171,7 +1171,7 @@ mod tests {
         // Single block covering the whole array.
         let params = CompactParams::new().block_shape(&[2, 3]).unwrap();
         let za = Array::compact_ndarray_with(&nd, params).unwrap();
-        let ctx = ReadContext::new_for_array(&za).unwrap();
+        let ctx = Context::new_for_array(&za).unwrap();
         let storage = za.into_storage();
 
         // C-contiguous byte strides for [2, 3] i32: [3*4, 4] = [12, 4]. Backing has trailing slack.
@@ -1216,7 +1216,7 @@ mod tests {
     fn read_cache_reuses_repeated_pull_reads() {
         let index = Index::new(&[4], &[16]).unwrap();
         let za = arange64();
-        let ctx = ReadContext::new_for_array(&za).unwrap();
+        let ctx = Context::new_for_array(&za).unwrap();
         // `x` is reached twice from `x + x`, so it is cached.
         let xx = za.view() + za.view();
         let storage = za.storage();
@@ -1337,7 +1337,7 @@ mod tests {
         let (x, y) = (arange64(), arange64());
         let xy = x.view() + y.view();
         let sq = xy.view() * xy.view();
-        let ctx = ReadContext::new_for_array(&x).unwrap();
+        let ctx = Context::new_for_array(&x).unwrap();
         {
             let _scope = ctx.cache_scope(&sq.storage().spec().dynamic().arrays_to_cache);
             let a = xy.storage().read_data_pull(&index, &ctx).unwrap();
@@ -1360,7 +1360,7 @@ mod tests {
         let max = x.view().max(0);
         // `x` is reached twice, but not from the reduction.
         let expr = (x.view() + max.view().insert_dim(0).broadcast(&[64])) * x.view();
-        let ctx = ReadContext::new_for_array(&x).unwrap();
+        let ctx = Context::new_for_array(&x).unwrap();
         {
             let _scope = ctx.cache_scope(&expr.storage().spec().dynamic().arrays_to_cache);
             let a = x.storage().read_data_pull(&index, &ctx).unwrap();
@@ -1381,7 +1381,7 @@ mod tests {
     fn reduction_drops_its_entries() {
         let x = arange64();
         let max = (x.view() * x.view()).max(0);
-        let ctx = ReadContext::new_for_array(&x).unwrap();
+        let ctx = Context::new_for_array(&x).unwrap();
         {
             let _scope = ctx.cache_scope(&max.storage().spec().dynamic().arrays_to_cache);
             let max = max
@@ -1404,7 +1404,7 @@ mod tests {
         // `x` is reached twice outside of the flip, which reads it at another region.
         let flipped = x.view().flip(0);
         let expr = (x.view() + flipped.view()) * x.view();
-        let ctx = ReadContext::new_for_array(&x).unwrap();
+        let ctx = Context::new_for_array(&x).unwrap();
         {
             let _scope = ctx.cache_scope(&expr.storage().spec().dynamic().arrays_to_cache);
             let a = x.storage().read_data_pull(&index, &ctx).unwrap();
@@ -1425,7 +1425,7 @@ mod tests {
         let index = Index::new(&[4], &[16]).unwrap();
         let x = arange64();
         let xx = x.view() + x.view();
-        let ctx = ReadContext::new_for_array(&x).unwrap();
+        let ctx = Context::new_for_array(&x).unwrap();
         let scope = ctx.cache_scope(&xx.storage().spec().dynamic().arrays_to_cache);
         let a = x.storage().read_data_pull(&index, &ctx).unwrap();
         // The nested read caches `x` at another region, replacing the entry until it ends.
@@ -1446,7 +1446,7 @@ mod tests {
         let x = arange64();
         let xx = x.view() + x.view();
         let to_cache = &xx.storage().spec().dynamic().arrays_to_cache;
-        let ctx = ReadContext::new_for_array(&x).unwrap();
+        let ctx = Context::new_for_array(&x).unwrap();
         let _scope = ctx.cache_scope(to_cache);
         let read = || {
             x.storage()
@@ -1468,7 +1468,7 @@ mod tests {
     fn read_cache_shares_views_of_cached_reads() {
         let index = Index::new(&[4], &[16]).unwrap();
         let x = arange64();
-        let ctx = ReadContext::new_for_array(&x).unwrap();
+        let ctx = Context::new_for_array(&x).unwrap();
         // A storage whose read passes the read of `x` through, as a shape op would.
         let pass_id = ArrayCacheId::new();
         let mut ids = ArrayCacheIdSet::default();
@@ -1529,7 +1529,7 @@ mod tests {
         let index = Index::new(&[2], &[4]).unwrap();
         let (max, per_read) = counted_row_max(&CALLS);
         let twice = max.view() + max.view();
-        let ctx = ReadContext::new_for_array(&max).unwrap();
+        let ctx = Context::new_for_array(&max).unwrap();
         const SENTINEL: i32 = -1;
         let mut backing = [SENTINEL; 16];
         {
@@ -1557,7 +1557,7 @@ mod tests {
         let index = Index::new(&[4], &[16]).unwrap();
         let x = arange64();
         let xx = x.view() + x.view();
-        let ctx = ReadContext::new_for_array(&x).unwrap();
+        let ctx = Context::new_for_array(&x).unwrap();
         let _scope = ctx.cache_scope(&xx.storage().spec().dynamic().arrays_to_cache);
         x.storage().read_data_pull(&index, &ctx).unwrap();
         // A push read of the cached region into a too small `out` fails, as an uncached one does.
