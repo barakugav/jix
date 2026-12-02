@@ -12,7 +12,8 @@ use crate::codec::{DecoderCodecConfig, EncoderParams};
 use crate::error::{Error, Result, check_ndim, ensure, error};
 use crate::storage::block::{BlockSize, BlockTable, BlockTableStorage};
 use crate::storage::{
-    ArchiveValidation, ArrayBlockTableStorageBase, Compact, CompactMmap, CompactParams,
+    ArchiveValidation, ArrayBlockTableStorageBase, ArrayStorageExt, Compact, CompactMmap,
+    CompactParams, CompactStorageMethods,
 };
 use crate::util::{IterExt, dim_arr};
 use crate::{Array, DimDyn, Dimension, StorageBase, TypeDyn};
@@ -27,7 +28,7 @@ impl Array<Compact<TypeDyn>> {
     ///
     /// The array keeps the block shape, codec and filters of the file, and arrays later compacted
     /// from it inherit them. Its read size can be set with
-    /// [`CompactArrayMethods::read_params_mut`](crate::storage::CompactArrayMethods::read_params_mut).
+    /// [`read_params_mut`](Array::read_params_mut).
     ///
     /// # Arguments
     ///
@@ -364,7 +365,7 @@ impl<S: StorageBase> Array<S> {
         if let Some(storage) = self.storage.as_compact() {
             let header = schema::ArrayHeader {
                 shape,
-                block_shape: storage.0.block_shape().iter().map(|s| *s as u64).collect(),
+                block_shape: storage.block_shape().iter().map(|s| *s as u64).collect(),
             };
             writer.write_message(&header).map_err(Error::io)?;
 
@@ -544,9 +545,10 @@ mod tests {
 
     use ndarray::ArrayD;
 
+    use crate::__private::BlockShapeFixedDims;
     use crate::archive::schema;
     use crate::dtype::Dtyped;
-    use crate::storage::{ArchiveValidation, Compact, CompactArrayMethods, CompactParams};
+    use crate::storage::{ArchiveValidation, Compact, CompactParams};
     use crate::util::{arr_params, carray_strategy_any};
     use crate::{Array, CompactArray, Dimension, IntoDimension, StorageBase, TypeDyn};
 
@@ -658,9 +660,8 @@ mod tests {
         )
         .unwrap();
         a.set_block_shape_fixed_dims(&[false, false]).unwrap();
-        assert_eq!(a.storage().0.block_shape(), &[8, 32]);
-        assert!(!a.block_shape_fixed_dim(0).unwrap());
-        assert!(!a.block_shape_fixed_dim(1).unwrap());
+        assert_eq!(a.block_shape(), &[8, 32]);
+        assert_eq!(a.block_shape_fixed_dims(), [false, false]);
         assert_eq!(
             a.into_typed::<i32>()
                 .unwrap()

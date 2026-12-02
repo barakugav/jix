@@ -648,13 +648,15 @@ impl<S: StorageBase> Array<S> {
 
     /// Read the entire array into a new heap-allocated `Array<Plain>`.
     ///
-    /// Equivalent to `Array::plain_ndarray(self.to_ndarray()?)`.
+    /// Equivalent to `Array::plain_ndarray(self.to_ndarray()?)` (when the element type is known at
+    /// compile time).
     ///
     /// Like [`compact`](Array::compact), `to_plain` materializes an intermediate array: it breaks
     /// the lazy storage chain - an operation pipeline or a shape view such as the output of
     /// [`reshape`](Array::reshape) - so that later reads use the stored result instead of
     /// re-running the pipeline. Unlike `compact` it skips compression, so it is cheaper to produce
-    /// and to read back, at the cost of holding the full data uncompressed in memory.
+    /// and to read back, at the cost of holding the full data uncompressed in memory. Like
+    /// `compact`, it keeps the [read params](Array::read_params) of `self`.
     ///
     /// This pays off most when an expensive view is broadcast into another operation: broadcasting
     /// reads the same elements many times, and each read would re-evaluate the view. For example,
@@ -686,12 +688,38 @@ impl<S: StorageBase> Array<S> {
     /// assert_eq!(normalized, array![[1.0f64, 3.0], [2.0, 4.0]]);
     /// # Ok::<(), jix::Error>(())
     /// ```
-    pub fn to_plain(&self) -> Result<PlainArray<S::Item>>
-    where
-        S: Storage,
-    {
-        let array = self.to_ndarray::<ndarray::IxDyn>()?;
-        Array::plain_ndarray(array)
+    pub fn to_plain(&self) -> Result<PlainArray<S::ElementType>> {
+        let shape = self.shape();
+        let shape_usize = dim_arr(shape.len(), |dim| shape[dim] as usize);
+        let dtype = self.dtype();
+        let itemsize = dtype.itemsize() as usize;
+        check_alloc_size(&shape_usize, itemsize)?;
+        let is_empty = shape.contains(&0);
+
+        // Lay the buffer out in the order the storage hints
+        let mut strides = dim_arr(shape.len(), |_| 0);
+        let mut nbytes = itemsize;
+        for &dim in self.storage.spec().read_layout_order().iter().rev() {
+            strides[dim as usize] = nbytes;
+            nbytes *= shape_usize[dim as usize].max(1);
+        }
+        let nbytes = if is_empty { 0 } else { nbytes };
+        let mut allocation =
+            crate::storage::plain::Owned::alloc(nbytes, dtype.alignment().as_usize())?;
+        let data_ptr = allocation.as_mut_ptr();
+        advise_huge_pages(data_ptr, nbytes);
+
+        if !is_empty {
+            let start = dim_arr(shape.len(), |_| 0);
+            let index = unsafe { Index::new_unchecked(&start, &shape_usize) };
+            let buf = unsafe { std::slice::from_raw_parts_mut(data_ptr, nbytes) };
+            let mut out = unsafe { StridedBuf::from_slice_mut(buf, strides.clone()) };
+            self.to_buf_strided_checked(&index, OutBuf::push(&mut out), None)?;
+        }
+        let mut array =
+            unsafe { Array::plain_owned(allocation, data_ptr, shape, &strides, dtype.clone()) }?;
+        *array.read_params_mut() = self.read_params().clone();
+        Ok(array)
     }
 }
 
@@ -703,7 +731,7 @@ mod tests {
     use super::Array;
     use crate::array::tests::*;
     use crate::error::ErrorKind;
-    use crate::storage::{CompactArrayMethods, CompactParams, StridedBuf};
+    use crate::storage::{CompactParams, StridedBuf};
 
     // -----------------------------------------------------------------------
     // to_ndarray - 1D
@@ -1138,5 +1166,14 @@ mod tests {
             r.err().map(|e| e.kind()),
             Some(ErrorKind::InvalidShapeOperation)
         );
+    }
+
+    #[test]
+    fn to_plain_keeps_the_read_params() {
+        let mut a = Array::compact_ndarray(&array![1i32, 2, 3]).unwrap();
+        a.read_params_mut().set_read_size((16, 32));
+        let plain = (a + 1).to_plain().unwrap();
+        assert_eq!(plain.read_params().read_size(), (16, 32));
+        assert_eq!(plain.to_ndarray().unwrap(), array![2, 3, 4]);
     }
 }

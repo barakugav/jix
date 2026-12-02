@@ -48,8 +48,7 @@ def test_read_size_on_asarray_and_read_array(tmp_path):
 
     path = tmp_path / "a.jix"
     jix.write_array(jix.compact(a), path)
-    params = {"read_size": 16, "block_shape_fixed_dims": [True, False]}
-    np.testing.assert_array_equal(jix.read_array(path, params=params).numpy(), a)
+    np.testing.assert_array_equal(jix.read_array(path, params={"read_size": 16}).numpy(), a)
 
 
 @pytest.mark.parametrize(
@@ -59,6 +58,9 @@ def test_read_size_on_asarray_and_read_array(tmp_path):
         (jix.asarray, {"block_size": 1024}),
         (lambda a, params: jix.write_array(a, io.BytesIO(), params=params), {"read_size": 16}),
         (lambda a, params: jix.read_array(io.BytesIO(), params=params), {"codec": "zstd"}),
+        (jix.compact, {"block_shape_fixed_dims": [True, False]}),
+        (lambda a, params: jix.write_array(a, io.BytesIO(), params=params), {"block_shape_fixed_dims": [True]}),
+        (lambda a, params: jix.read_array(io.BytesIO(), params=params), {"block_shape_fixed_dims": [True]}),
     ],
 )
 def test_unused_params_are_rejected(fn, params):

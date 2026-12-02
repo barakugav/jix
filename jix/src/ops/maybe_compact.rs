@@ -93,12 +93,11 @@ where
         };
         ArrayStorageInfo::new_deps("MaybeCompact", [inner])
     }
-    fn as_compact(&self) -> Option<crate::storage::CompactView<'_, TypeDyn>> {
-        let compact = match &self.0 {
-            ToCompactInner::Original(s) => s.as_compact(),
-            ToCompactInner::Compact(c) => c.as_compact(),
-        };
-        Some(compact.unwrap())
+    fn downcast_variant_ref(&self) -> Option<crate::storage::StorageVariantRef<'_>> {
+        match &self.0 {
+            ToCompactInner::Original(s) => s.downcast_variant_ref(),
+            ToCompactInner::Compact(c) => c.downcast_variant_ref(),
+        }
     }
 
     type ElementTypeChange<NewET: ElementType> = MaybeCompact<S::ElementTypeChange<NewET>>;
@@ -161,9 +160,9 @@ mod tests {
 
     use super::ToCompactInner;
     use crate::dtype::Dtyped;
-    use crate::storage::{Compact, CompactParams};
+    use crate::storage::{ArrayStorageExt, Compact, CompactParams, CompactStorageMethods};
     use crate::util::{arr_params, carray_strategy_any};
-    use crate::{Array, CompactArray, ElementType, StorageBase};
+    use crate::{Array, CompactArray, ElementType};
 
     // -----------------------------------------------------------------------
     // Helpers
@@ -269,14 +268,10 @@ mod tests {
         let result = (-a.view()).maybe_compact_with(arr_params(&[2, 2])).unwrap();
 
         assert_eq!(result.to_ndarray().unwrap(), -&src);
-        let bs = result
-            .storage()
-            .as_compact()
-            .unwrap()
-            .0
-            .block_shape()
-            .to_vec();
-        assert_eq!(bs, &[2u32, 2]);
+        assert_eq!(
+            result.storage().as_compact().unwrap().block_shape(),
+            &[2, 2]
+        );
     }
 
     // -----------------------------------------------------------------------

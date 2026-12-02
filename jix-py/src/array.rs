@@ -3,7 +3,9 @@ use std::ops::Range;
 use std::sync::Mutex;
 
 use jix_core::__private::ReadTiling;
-use jix_core::storage::{Codec, CompactArrayMethods, CompactParams, Filter, StridedBuf};
+use jix_core::storage::{
+    Codec, CompactParams, CompactStorageMethods, Filter, StorageVariantRef, StridedBuf,
+};
 use jix_core::{Array, ArrayAny, StorageBase};
 use numpy::{PyArrayDescr, PyArrayDescrMethods, PyUntypedArray, PyUntypedArrayMethods};
 use pyo3::exceptions::{
@@ -426,6 +428,29 @@ impl PyArray {
         self.numpy_dtype(py).map(NumpyDtype)
     }
 
+    /// The block shape of a compact array, or `None` if the array is not compact.
+    ///
+    /// Returns a tuple of block lengths, one per dimension, or `None` if the array is not compact,
+    /// e.g., a plain array or a lazy view.
+    ///
+    /// ```python
+    /// import jix
+    ///
+    /// a = jix.compact([[1, 2], [3, 4], [5, 6]], params={"block_shape": [2, 1]})
+    /// assert a.block_shape == (2, 1)
+    /// assert (a + 1).block_shape is None
+    /// assert a.plain().block_shape is None
+    /// ```
+    #[getter]
+    pub fn block_shape<'py>(&self, py: Python<'py>) -> PyResult<Option<Shape<'py>>> {
+        let Some(StorageVariantRef::Compact(storage)) = self.arr.storage().downcast_variant_ref()
+        else {
+            return Ok(None);
+        };
+        let block_shape = PyTuple::new(py, storage.block_shape().iter().copied())?;
+        Ok(Some(Shape(block_shape)))
+    }
+
     /// Decode the array (or a sub-region of it) into a NumPy array.
     ///
     /// This is the primary way to materialize a [`jix.Array`][jix.Array] into a form that ordinary
@@ -839,6 +864,39 @@ impl PyArray {
         params: Option<Bound<'_, PyDict>>,
     ) -> PyResult<()> {
         crate::archive::write_array(slf, path_or_writer, append, params)
+    }
+
+    /// Copy the array. Supported for Compact and Plain arrays, otherwise raise `TypeError`.
+    pub fn __copy__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, Self>> {
+        let arr = &self.arr;
+        let copy = match arr.storage().downcast_variant_ref() {
+            Some(StorageVariantRef::Compact(view)) => py
+                .detach(|| Array::from_storage(view).clone_compact())
+                .into_py_result()?
+                .into_any(),
+            Some(StorageVariantRef::Plain(view)) => py
+                .detach(|| Array::from_storage(view).to_plain())
+                .into_py_result()?
+                .into_any(),
+            _ => {
+                return Err(PyTypeError::new_err(format!(
+                    "Can't copy jix array with storage `{}`, consider calling .compact() or .plain() first",
+                    StorageFormatter(arr.storage()),
+                )));
+            }
+        };
+        let np_dtype = self.numpy_dtype(py)?.unbind();
+        Bound::new(py, Self::from_core_with_np_dtype(copy, np_dtype))
+    }
+
+    /// Deepcopy the array. Supported for Compact and Plain arrays, otherwise raise `TypeError`.
+    pub fn __deepcopy__<'py>(
+        &self,
+        py: Python<'py>,
+        memo: &Bound<'py, PyDict>,
+    ) -> PyResult<Bound<'py, Self>> {
+        let _ = memo;
+        self.__copy__(py)
     }
 
     /// Support for `pickle`.
@@ -1656,16 +1714,14 @@ impl PyArray {
 ///         - `block_shape`: The block shape, as a list of integers (one per dimension), each
 ///             clamped to the array boundary. For example, if you always read row slices,
 ///             `[1, <row_length>]` avoids decompressing neighboring rows. When not set, the shape
-///             is auto-computed to fit approximately `block_size` bytes.
-///         - `block_shape_fixed_dims`: One bool per dimension, controlling how `block_shape` is
-///             scaled when a downstream operation auto-computes a new block shape: `True` pins the
-///             block length of that dimension (the default for every dimension when `block_shape`
-///             is set); `False` lets it be freely resized (used when an op makes the original
-///             length irrelevant, e.g. a broadcast dimension). Requires `block_shape`, set or
-///             inherited from `array`.
-///         - `block_size`: Target block size in bytes, used when auto-computing or scaling the
-///             block shape for dimensions that are not fixed. Ignored when all dimensions are
-///             fixed. Defaults to a size chosen automatically according to the CPU cache sizes.
+///             is auto-computed to fit approximately `block_size` bytes. A block shape set here is
+///             kept by arrays later compacted from the result, or from lazy views over it, except
+///             along dims an op makes irrelevant, such as a broadcast dim.
+///         - `block_size`: Target block size in bytes, used when the block shape is
+///             auto-computed. That includes recomputing an auto-computed block shape inherited
+///             from `array`, and resizing dims an op made irrelevant, such as a broadcast dim. A
+///             block shape set with `block_shape`, here or when `array` was compacted, is kept as
+///             is. Defaults to a size chosen automatically according to the CPU cache sizes.
 ///         - `read_size`: The target byte range for a single read region of the returned array
 ///             and of the lazy arrays built on it, as `(min, max)`, given as either a scalar `s`
 ///             (treated as `(s, s)`) or a 2-element `(min, max)` tuple of non-negative ints. It
@@ -1746,7 +1802,6 @@ pub fn compact<'py>(
         params,
         &[
             "block_shape",
-            "block_shape_fixed_dims",
             "block_size",
             "read_size",
             "codec",
@@ -1769,7 +1824,6 @@ pub(crate) struct ResolvedParams {
     /// Every key but `read_size`.
     pub(crate) params: CompactParams,
     pub(crate) read_size: Option<(u64, u64)>,
-    pub(crate) block_shape_fixed_dims: Option<Vec<bool>>,
 }
 
 /// Parses a `params` dict, raising `TypeError` on a key that is not in `allowed`.
@@ -1781,7 +1835,6 @@ pub(crate) fn resolve_array_params(
     let mut resolved = ResolvedParams {
         params: CompactParams::default(),
         read_size: None,
-        block_shape_fixed_dims: None,
     };
     let Some(kwargs) = params else {
         return Ok(resolved);
@@ -1819,7 +1872,6 @@ pub(crate) fn resolve_array_params(
         };
     }
     let block_shape = extract_arg!("block_shape", Vec<u32>)?;
-    let block_shape_fixed_dims = extract_arg!("block_shape_fixed_dims", Vec<bool>)?;
     let block_size = extract_arg!("block_size", u64)?;
     let read_size = extract_arg!("read_size", ItemOrTuple<u64>)?;
     let codec = extract_arg!("codec", String)?;
@@ -1830,12 +1882,6 @@ pub(crate) fn resolve_array_params(
     if let Some(block_shape) = block_shape {
         params = params.block_shape(&block_shape).into_py_result()?;
     }
-    if let Some(block_shape_fixed_dims) = &block_shape_fixed_dims {
-        params = params
-            .block_shape_fixed_dims(block_shape_fixed_dims)
-            .into_py_result()?;
-    }
-    resolved.block_shape_fixed_dims = block_shape_fixed_dims;
     if let Some(block_size) = block_size {
         params = params.block_size(block_size);
     }

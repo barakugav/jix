@@ -1,5 +1,5 @@
 use crate::dtype::Dtype;
-use crate::storage::{ReadParams, StorageAny};
+use crate::storage::{ReadParams, StorageAny, StorageReadParamsMut};
 use crate::{ArrayAny, ElementType, StorageBase};
 
 mod construct;
@@ -232,11 +232,22 @@ impl<S: StorageBase> Array<S> {
     /// Reads without a [`ReadContext`](crate::ReadContext) use them, and [`compact`](Array::compact)
     /// keeps them. A lazy view takes them from its input (a view over several arrays takes them
     /// from one of them, usually the first). Change them on a compact or plain array with
-    /// `read_params_mut`, e.g.
-    /// [`CompactArrayMethods::read_params_mut`](crate::storage::CompactArrayMethods::read_params_mut).
+    /// [`read_params_mut`](Array::read_params_mut).
     #[inline]
     pub fn read_params(&self) -> &ReadParams {
         self.storage.spec().read_params()
+    }
+
+    /// Mutable access to the read parameters of this array, e.g. its read size. See
+    /// [`Array::read_params`].
+    ///
+    /// Available for a compact or plain array, not for a lazy view.
+    #[inline]
+    pub fn read_params_mut(&mut self) -> &mut ReadParams
+    where
+        S: StorageReadParamsMut,
+    {
+        self.storage.read_params_mut()
     }
 
     /// Borrow this array as an `Array<&S>`, without cloning the storage.
@@ -273,26 +284,11 @@ impl<S: StorageBase> Array<S> {
         Array::from_storage(StorageAny::new(self.into_storage()))
     }
 
-    /// Check if this array's storage is block-compressed.
-    ///
-    /// `true` for arrays created by [`compact_ndarray`](Array::compact_ndarray),
-    /// [`compact`](Array::compact), [`read_from_file`](Array::read_from_file), etc., also through
+    /// Check if this array's storage is block-compressed: `true` for a compact array, also through
     /// [`view`](Array::view) or [`into_any`](Array::into_any); `false` for lazy operation views and
-    /// plain ndarray views.
-    ///
-    /// # Example
-    /// ```
-    /// use jix::Array;
-    /// use ndarray::array;
-    ///
-    /// let a = Array::compact_ndarray(&array![[1.5f32, 2.0], [3.14, 6.17]])?;
-    /// assert!(a.is_compact());
-    ///
-    /// let b = a.map(|x| x * 2.0f32); // Array<Map<Compact>>
-    /// assert!(!b.is_compact()); // b is a lazy view
-    /// # Ok::<(), jix::Error>(())
-    /// ```
-    pub fn is_compact(&self) -> bool {
+    /// plain arrays.
+    #[cfg(test)]
+    pub(crate) fn is_compact(&self) -> bool {
         self.storage().spec().flags().is_compact()
     }
 

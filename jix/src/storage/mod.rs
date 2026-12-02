@@ -38,16 +38,16 @@
 
 mod core_trait;
 pub(crate) use core_trait::{ArrayStorageExt, ArrayStorageImpl};
-pub use core_trait::{Storage, StorageBase};
+pub use core_trait::{Storage, StorageBase, StorageVariantRef};
 
 mod compact;
 pub use compact::*;
 
-mod plain;
-pub use plain::*;
+pub(crate) mod plain;
+pub use plain::{Plain, PlainBase, PlainStorageMethods, PlainStorageMethodsMut, PlainView};
 
 pub(crate) mod params;
-pub use params::{ArraySpec, CompactParams, ReadParams};
+pub use params::{ArraySpec, CompactParams, ReadParams, StorageReadParamsMut};
 
 pub use crate::archive::ArchiveValidation;
 pub use crate::codec::{Codec, Filter};
@@ -136,8 +136,8 @@ macro_rules! impl_array_storage_smart_ptr {
             }
 
             #[inline]
-            fn as_compact(&self) -> Option<CompactView<'_, TypeDyn>> {
-                (**self).as_compact()
+            fn downcast_variant_ref(&self) -> Option<crate::storage::StorageVariantRef<'_>> {
+                (**self).downcast_variant_ref()
             }
 
             $($change_items)*
@@ -193,8 +193,8 @@ impl StorageBase for &dyn StorageBase {
     }
 
     #[inline]
-    fn as_compact(&self) -> Option<CompactView<'_, TypeDyn>> {
-        (**self).as_compact()
+    fn downcast_variant_ref(&self) -> Option<crate::storage::StorageVariantRef<'_>> {
+        (**self).downcast_variant_ref()
     }
 
     crate::ops::impl_element_type_change_default!();
@@ -242,10 +242,10 @@ macro_rules! impl_array_storage_forward {
             self.0.spec()
         }
         #[inline]
-        fn as_compact(
+        fn downcast_variant_ref(
             &self,
-        ) -> Option<crate::storage::CompactView<'_, crate::TypeDyn>> {
-            self.0.as_compact()
+        ) -> Option<crate::storage::StorageVariantRef<'_>> {
+            self.0.downcast_variant_ref()
         }
     };
 }

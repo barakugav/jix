@@ -11,12 +11,12 @@ use crate::error::{Result, check_dtype};
 ///   the expected element type and recover compile-time tracking.
 ///
 /// This trait is sealed: it cannot be implemented for other types.
-pub trait ElementType: Clone + Send + Sync + crate::util::Sealed {
+pub trait ElementType: Clone + Send + Sync + sealed::Sealed {
     /// `Some(T::DTYPE)` for a [`Dtyped`] type `T`, `None` for [`TypeDyn`].
     const STATIC_DTYPE: Option<Dtype>;
 }
 
-impl<T: Dtyped> crate::util::Sealed for T {}
+impl<T: Dtyped> sealed::Sealed for T {}
 impl<T: Dtyped> ElementType for T {
     const STATIC_DTYPE: Option<Dtype> = Some(T::DTYPE);
 }
@@ -39,7 +39,11 @@ pub(crate) fn check_element_type<ET: ElementType>(dtype: &Dtype) -> Result<()> {
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct TypeDyn;
-impl crate::util::Sealed for TypeDyn {}
+impl sealed::Sealed for TypeDyn {}
 impl ElementType for TypeDyn {
     const STATIC_DTYPE: Option<Dtype> = None;
+}
+
+mod sealed {
+    pub trait Sealed {}
 }

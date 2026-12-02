@@ -1475,9 +1475,7 @@ pub(crate) mod tests {
     use crate::scalar::bool8;
     #[cfg(feature = "half")]
     use crate::scalar::f16;
-    use crate::storage::{
-        ArrayStorageExt, CompactArrayMethods, CompactParams, Index, split_ranges,
-    };
+    use crate::storage::{ArrayStorageExt, CompactParams, Index, split_ranges};
     use crate::util::DimArray;
     #[cfg(feature = "num-complex")]
     #[allow(non_camel_case_types)]
@@ -1808,7 +1806,6 @@ pub(crate) mod tests {
     #[test]
     fn reduction_over_plain_with_hand_picked_strides() {
         use crate::Array;
-        use crate::storage::PlainArrayMethods;
 
         // The reduction reads its source in pull mode, and `PlainBase::read_data` in pull mode hands
         // back a zero-copy view with exactly the strides it was built with. So a `Plain` array

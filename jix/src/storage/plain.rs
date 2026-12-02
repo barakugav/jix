@@ -1,8 +1,10 @@
+use std::alloc::Layout;
 use std::marker::PhantomData;
+use std::ptr::NonNull;
 
 use crate::dtype::{Dtype, Dtyped};
 use crate::element_type::check_element_type;
-use crate::error::{Result, bail, check_ndim, ensure, error};
+use crate::error::{Result, bail, check_alloc_size, check_ndim, ensure, error};
 use crate::storage::params::{
     ArraySpecFlags, ArraySpecOwned, ReadTiling, read_layout_order_insert_dont_care_dim,
 };
@@ -10,17 +12,19 @@ use crate::storage::{
     ArraySpec, ArrayStorageInfo, CompactParams, ElementType, Index, OutBuf, OutBufInner,
     StridedBuf, TypeDyn, check_out_buf, write_out_buf_slot,
 };
-use crate::util::{DimArray, DimIdx, IterExt, SendSyncPtr, dim_arr};
-use crate::{Array, DimDyn, Dimension, PlainArray, ReadContext, StorageBase};
+use crate::util::{
+    DimArray, DimIdx, IterExt, NdCopier, PtrMutNoalias, PtrNoalias, SendSyncPtr, dim_arr,
+};
+use crate::{Array, DimDyn, Dimension, PlainArray, ReadContext, Storage, StorageBase};
 
-/// Uncompressed nd-array storage that owns its data in a `Vec<T>`.
+/// Uncompressed nd-array storage that owns its data.
 ///
-/// Same as [`PlainBase`] (see there for details) with a `Vec<T>` as the owner of the data.
-///
+/// Same as [`PlainBase`] (see there for details), owning the heap allocation of the data.
 /// Created by [`Array::plain_ndarray`] and [`Array::to_plain`].
 ///
-/// Its data is accessible directly, without a copy, through [`PlainArrayMethods`].
-pub struct Plain<T>(PlainBase<Vec<T>, T>);
+/// Its data can be accessed directly, without a copy, through methods of `Array`, e.g.
+/// [`Array::data_ptr`].
+pub struct Plain<ET>(PlainBase<Owned, ET>);
 
 /// Uncompressed nd-array storage that borrows its data.
 ///
@@ -30,7 +34,8 @@ pub struct Plain<T>(PlainBase<Vec<T>, T>);
 /// Created by [`Array::plain_ndarray_ref`], [`Array::plain_ndarray_view`] and
 /// [`Array::plain_ndarray_ptr`].
 ///
-/// Its data is accessible directly, without a copy, through [`PlainArrayMethods`].
+/// Its data is accessible directly, without a copy, through methods of `Array`, e.g.
+/// [`Array::data_ptr`].
 pub struct PlainView<'a, T>(PlainBase<&'a (), T>);
 
 /// Storage type that provides a zero-copy view into an arbitrary strided buffer.
@@ -47,15 +52,15 @@ pub struct PlainView<'a, T>(PlainBase<&'a (), T>);
 /// The type parameter `A` is the *owner* of the underlying memory and can be any type; keeping it
 /// alongside the pointer keeps the data valid. Most code uses one of the two aliases:
 ///
-/// * [`Plain<T>`] - owns the data, `Vec<T>` is the data allocation (see
-///   [`Array::plain_ndarray`]).
+/// * [`Plain<ET>`] - owns the data allocation (see [`Array::plain_ndarray`]).
 /// * [`PlainView<'a, ET>`] - borrows the data, `&'a ()` is a marker for the borrowed allocation
 ///   (see [`Array::plain_ndarray_ref`]).
 ///
 /// Other owners, e.g. a Python object keeping a NumPy buffer alive, use `PlainBase` directly
 /// through [`PlainBase::new`].
 ///
-/// Its data is accessible directly, without a copy, through [`PlainArrayMethods`].
+/// Its data is accessible directly, without a copy, through methods of `Array`, e.g.
+/// [`Array::data_ptr`].
 ///
 /// `ET: ElementType` tracks the element type at the type level and follows the same semantics as
 /// [`Compact<ET>`](crate::storage::Compact): the ndarray constructors give e.g. `Plain<f32>`,
@@ -216,6 +221,52 @@ impl<A> PlainBase<A, TypeDyn> {
     }
 }
 
+/// Owned heap allocation of `Plain` array data.
+pub(crate) struct Owned {
+    ptr: NonNull<u8>,
+    layout: Layout,
+}
+impl Owned {
+    fn from_vec<T: Dtyped>(vec: Vec<T>) -> Self {
+        let mut vec = std::mem::ManuallyDrop::new(vec);
+        // A `Vec<T>` allocates `Layout::array::<T>(capacity)`, and `T: Copy` needs no drop.
+        let layout = Layout::array::<T>(vec.capacity()).unwrap();
+        let ptr = NonNull::new(vec.as_mut_ptr()).unwrap().cast();
+        Self { ptr, layout }
+    }
+
+    /// Allocates `size` uninitialized bytes aligned to `align`.
+    pub(crate) fn alloc(size: usize, align: usize) -> Result<Self> {
+        let layout = Layout::from_size_align(size, align).map_err(|_| {
+            error!(
+                InvalidShapeOperation,
+                "Allocation of {size} bytes aligned to {align} does not fit in memory"
+            )
+        })?;
+        if size == 0 {
+            let ptr = NonNull::new(std::ptr::without_provenance_mut(align)).unwrap();
+            return Ok(Self { ptr, layout });
+        }
+        let ptr = unsafe { std::alloc::alloc(layout) };
+        let ptr = NonNull::new(ptr).unwrap_or_else(|| std::alloc::handle_alloc_error(layout));
+        Ok(Self { ptr, layout })
+    }
+
+    pub(crate) fn as_mut_ptr(&mut self) -> *mut u8 {
+        self.ptr.as_ptr()
+    }
+}
+impl Drop for Owned {
+    fn drop(&mut self) {
+        if self.layout.size() != 0 {
+            unsafe { std::alloc::dealloc(self.ptr.as_ptr(), self.layout) };
+        }
+    }
+}
+// SAFETY: `Owned` uniquely owns plain bytes, like a `Vec<u8>`.
+unsafe impl Send for Owned {}
+unsafe impl Sync for Owned {}
+
 impl<T> PlainArray<T> {
     /// Create a [`Plain`] array that takes ownership of an `ndarray` array.
     ///
@@ -237,21 +288,29 @@ impl<T> PlainArray<T> {
         D: ndarray::Dimension,
     {
         let shape = shape_from_ndarray(arr.shape())?;
-
         let strides = strides_from_ndarray::<T>(arr.shape(), arr.strides())?;
 
         let (allocation, allocation_offset) = arr.into_raw_vec_and_offset();
-        let mut data_ptr = allocation.as_ptr();
+        let mut allocation = Owned::from_vec(allocation);
+        let mut data_ptr = allocation.as_mut_ptr();
         if let Some(allocation_offset) = allocation_offset {
-            data_ptr = unsafe { data_ptr.add(allocation_offset) };
+            data_ptr = unsafe { data_ptr.add(allocation_offset * size_of::<T>()) };
         }
-        let data_ptr = data_ptr.cast::<u8>();
 
-        let storage =
-            unsafe { PlainBase::new(allocation, data_ptr, shape.as_slice(), &strides, T::DTYPE) }?;
-        Ok(Array::from_storage(Plain(
-            storage.element_type_change::<T>()?,
-        )))
+        unsafe { Self::plain_owned(allocation, data_ptr, shape.as_slice(), &strides, T::DTYPE) }
+    }
+}
+
+impl<ET: ElementType> Array<Plain<ET>> {
+    pub(crate) unsafe fn plain_owned(
+        allocation: Owned,
+        data: *const u8,
+        shape: &[u64],
+        strides: &[usize],
+        dtype: Dtype,
+    ) -> Result<Self> {
+        let storage = unsafe { PlainBase::new(allocation, data, shape, strides, dtype) }?;
+        Ok(Array::from_storage(Plain(storage.element_type_change()?)))
     }
 }
 
@@ -421,6 +480,12 @@ where
         ArrayStorageInfo::new("Plain")
     }
 
+    fn downcast_variant_ref(&self) -> Option<crate::storage::StorageVariantRef<'_>> {
+        // Re-tagging to `TypeDyn` never fails
+        let view = PlainView(self.as_view().element_type_change().unwrap());
+        Some(crate::storage::StorageVariantRef::Plain(view))
+    }
+
     type ElementTypeChange<NewET: ElementType> = PlainBase<A, NewET>;
     #[inline]
     fn element_type_change<NewET: ElementType>(self) -> Result<Self::ElementTypeChange<NewET>> {
@@ -465,22 +530,26 @@ macro_rules! forward_plain_storage {
         fn info(&self) -> crate::storage::ArrayStorageInfo<'_> {
             self.0.info()
         }
+
+        fn downcast_variant_ref(&self) -> Option<crate::storage::StorageVariantRef<'_>> {
+            self.0.downcast_variant_ref()
+        }
     };
 }
 
-impl<T> crate::storage::ArrayStorageImpl for Plain<T> {}
-impl<T> StorageBase for Plain<T>
+impl<ET> crate::storage::ArrayStorageImpl for Plain<ET> {}
+impl<ET> StorageBase for Plain<ET>
 where
-    T: Dtyped,
+    ET: ElementType,
 {
-    type ElementType = T;
+    type ElementType = ET;
 
     forward_plain_storage!();
 
-    type ElementTypeChange<NewET: ElementType> = PlainBase<Vec<T>, NewET>;
+    type ElementTypeChange<NewET: ElementType> = Plain<NewET>;
     #[inline]
     fn element_type_change<NewET: ElementType>(self) -> Result<Self::ElementTypeChange<NewET>> {
-        self.0.element_type_change()
+        Ok(Plain(self.0.element_type_change()?))
     }
 }
 
@@ -497,6 +566,25 @@ where
     #[inline]
     fn element_type_change<NewET: ElementType>(self) -> Result<Self::ElementTypeChange<NewET>> {
         Ok(PlainView(self.0.element_type_change()?))
+    }
+}
+
+impl<ET: ElementType> Clone for Plain<ET> {
+    fn clone(&self) -> Self {
+        Plain(self.0.to_owned().expect("Failed to clone Plain storage"))
+    }
+}
+impl<ET> Clone for PlainView<'_, ET> {
+    fn clone(&self) -> Self {
+        PlainView(PlainBase {
+            allocation: self.0.allocation,
+            data: unsafe { SendSyncPtr::new(self.0.data.as_ptr()) },
+            shape: self.0.shape.clone(),
+            strides: self.0.strides.clone(),
+            dtype: self.0.dtype.clone(),
+            element_type: PhantomData,
+            spec: self.0.spec.clone(),
+        })
     }
 }
 
@@ -526,144 +614,123 @@ impl<A, ET> PlainBase<A, ET> {
         self.data.as_ptr()
     }
 
+    fn as_view(&self) -> PlainBase<&(), ET> {
+        PlainBase {
+            allocation: &(),
+            data: unsafe { SendSyncPtr::new(self.data.as_ptr()) },
+            shape: self.shape.clone(),
+            strides: self.strides.clone(),
+            dtype: self.dtype.clone(),
+            element_type: PhantomData,
+            spec: self.spec.clone(),
+        }
+    }
+
+    fn to_owned(&self) -> Result<PlainBase<Owned, ET>> {
+        let shape = dim_arr(self.shape.ndim(), |d| self.shape[d] as usize);
+        let itemsize = self.dtype.itemsize() as usize;
+        check_alloc_size(&shape, itemsize)?;
+
+        // Contiguous strides, from the innermost dim of the layout order out
+        let mut strides = dim_arr(shape.len(), |_| 0);
+        let mut stride = itemsize;
+        for &d in self.spec.as_ref().read_layout_order().iter().rev() {
+            strides[d as usize] = stride;
+            stride *= shape[d as usize].max(1);
+        }
+
+        let nitems = shape.iter().product::<usize>();
+        let nbytes = nitems * itemsize;
+        let mut allocation = Owned::alloc(nbytes, self.dtype.alignment().as_usize())?;
+        if nitems > 0 {
+            let src_span = itemsize
+                + std::iter::zip(&shape, &self.strides)
+                    .map(|(&len, &stride)| (len - 1) * stride)
+                    .sum::<usize>();
+            unsafe {
+                let src = PtrNoalias::new(self.data.as_ptr(), src_span);
+                let dst = PtrMutNoalias::new(allocation.as_mut_ptr(), nbytes);
+                NdCopier::new(&self.dtype).copy(
+                    src,
+                    dst,
+                    &shape,
+                    &self.strides,
+                    &strides,
+                    &self.dtype,
+                );
+            }
+        }
+
+        Ok(PlainBase {
+            data: unsafe { SendSyncPtr::new(allocation.as_mut_ptr()) },
+            allocation,
+            shape: self.shape.clone(),
+            strides,
+            dtype: self.dtype.clone(),
+            element_type: PhantomData,
+            spec: self.spec.clone(),
+        })
+    }
+
     #[inline]
     fn strides(&self) -> &[usize] {
         self.strides.as_ref()
     }
-
-    fn is_standard_layout(&self) -> bool {
-        // TODO: keep a pre-computed flag for this
-        let shape = self.shape.as_slice();
-        if shape.contains(&0) {
-            return true;
-        }
-        let mut expected = self.dtype.itemsize() as u64;
-        for (&len, &stride) in std::iter::zip(shape, self.strides.as_ref()).rev() {
-            if len > 1 && stride as u64 != expected {
-                return false;
-            }
-            expected *= len;
-        }
-        true
-    }
-
-    fn is_contiguous(&self) -> bool {
-        // TODO: keep a pre-computed flag for this
-        let shape = self.shape.as_slice();
-        if shape.contains(&0) {
-            return true;
-        }
-        // Walk the stepped dims from the innermost (smallest stride) out: each must start right
-        // where the dims inside it end.
-        let mut dims = (0..shape.len())
-            .filter(|&d| shape[d] > 1)
-            .collect::<DimArray<usize>>();
-        dims.sort_by_key(|&d| self.strides[d]);
-        let mut expected = self.dtype.itemsize() as u64;
-        for d in dims {
-            if self.strides[d] as u64 != expected {
-                return false;
-            }
-            expected *= shape[d];
-        }
-        true
-    }
-
-    fn nitems(&self) -> usize {
-        self.shape
-            .as_slice()
-            .iter()
-            .map(|&len| len as usize)
-            .product()
-    }
-
-    fn as_bytes(&self) -> Option<&[u8]> {
-        if !self.is_standard_layout() {
-            return None;
-        }
-        let nbytes = self.nitems() * self.dtype.itemsize() as usize;
-        if nbytes == 0 {
-            return Some(&[]);
-        }
-        Some(unsafe { std::slice::from_raw_parts(self.data.as_ptr(), nbytes) })
-    }
-
-    fn as_slice(&self) -> Option<&[ET]>
-    where
-        ET: Dtyped,
-    {
-        if !self.is_standard_layout() {
-            return None;
-        }
-        let nitems = self.nitems();
-        if nitems == 0 {
-            return Some(&[]);
-        }
-        let ptr = self.data.as_ptr().cast::<ET>();
-        ptr.is_aligned()
-            .then(|| unsafe { std::slice::from_raw_parts(ptr, nitems) })
-    }
-
-    fn as_ndarray_view<D>(&self) -> Result<ndarray::ArrayView<'_, ET, D>>
-    where
-        ET: Dtyped,
-        D: ndarray::Dimension,
-    {
-        use ndarray::ShapeBuilder;
-
-        let shape = self.shape.as_slice();
-        let ndim = shape.len();
-        if let Some(expected) = D::NDIM {
-            ensure!(
-                ndim == expected,
-                InvalidShapeOperation,
-                "Can't create ndarray view of ndim {ndim} as an ndarray of ndim {expected}"
-            );
-        }
-        let mut dim = D::zeros(ndim);
-        for d in 0..ndim {
-            dim[d] = shape[d] as usize;
-        }
-        if shape.contains(&0) {
-            let ptr = std::ptr::NonNull::<ET>::dangling().as_ptr();
-            return Ok(unsafe { ndarray::ArrayView::from_shape_ptr(dim, ptr) });
-        }
-
-        let ptr = self.data.as_ptr().cast::<ET>();
-        ensure!(
-            ptr.is_aligned(),
-            InvalidArgument,
-            "Can't create ndarray view: data pointer {ptr:?} is not aligned to the element alignment {}",
-            align_of::<ET>()
-        );
-        let mut strides = D::zeros(ndim);
-        for d in 0..ndim {
-            let stride = self.strides[d];
-            strides[d] = if stride.is_multiple_of(size_of::<ET>()) {
-                stride / size_of::<ET>()
-            } else if shape[d] == 1 {
-                0 // never stepped
-            } else {
-                bail!(
-                    InvalidArgument,
-                    "Can't create ndarray view: stride {stride} of dim {d} is not a multiple of the itemsize {}",
-                    size_of::<ET>()
-                );
-            };
-        }
-        Ok(unsafe { ndarray::ArrayView::from_shape_ptr(dim.strides(strides), ptr) })
-    }
 }
 
-/// Extension methods for arrays with plain (uncompressed) storage.
+/// Methods of the plain (uncompressed) storages [`Plain`], [`PlainView`] and [`PlainBase`], and of
+/// pointers to them.
 ///
-/// Implemented for `Array` of [`Plain`], [`PlainView`] and [`PlainBase`]. These give direct,
-/// zero-copy access to the in-memory buffer behind the array, and set its read size.
-pub trait PlainArrayMethods {
-    /// The compile-time element type: the [`ElementType`](StorageBase::ElementType) of the
-    /// storage.
-    type ElementType: ElementType;
+/// An [`Array`] of such a storage has the same methods (see e.g. [`Array::data_ptr`]).
+///
+/// See also [`PlainStorageMethodsMut`].
+pub trait PlainStorageMethods: StorageBase + crate::util::Sealed {
+    /// See [`Array::data_ptr`].
+    fn data_ptr(&self) -> *const u8;
 
+    /// See [`Array::strides`].
+    fn strides(&self) -> &[usize];
+}
+
+/// Methods of the plain (uncompressed) storages that allow mutable access.
+///
+/// See also [`PlainStorageMethods`].
+pub trait PlainStorageMethodsMut:
+    PlainStorageMethods + crate::storage::StorageReadParamsMut
+{
+}
+
+macro_rules! impl_plain_storage_methods {
+    ([$($gen:tt)*] $S:ty $(, .$field:tt)?) => {
+        impl<$($gen)*> crate::util::Sealed for $S {}
+        impl<$($gen)*> crate::storage::PlainStorageMethods for $S {
+            #[inline]
+            fn data_ptr(&self) -> *const u8 {
+                self $(.$field)? .as_ptr()
+            }
+
+            #[inline]
+            fn strides(&self) -> &[usize] {
+                self $(.$field)? .strides()
+            }
+        }
+
+        impl<$($gen)*> crate::storage::StorageReadParamsMut for $S {
+            #[inline]
+            fn read_params_mut(&mut self) -> &mut crate::storage::ReadParams {
+                self $(.$field)? .spec.read_params_mut()
+            }
+        }
+
+        impl<$($gen)*> crate::storage::PlainStorageMethodsMut for $S {}
+    };
+}
+
+impl_plain_storage_methods!([ET: ElementType] Plain<ET>, .0);
+impl_plain_storage_methods!(['a, ET: ElementType] PlainView<'a, ET>, .0);
+impl_plain_storage_methods!([A, ET: ElementType] PlainBase<A, ET>);
+
+impl<S: PlainStorageMethods> Array<S> {
     /// A raw pointer to the first element, at index `[0, 0, ..., 0]`.
     ///
     /// Element `[i0, i1, ...]` is at byte offset `i0 * strides[0] + i1 * strides[1] + ...` (see
@@ -674,18 +741,20 @@ pub trait PlainArrayMethods {
     ///
     /// ```
     /// use jix::Array;
-    /// use jix::storage::PlainArrayMethods;
     /// use ndarray::{array, s};
     ///
     /// let nd = array![[1u8, 2, 3], [4, 5, 6]];
     /// let a = Array::plain_ndarray_ref(&nd)?;
-    /// assert_eq!(a.as_ptr(), nd.as_ptr()); // no copy
+    /// assert_eq!(a.data_ptr(), nd.as_ptr()); // no copy
     ///
     /// let b = Array::plain_ndarray_view(nd.slice(s![1.., 1..]))?;
-    /// assert_eq!(unsafe { *b.as_ptr() }, 5);
+    /// assert_eq!(unsafe { *b.data_ptr() }, 5);
     /// # Ok::<(), jix::Error>(())
     /// ```
-    fn as_ptr(&self) -> *const u8;
+    #[inline]
+    pub fn data_ptr(&self) -> *const u8 {
+        self.storage.data_ptr()
+    }
 
     /// The stride of each dimension, **in bytes** (ndarray's strides are in elements).
     ///
@@ -695,7 +764,6 @@ pub trait PlainArrayMethods {
     /// # Examples
     ///
     /// ```
-    /// use jix::storage::PlainArrayMethods;
     /// use jix::Array;
     /// use ndarray::{s, Array3};
     ///
@@ -706,7 +774,10 @@ pub trait PlainArrayMethods {
     /// assert_eq!(Array::plain_ndarray_view(every_other)?.strides(), &[96, 32, 16]);
     /// # Ok::<(), jix::Error>(())
     /// ```
-    fn strides(&self) -> &[usize];
+    #[inline]
+    pub fn strides(&self) -> &[usize] {
+        self.storage.strides()
+    }
 
     /// Check if the data is in standard layout: C-contiguous, i.e. row-major with no gaps.
     ///
@@ -716,7 +787,6 @@ pub trait PlainArrayMethods {
     ///
     /// ```
     /// use jix::Array;
-    /// use jix::storage::PlainArrayMethods;
     /// use ndarray::{Array2, s};
     ///
     /// let nd = Array2::<f32>::zeros((3, 4));
@@ -726,7 +796,22 @@ pub trait PlainArrayMethods {
     /// assert!(!Array::plain_ndarray_view(nd.slice(s![.., 1..3]))?.is_standard_layout());
     /// # Ok::<(), jix::Error>(())
     /// ```
-    fn is_standard_layout(&self) -> bool;
+    #[inline]
+    pub fn is_standard_layout(&self) -> bool {
+        // TODO: keep a pre-computed flag for this
+        let shape = self.shape();
+        if shape.contains(&0) {
+            return true;
+        }
+        let mut expected = self.dtype().itemsize() as u64;
+        for (&len, &stride) in std::iter::zip(shape, self.strides()).rev() {
+            if len > 1 && stride as u64 != expected {
+                return false;
+            }
+            expected *= len;
+        }
+        true
+    }
 
     /// Check if the data is contiguous: the elements fill one block of memory with no gaps, with
     /// the dims in any order (C, Fortran, or any other permutation).
@@ -737,7 +822,6 @@ pub trait PlainArrayMethods {
     /// # Examples
     ///
     /// ```
-    /// use jix::storage::PlainArrayMethods;
     /// use jix::Array;
     /// use ndarray::{s, Array2};
     ///
@@ -747,7 +831,29 @@ pub trait PlainArrayMethods {
     /// assert!(!Array::plain_ndarray_view(nd.slice(s![.., ..;2]))?.is_contiguous());
     /// # Ok::<(), jix::Error>(())
     /// ```
-    fn is_contiguous(&self) -> bool;
+    #[inline]
+    pub fn is_contiguous(&self) -> bool {
+        // TODO: keep a pre-computed flag for this
+        let shape = self.shape();
+        if shape.contains(&0) {
+            return true;
+        }
+        let strides = self.strides();
+        // Walk the stepped dims from the innermost (smallest stride) out: each must start right
+        // where the dims inside it end.
+        let mut dims = (0..shape.len())
+            .filter(|&d| shape[d] > 1)
+            .collect::<DimArray<usize>>();
+        dims.sort_by_key(|&d| strides[d]);
+        let mut expected = self.dtype().itemsize() as u64;
+        for d in dims {
+            if strides[d] as u64 != expected {
+                return false;
+            }
+            expected *= shape[d];
+        }
+        true
+    }
 
     /// The raw bytes of the array in row-major order, or `None` if it is not in
     /// [standard layout](Self::is_standard_layout).
@@ -758,14 +864,23 @@ pub trait PlainArrayMethods {
     ///
     /// ```
     /// use jix::Array;
-    /// use jix::storage::PlainArrayMethods;
     /// use ndarray::array;
     ///
     /// let a = Array::plain_ndarray(array![[1u16, 2], [3, 4]])?;
-    /// assert_eq!(a.as_bytes(), Some(&[1u8, 0, 2, 0, 3, 0, 4, 0][..]));
+    /// assert_eq!(a.as_data_bytes(), Some(&[1u8, 0, 2, 0, 3, 0, 4, 0][..]));
     /// # Ok::<(), jix::Error>(())
     /// ```
-    fn as_bytes(&self) -> Option<&[u8]>;
+    #[inline]
+    pub fn as_data_bytes(&self) -> Option<&[u8]> {
+        if !self.is_standard_layout() {
+            return None;
+        }
+        let nbytes = self.nitems() as usize * self.dtype().itemsize() as usize;
+        if nbytes == 0 {
+            return Some(&[]);
+        }
+        Some(unsafe { std::slice::from_raw_parts(self.data_ptr(), nbytes) })
+    }
 
     /// The elements of the array in row-major order, or `None` if it is not in
     /// [standard layout](Self::is_standard_layout) or the data is not aligned to the element
@@ -779,19 +894,31 @@ pub trait PlainArrayMethods {
     ///
     /// ```
     /// use jix::Array;
-    /// use jix::storage::PlainArrayMethods;
     /// use ndarray::array;
     ///
     /// let a = Array::plain_ndarray(array![[1.0f32, 2.0], [3.0, 4.0]])?;
-    /// assert_eq!(a.as_slice(), Some(&[1.0f32, 2.0, 3.0, 4.0][..]));
+    /// assert_eq!(a.as_data_slice(), Some(&[1.0f32, 2.0, 3.0, 4.0][..]));
     ///
     /// let t = Array::plain_ndarray(array![[1.0f32, 2.0], [3.0, 4.0]].reversed_axes())?;
-    /// assert_eq!(t.as_slice(), None); // not row-major
+    /// assert_eq!(t.as_data_slice(), None); // not row-major
     /// # Ok::<(), jix::Error>(())
     /// ```
-    fn as_slice(&self) -> Option<&[Self::ElementType]>
+    #[inline]
+    pub fn as_data_slice(&self) -> Option<&[S::Item]>
     where
-        Self::ElementType: Dtyped;
+        S: Storage,
+    {
+        if !self.is_standard_layout() {
+            return None;
+        }
+        let nitems = self.nitems() as usize;
+        if nitems == 0 {
+            return Some(&[]);
+        }
+        let ptr = self.data_ptr().cast::<S::Item>();
+        ptr.is_aligned()
+            .then(|| unsafe { std::slice::from_raw_parts(ptr, nitems) })
+    }
 
     /// Borrow the data as an [`ndarray::ArrayView`], without a copy.
     ///
@@ -810,95 +937,101 @@ pub trait PlainArrayMethods {
     /// # Examples
     ///
     /// ```
-    /// use jix::storage::PlainArrayMethods;
     /// use jix::Array;
     /// use ndarray::{array, s, Ix2};
     ///
     /// let nd = array![[1i32, 2, 3, 4], [5, 6, 7, 8]];
     /// let a = Array::plain_ndarray_view(nd.slice(s![.., ..;2]))?;
     ///
-    /// let view = a.as_ndarray_view::<Ix2>()?;
+    /// let view = a.as_ndarray::<Ix2>()?;
     /// assert_eq!(view, array![[1, 3], [5, 7]]);
     /// assert_eq!(view.as_ptr(), nd.as_ptr()); // same memory
     /// # Ok::<(), jix::Error>(())
     /// ```
-    fn as_ndarray_view<D>(&self) -> Result<ndarray::ArrayView<'_, Self::ElementType, D>>
+    #[inline]
+    pub fn as_ndarray<D>(&self) -> Result<ndarray::ArrayView<'_, S::Item, D>>
     where
-        Self::ElementType: Dtyped,
-        D: ndarray::Dimension;
+        S: Storage,
+        D: ndarray::Dimension,
+    {
+        use ndarray::ShapeBuilder;
 
-    /// Mutable access to the read parameters of this array, e.g. its read size. See
-    /// [`Array::read_params`](crate::Array::read_params).
-    fn read_params_mut(&mut self) -> &mut crate::storage::ReadParams;
+        let shape = self.shape();
+        let ndim = shape.len();
+        if let Some(expected) = D::NDIM {
+            ensure!(
+                ndim == expected,
+                InvalidShapeOperation,
+                "Can't create ndarray view of ndim {ndim} as an ndarray of ndim {expected}"
+            );
+        }
+        let mut dim = D::zeros(ndim);
+        for d in 0..ndim {
+            dim[d] = shape[d] as usize;
+        }
+        if shape.contains(&0) {
+            let ptr = std::ptr::NonNull::<S::Item>::dangling().as_ptr();
+            return Ok(unsafe { ndarray::ArrayView::from_shape_ptr(dim, ptr) });
+        }
+
+        let ptr = self.data_ptr().cast::<S::Item>();
+        ensure!(
+            ptr.is_aligned(),
+            InvalidArgument,
+            "Can't create ndarray view: data pointer {ptr:?} is not aligned to the element alignment {}",
+            align_of::<S::Item>()
+        );
+        let mut strides = D::zeros(ndim);
+        for d in 0..ndim {
+            let stride = self.strides()[d];
+            strides[d] = if stride.is_multiple_of(size_of::<S::Item>()) {
+                stride / size_of::<S::Item>()
+            } else if shape[d] == 1 {
+                0 // never stepped
+            } else {
+                bail!(
+                    InvalidArgument,
+                    "Can't create ndarray view: stride {stride} of dim {d} is not a multiple of the itemsize {}",
+                    size_of::<S::Item>()
+                );
+            };
+        }
+        Ok(unsafe { ndarray::ArrayView::from_shape_ptr(dim.strides(strides), ptr) })
+    }
 }
 
-macro_rules! impl_plain_array_methods {
-    ([$($gen:tt)*] $S:ty, $ET:ty $(, .$field:tt)?) => {
-        impl<$($gen)*> crate::storage::PlainArrayMethods for crate::Array<$S> {
-            type ElementType = $ET;
-
+macro_rules! impl_plain_storage_methods_ptr {
+    ($Ptr:ty) => {
+        impl<S: PlainStorageMethods> PlainStorageMethods for $Ptr {
             #[inline]
-            fn as_ptr(&self) -> *const u8 {
-                self.storage $(.$field)? .as_ptr()
+            fn data_ptr(&self) -> *const u8 {
+                (**self).data_ptr()
             }
 
             #[inline]
             fn strides(&self) -> &[usize] {
-                self.storage $(.$field)? .strides()
-            }
-
-            #[inline]
-            fn is_standard_layout(&self) -> bool {
-                self.storage $(.$field)? .is_standard_layout()
-            }
-
-            #[inline]
-            fn is_contiguous(&self) -> bool {
-                self.storage $(.$field)? .is_contiguous()
-            }
-
-            #[inline]
-            fn as_bytes(&self) -> Option<&[u8]> {
-                self.storage $(.$field)? .as_bytes()
-            }
-
-            #[inline]
-            fn as_slice(&self) -> Option<&[Self::ElementType]>
-            where
-                Self::ElementType: crate::dtype::Dtyped,
-            {
-                self.storage $(.$field)? .as_slice()
-            }
-
-            #[inline]
-            fn as_ndarray_view<D>(
-                &self,
-            ) -> crate::error::Result<ndarray::ArrayView<'_, Self::ElementType, D>>
-            where
-                Self::ElementType: crate::dtype::Dtyped,
-                D: ndarray::Dimension,
-            {
-                self.storage $(.$field)? .as_ndarray_view()
-            }
-
-            #[inline]
-            fn read_params_mut(&mut self) -> &mut crate::storage::ReadParams {
-                self.storage $(.$field)? .spec.read_params_mut()
+                (**self).strides()
             }
         }
     };
 }
 
-impl_plain_array_methods!([T: Dtyped] Plain<T>, T, .0);
-impl_plain_array_methods!(['a, ET: ElementType] PlainView<'a, ET>, ET, .0);
-impl_plain_array_methods!([A, ET: ElementType] PlainBase<A, ET>, ET);
+impl_plain_storage_methods_ptr!(&S);
+impl_plain_storage_methods_ptr!(&mut S);
+impl_plain_storage_methods_ptr!(Box<S>);
+impl_plain_storage_methods_ptr!(std::rc::Rc<S>);
+impl_plain_storage_methods_ptr!(std::sync::Arc<S>);
+
+impl<S: PlainStorageMethodsMut> PlainStorageMethodsMut for &mut S {}
+impl<S: PlainStorageMethodsMut> PlainStorageMethodsMut for Box<S> {}
 
 #[cfg(test)]
 mod tests {
     use ndarray::{ArrayD, Ix3, array, s};
 
+    use crate::dtype::Dtyped;
     use crate::scalar::bool8;
-    use crate::storage::PlainArrayMethods;
+    use crate::storage::{Plain, PlainView, TypeDyn};
     use crate::{Array, ReadContext};
 
     // -----------------------------------------------------------------------
@@ -994,6 +1127,45 @@ mod tests {
             .to_ndarray_sub(&[1..3, 0..2])
             .unwrap();
         assert_eq!(got, array![[4i32, 5], [7, 8]]);
+    }
+
+    #[test]
+    fn owned_with_an_offset_reads_the_offset_data() {
+        let nd = array![[1i32, 2, 3], [4, 5, 6], [7, 8, 9]].slice_move(s![1.., 1..]);
+        let got = Array::plain_ndarray(nd).unwrap().to_ndarray().unwrap();
+        assert_eq!(got, array![[5i32, 6], [8, 9]]);
+    }
+
+    #[test]
+    fn to_plain_copies_in_the_same_memory_order() {
+        let nd = array![[1i32, 2, 3], [4, 5, 6]];
+        let a = Array::plain_ndarray(nd.clone().reversed_axes()).unwrap();
+
+        let copy = a.view().to_plain().unwrap();
+        assert_ne!(copy.data_ptr(), a.data_ptr());
+        assert_eq!(copy.strides(), a.strides());
+        assert_eq!(copy.to_ndarray().unwrap(), nd.t());
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn to_plain_of_a_view_too_big_to_copy_fails() {
+        let x = 7i32;
+        let ptr = (&raw const x).cast::<u8>();
+        let a = unsafe {
+            Array::<PlainView<i32>>::plain_ndarray_ptr(ptr, &[1 << 61], &[0], i32::DTYPE)
+        }
+        .unwrap();
+        assert_eq!(a.get(&[5]).unwrap(), 7);
+        let err = a.to_plain().err().unwrap();
+        assert_eq!(err.kind(), crate::error::ErrorKind::InvalidShapeOperation);
+    }
+
+    #[test]
+    fn owned_round_trips_through_type_dyn() {
+        let nd = array![[1i32, 2, 3], [4, 5, 6]];
+        let a: Array<Plain<TypeDyn>> = Array::plain_ndarray(nd.clone()).unwrap().into_typed_dyn();
+        assert_eq!(a.into_typed::<i32>().unwrap().to_ndarray().unwrap(), nd);
     }
 
     #[test]
@@ -1272,21 +1444,21 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // PlainArrayMethods
+    // PlainStorageMethods
     // -----------------------------------------------------------------------
 
     #[test]
     fn methods_standard_layout() {
         let nd = array![[1i32, 2, 3], [4, 5, 6]];
         let a = Array::plain_ndarray_ref(&nd).unwrap();
-        assert_eq!(a.as_ptr(), nd.as_ptr().cast::<u8>());
+        assert_eq!(a.data_ptr(), nd.as_ptr().cast::<u8>());
         assert_eq!(a.strides(), &[12, 4]);
         assert!(a.is_standard_layout());
         assert!(a.is_contiguous());
-        assert_eq!(a.as_slice(), Some(&[1, 2, 3, 4, 5, 6][..]));
+        assert_eq!(a.as_data_slice(), Some(&[1, 2, 3, 4, 5, 6][..]));
         let bytes = nd.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
-        assert_eq!(a.as_bytes(), Some(&bytes[..]));
-        assert_eq!(a.as_ndarray_view().unwrap(), nd);
+        assert_eq!(a.as_data_bytes(), Some(&bytes[..]));
+        assert_eq!(a.as_ndarray().unwrap(), nd);
     }
 
     #[test]
@@ -1296,9 +1468,9 @@ mod tests {
         assert_eq!(a.strides(), &[4, 12]);
         assert!(!a.is_standard_layout());
         assert!(a.is_contiguous());
-        assert_eq!(a.as_slice(), None);
-        assert_eq!(a.as_bytes(), None);
-        assert_eq!(a.as_ndarray_view().unwrap(), nd.t());
+        assert_eq!(a.as_data_slice(), None);
+        assert_eq!(a.as_data_bytes(), None);
+        assert_eq!(a.as_ndarray().unwrap(), nd.t());
     }
 
     #[test]
@@ -1308,7 +1480,29 @@ mod tests {
         let a = Array::plain_ndarray_view(permuted.clone()).unwrap();
         assert!(!a.is_standard_layout());
         assert!(a.is_contiguous());
-        assert_eq!(a.as_ndarray_view::<ndarray::IxDyn>().unwrap(), permuted);
+        assert_eq!(a.as_ndarray::<ndarray::IxDyn>().unwrap(), permuted);
+    }
+
+    #[test]
+    fn methods_through_pointers() {
+        use std::sync::Arc;
+
+        let nd = array![[1i32, 2, 3], [4, 5, 6]];
+        let a = Array::plain_ndarray(nd.clone()).unwrap();
+        let ptr = a.data_ptr();
+
+        // Through a `Box`, which allows mutable access
+        let mut boxed = Array::from_storage(Box::new(a.into_storage()));
+        assert_eq!(boxed.data_ptr(), ptr);
+        assert_eq!(boxed.as_data_slice(), Some(&[1, 2, 3, 4, 5, 6][..]));
+        boxed.read_params_mut().set_read_size((16, 32));
+        assert_eq!(boxed.read_params().read_size(), (16, 32));
+
+        // Through a shared pointer
+        let arc = Array::from_storage(Arc::new(boxed.into_storage()));
+        assert_eq!(arc.data_ptr(), ptr);
+        assert_eq!(arc.strides(), &[12, 4]);
+        assert_eq!(arc.view().as_ndarray().unwrap(), nd);
     }
 
     #[test]
@@ -1316,12 +1510,12 @@ mod tests {
         let nd = array![[1i32, 2, 3, 4], [5, 6, 7, 8]];
         for sliced in [nd.slice(s![.., ..;2]), nd.slice(s![.., 1..3])] {
             let a = Array::plain_ndarray_view(sliced).unwrap();
-            assert_eq!(a.as_ptr(), sliced.as_ptr().cast::<u8>());
+            assert_eq!(a.data_ptr(), sliced.as_ptr().cast::<u8>());
             assert!(!a.is_standard_layout());
             assert!(!a.is_contiguous());
-            assert_eq!(a.as_slice(), None);
-            assert_eq!(a.as_bytes(), None);
-            let view = a.as_ndarray_view::<ndarray::Ix2>().unwrap();
+            assert_eq!(a.as_data_slice(), None);
+            assert_eq!(a.as_data_bytes(), None);
+            let view = a.as_ndarray::<ndarray::Ix2>().unwrap();
             assert_eq!(view, sliced);
             assert_eq!(view.as_ptr(), sliced.as_ptr());
         }
@@ -1329,7 +1523,7 @@ mod tests {
         let row = nd.slice(s![1..2, ..]);
         let a = Array::plain_ndarray_view(row).unwrap();
         assert!(a.is_standard_layout());
-        assert_eq!(a.as_slice(), Some(&[5, 6, 7, 8][..]));
+        assert_eq!(a.as_data_slice(), Some(&[5, 6, 7, 8][..]));
     }
 
     #[test]
@@ -1347,8 +1541,8 @@ mod tests {
         .unwrap();
         assert!(a.is_standard_layout());
         assert!(a.is_contiguous());
-        assert_eq!(a.as_slice(), Some(&data[..]));
-        assert_eq!(a.as_ndarray_view().unwrap(), array![[1u16, 2, 3]]);
+        assert_eq!(a.as_data_slice(), Some(&data[..]));
+        assert_eq!(a.as_ndarray().unwrap(), array![[1u16, 2, 3]]);
     }
 
     #[test]
@@ -1365,8 +1559,8 @@ mod tests {
         .unwrap();
         assert!(!a.is_standard_layout());
         assert!(!a.is_contiguous());
-        assert_eq!(a.as_slice(), None);
-        let view = a.as_ndarray_view::<ndarray::Ix2>().unwrap();
+        assert_eq!(a.as_data_slice(), None);
+        let view = a.as_ndarray::<ndarray::Ix2>().unwrap();
         assert_eq!(view, array![[7, 8], [7, 8], [7, 8]]);
         assert_eq!(view.strides(), &[0, 1]);
     }
@@ -1377,9 +1571,9 @@ mod tests {
         let a = Array::plain_ndarray(nd).unwrap();
         assert!(a.is_standard_layout());
         assert!(a.is_contiguous());
-        assert_eq!(a.as_slice(), Some(&[][..]));
-        assert_eq!(a.as_bytes(), Some(&[][..]));
-        let view = a.as_ndarray_view::<ndarray::Ix2>().unwrap();
+        assert_eq!(a.as_data_slice(), Some(&[][..]));
+        assert_eq!(a.as_data_bytes(), Some(&[][..]));
+        let view = a.as_ndarray::<ndarray::Ix2>().unwrap();
         assert_eq!(view.shape(), &[0, 3]);
 
         // An empty array may come with a null pointer.
@@ -1392,11 +1586,8 @@ mod tests {
             )
         }
         .unwrap();
-        assert_eq!(a.as_slice(), Some(&[][..]));
-        assert_eq!(
-            a.as_ndarray_view::<ndarray::Ix2>().unwrap().shape(),
-            &[2, 0]
-        );
+        assert_eq!(a.as_data_slice(), Some(&[][..]));
+        assert_eq!(a.as_ndarray::<ndarray::Ix2>().unwrap().shape(), &[2, 0]);
     }
 
     #[test]
@@ -1412,11 +1603,11 @@ mod tests {
             )
         }
         .unwrap();
-        assert_eq!(a.as_ptr(), base);
+        assert_eq!(a.data_ptr(), base);
         assert!(a.is_standard_layout());
-        assert_eq!(a.as_bytes().map(<[u8]>::len), Some(24));
-        assert_eq!(a.as_slice(), None);
-        let err = a.as_ndarray_view::<ndarray::Ix2>().unwrap_err();
+        assert_eq!(a.as_data_bytes().map(<[u8]>::len), Some(24));
+        assert_eq!(a.as_data_slice(), None);
+        let err = a.as_ndarray::<ndarray::Ix2>().unwrap_err();
         assert_eq!(err.kind(), crate::error::ErrorKind::InvalidArgument);
     }
 
@@ -1425,7 +1616,7 @@ mod tests {
         use crate::error::ErrorKind;
 
         let a = Array::plain_ndarray(array![[1i32, 2], [3, 4]]).unwrap();
-        let err = a.as_ndarray_view::<ndarray::Ix3>().unwrap_err();
+        let err = a.as_ndarray::<ndarray::Ix3>().unwrap_err();
         assert_eq!(err.kind(), ErrorKind::InvalidShapeOperation);
 
         // A stride that is not a whole number of elements on a stepped dim.
@@ -1439,7 +1630,7 @@ mod tests {
             )
         }
         .unwrap();
-        let err = a.as_ndarray_view::<ndarray::Ix2>().unwrap_err();
+        let err = a.as_ndarray::<ndarray::Ix2>().unwrap_err();
         assert_eq!(err.kind(), ErrorKind::InvalidArgument);
     }
 
@@ -1475,14 +1666,59 @@ mod tests {
         }
         .unwrap();
         let a = Array::from_storage(storage);
-        assert_eq!(a.as_ptr(), ptr);
+        assert_eq!(a.data_ptr(), ptr);
         assert_eq!(a.strides(), &[4, 12]);
         assert!(!a.is_standard_layout());
         assert!(a.is_contiguous());
-        assert_eq!(a.as_bytes(), None);
+        assert_eq!(a.as_data_bytes(), None);
 
         let a = a.into_typed::<i32>().unwrap();
-        assert_eq!(a.as_slice(), None);
-        assert_eq!(a.as_ndarray_view().unwrap(), array![[1, 4], [2, 5], [3, 6]]);
+        assert_eq!(a.as_data_slice(), None);
+        assert_eq!(a.as_ndarray().unwrap(), array![[1, 4], [2, 5], [3, 6]]);
+    }
+
+    #[test]
+    fn clone_is_contiguous_in_the_same_dim_order() {
+        use ndarray::ShapeBuilder;
+
+        let nd = ArrayD::from_shape_fn(vec![3, 4, 5].f(), |i| {
+            (i[0] * 100 + i[1] * 10 + i[2]) as i32
+        });
+        let cases = [
+            nd.clone(),
+            nd.clone().slice_move(s![.., 1..3, ..]).into_dyn(),
+            nd.clone().permuted_axes(vec![2, 0, 1]),
+            nd.clone().slice_move(s![.., 0..0, ..]).into_dyn(),
+            ArrayD::from_elem(vec![], 7),
+        ];
+        for nd in cases {
+            let a = Array::plain_ndarray(nd.clone()).unwrap();
+            let b = a.clone();
+            assert_eq!(b.to_ndarray().unwrap(), nd);
+            let view = b.as_ndarray::<ndarray::IxDyn>().unwrap();
+            assert!(view.as_slice_memory_order().is_some());
+            if !nd.is_empty() {
+                let strides = a.as_ndarray::<ndarray::IxDyn>().unwrap().strides().to_vec();
+                let mut order = (0..nd.ndim()).collect::<Vec<_>>();
+                order.sort_by_key(|&d| std::cmp::Reverse(strides[d]));
+                assert!(
+                    order
+                        .windows(2)
+                        .all(|w| view.strides()[w[0]] > view.strides()[w[1]])
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn clone_plain_view_shares_the_data() {
+        let nd = array![[1i32, 2, 3], [4, 5, 6]];
+        let nd = nd.t();
+        let a = Array::plain_ndarray_view(nd).unwrap();
+        let b = a.clone();
+        assert_eq!(b.to_ndarray().unwrap(), nd);
+        let b_view = b.as_ndarray::<ndarray::Ix2>().unwrap();
+        assert_eq!(b_view.as_ptr(), nd.as_ptr());
+        assert_eq!(b_view.strides(), nd.strides());
     }
 }

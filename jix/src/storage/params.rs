@@ -56,14 +56,11 @@ impl Default for ReadSize {
 ///
 /// A [`ReadContext`](crate::ReadContext) holds the params its reads use. An array holds the params
 /// that its reads without a context use, see [`Array::read_params`]; set them on a compact or plain
-/// array with `read_params_mut` (e.g.
-/// [`CompactArrayMethods::read_params_mut`](crate::storage::CompactArrayMethods::read_params_mut)),
-/// and the lazy views built on it inherit them.
+/// array with [`Array::read_params_mut`], and the lazy views built on it inherit them.
 ///
 /// # Examples
 ///
 /// ```
-/// use jix::storage::PlainArrayMethods;
 /// use jix::{Array, ReadContext};
 ///
 /// let mut a = Array::plain_ndarray(ndarray::Array1::<i32>::zeros(100))?;
@@ -111,6 +108,28 @@ impl ReadParams {
     }
 }
 
+/// Mutable access to the [`ReadParams`] of a compact or plain storage, and of pointers to them.
+///
+/// An [`Array`] of such a storage has the same method, [`Array::read_params_mut`].
+pub trait StorageReadParamsMut: crate::util::Sealed {
+    /// See [`Array::read_params_mut`].
+    fn read_params_mut(&mut self) -> &mut ReadParams;
+}
+
+impl<S: StorageReadParamsMut> StorageReadParamsMut for &mut S {
+    #[inline]
+    fn read_params_mut(&mut self) -> &mut ReadParams {
+        (**self).read_params_mut()
+    }
+}
+
+impl<S: StorageReadParamsMut> StorageReadParamsMut for Box<S> {
+    #[inline]
+    fn read_params_mut(&mut self) -> &mut ReadParams {
+        (**self).read_params_mut()
+    }
+}
+
 /// Parameters for writing a block-compressed array: its block layout and codec.
 ///
 /// `CompactParams` groups two independent sets of configuration:
@@ -119,8 +138,9 @@ impl ReadParams {
 ///   via [`codec`](Self::codec), [`level`](Self::level) and [`filters`](Self::filters). It affects
 ///   the compression ratio and CPU cost, not the block layout.
 /// - **Block layout** - the nd-block shape the array is divided into, each block compressed
-///   independently, plus related hints propagated through lazy views. It is critical for
-///   performance and should match the access pattern of your workload.
+///   independently, set via [`block_shape`](Self::block_shape) or computed from
+///   [`block_size`](Self::block_size). It is critical for performance and should match the access
+///   pattern of your workload.
 ///
 /// # When are params applied?
 ///
@@ -180,8 +200,9 @@ impl CompactParams {
     /// larger than the array is clamped to the array's length in that dim. This overrides any
     /// auto-computed shape.
     ///
-    /// Unless [`block_shape_fixed_dims`](Self::block_shape_fixed_dims) is also set, every dimension
-    /// is marked fixed, so the shape is preserved as-is when it is later propagated.
+    /// The block shape is kept as is when the array, or a lazy view over it, is compacted again
+    /// without a new block shape, except along dims where an op makes the block length
+    /// irrelevant, such as a broadcast dim.
     ///
     /// Fails with `TooManyDimensions` if given more than [`NDIM_MAX`](crate::NDIM_MAX) entries.
     pub fn block_shape(mut self, block_shape: &[BlockSize]) -> Result<Self> {
@@ -204,7 +225,8 @@ impl CompactParams {
     /// larger than the maximum block size has no fixed dim.
     ///
     /// Fails with `TooManyDimensions` if given more than [`NDIM_MAX`](crate::NDIM_MAX) entries.
-    pub fn block_shape_fixed_dims(mut self, fixed: &[bool]) -> Result<Self> {
+    #[allow(dead_code)]
+    pub(crate) fn block_shape_fixed_dims(mut self, fixed: &[bool]) -> Result<Self> {
         check_ndim(fixed.len())?;
         self.block_shape_fixed_dims = Some(fixed.iter().copied().collect());
         Ok(self)
@@ -212,10 +234,12 @@ impl CompactParams {
 
     /// Sets the target block size in bytes, used when auto-computing the block shape.
     ///
-    /// When `block_shape` is not set, or some of its dimensions are not fixed, the block shape is
-    /// scaled so that each block is approximately this many bytes. The default is then a size
-    /// chosen according to the CPU cache sizes; for a fully fixed block shape it is the shape's
-    /// size in bytes.
+    /// When `block_shape` is not set, the block shape is chosen so that each block is
+    /// approximately this many bytes. That includes recomputing a block shape inherited from a
+    /// source whose own block shape was auto-computed, and resizing the dims of an inherited block
+    /// shape that an op made irrelevant, such as a broadcast dim. A block shape set with
+    /// [`block_shape`](Self::block_shape), here or on the source, is kept as is. The default is a
+    /// size chosen according to the CPU cache sizes.
     #[must_use]
     pub fn block_size(mut self, size_hint: u64) -> Self {
         self.block_size = Some(size_hint);
@@ -1463,7 +1487,7 @@ mod tests {
 
     #[test]
     fn views_inherit_the_codec_of_the_first_compact_input() {
-        use crate::storage::{CompactArrayMethods, Filter};
+        use crate::storage::Filter;
 
         let nd = ndarray::Array1::from_iter(0..16i32);
         let params = CompactParams::new().filters(&[Filter::BitShuffle]).unwrap();
@@ -1473,11 +1497,11 @@ mod tests {
         assert!(plain.storage().spec().encoder_params().is_none());
 
         let c = (plain.view() + bit.view()).compact().unwrap();
-        assert!(matches!(c.filters(), [Filter::BitShuffle]));
+        assert!(matches!(c.compression_filters(), [Filter::BitShuffle]));
         let c = (bit.view() + byte.view()).compact().unwrap();
-        assert!(matches!(c.filters(), [Filter::BitShuffle]));
+        assert!(matches!(c.compression_filters(), [Filter::BitShuffle]));
         let c = (-plain.view()).reshape(&[4, 4]).compact().unwrap();
-        assert!(matches!(c.filters(), [Filter::ByteShuffle]));
+        assert!(matches!(c.compression_filters(), [Filter::ByteShuffle]));
     }
 
     #[test]

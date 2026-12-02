@@ -30,8 +30,13 @@ mod bitmap;
 pub(crate) use bitmap::*;
 
 mod sealed {
-    /// Seals a public trait: only this crate can implement it.
     pub trait Sealed {}
+
+    impl<S: Sealed> Sealed for &S {}
+    impl<S: Sealed> Sealed for &mut S {}
+    impl<S: Sealed> Sealed for Box<S> {}
+    impl<S: Sealed> Sealed for std::rc::Rc<S> {}
+    impl<S: Sealed> Sealed for std::sync::Arc<S> {}
 }
 pub(crate) use sealed::Sealed;
 
@@ -679,10 +684,7 @@ impl<'a, T> PtrNoalias<'a, T> {
     /// this type exists for truthful.
     #[inline(always)]
     pub(crate) unsafe fn new(ptr: *const u8, span: usize) -> Self {
-        Self(
-            unsafe { std::slice::from_raw_parts(ptr, span) },
-            PhantomData,
-        )
+        unsafe { Self(std::slice::from_raw_parts(ptr, span), PhantomData) }
     }
 
     /// Wraps the start of `bytes` as a `noalias` pointer to `T`.
@@ -727,10 +729,7 @@ impl<'a, T> PtrMutNoalias<'a, T> {
     /// `noalias` tag this type exists for truthful.
     #[inline(always)]
     pub(crate) unsafe fn new(ptr: *mut u8, span: usize) -> Self {
-        Self(
-            unsafe { std::slice::from_raw_parts_mut(ptr, span) },
-            PhantomData,
-        )
+        unsafe { Self(std::slice::from_raw_parts_mut(ptr, span), PhantomData) }
     }
 
     /// Wraps the start of `bytes` as a `noalias` pointer to `T`.

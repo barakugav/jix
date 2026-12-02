@@ -2,7 +2,8 @@ use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 
 use jix_core::Array;
-use jix_core::storage::{CompactArrayMethods, CompactParams};
+use jix_core::StorageBase;
+use jix_core::storage::{CompactParams, StorageReadParamsMut};
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::inspect::{PyStaticConstant, PyStaticExpr};
 use pyo3::prelude::*;
@@ -36,7 +37,7 @@ use crate::util::IntoPyResult;
 ///         the heap; blocks are paged in on demand. Defaults to `False`. **Caution:** modifying
 ///         the file while the returned array is live has undefined behavior. Not supported for
 ///         file-like objects.
-///     params: A dictionary with the optional keys `read_size` and `block_shape_fixed_dims`, see
+///     params: A dictionary with the optional key `read_size`, see
 ///         [`jix.compact()`][jix.compact]; other keys raise `TypeError`. The block shape, codec and
 ///         filters come from the archive, and arrays later compacted from the result inherit them.
 ///     validation: How strictly the archive is validated:
@@ -95,9 +96,8 @@ pub fn read_array(
     mmap: bool,
     validation: Option<ArchiveValidation>,
 ) -> PyResult<PyArray> {
-    let params = resolve_array_params(py, params, &["read_size", "block_shape_fixed_dims"])?;
+    let params = resolve_array_params(py, params, &["read_size"])?;
     let validation = validation.map(|v| v.0).unwrap_or_default();
-    let apply_params = |array: &mut dyn CompactArrayMethods| apply_read_params(array, &params);
 
     if let Ok(path) = path_or_reader.extract::<PathBuf>() {
         py.detach(|| {
@@ -115,13 +115,13 @@ pub fn read_array(
             Ok(if !mmap {
                 let mut array =
                     Array::read_from_file_with(&path, offset, len, validation).into_py_result()?;
-                apply_params(&mut array)?;
+                apply_read_params(&mut array, &params);
                 PyArray::from_core(array.into_any())
             } else {
                 let mut array = unsafe {
                     Array::read_from_file_mmap(&path, offset, len, validation).into_py_result()?
                 };
-                apply_params(&mut array)?;
+                apply_read_params(&mut array, &params);
                 PyArray::from_core(array.into_any())
             })
         })
@@ -139,7 +139,7 @@ pub fn read_array(
         // Can't detach the GIL since the reader is a Python object.
         let mut reader = BufReader::new(PyReader::new(path_or_reader.clone())?);
         let mut array = Array::read_from(&mut reader, len, validation).into_py_result()?;
-        apply_params(&mut array)?;
+        apply_read_params(&mut array, &params);
 
         // Leave the reader at the current position after reading the array, BufReader may have read ahead
         let read_ahead = reader.buffer().len() as i64;
@@ -155,20 +155,14 @@ pub fn read_array(
     }
 }
 
-/// Applies the `read_size` and `block_shape_fixed_dims` keys of a parsed `params` dict.
-pub(crate) fn apply_read_params(
-    array: &mut dyn CompactArrayMethods,
+/// Applies the `read_size` key of a parsed `params` dict.
+pub(crate) fn apply_read_params<S: StorageBase + StorageReadParamsMut>(
+    array: &mut Array<S>,
     params: &ResolvedParams,
-) -> PyResult<()> {
+) {
     if let Some(read_size) = params.read_size {
         array.read_params_mut().set_read_size(read_size);
     }
-    if let Some(fixed_dims) = &params.block_shape_fixed_dims {
-        array
-            .set_block_shape_fixed_dims(fixed_dims)
-            .into_py_result()?;
-    }
-    Ok(())
 }
 
 /// The `validation` mode of [`crate::archive::read_array`].
@@ -217,8 +211,8 @@ impl<'a, 'py> FromPyObject<'a, 'py> for ArchiveValidation {
 ///     append: When `False` (default), the file is created and must not already exist.
 ///         When `True`, the array is appended to an existing file (or a new one is created).
 ///         Ignored when `path_or_writer` is a file-like object.
-///     params: A dictionary with the optional keys `block_shape`, `block_shape_fixed_dims`,
-///         `block_size`, `codec`, `compression_level` and `filters`, see
+///     params: A dictionary with the optional keys `block_shape`, `block_size`, `codec`,
+///         `compression_level` and `filters`, see
 ///         [`jix.compact()`][jix.compact]; other keys raise `TypeError` (`read_size` too, as it is
 ///         not stored in the file). Unset keys are inherited from the source array. Ignored when
 ///         the source is already compact.
@@ -264,7 +258,6 @@ pub fn write_array(
         params,
         &[
             "block_shape",
-            "block_shape_fixed_dims",
             "block_size",
             "codec",
             "compression_level",

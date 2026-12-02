@@ -125,8 +125,8 @@ where
         ArrayStorageInfo::new_deps("IntoType", [&self.inner])
     }
     #[inline]
-    fn as_compact(&self) -> Option<crate::storage::CompactView<'_, TypeDyn>> {
-        self.inner.as_compact()
+    fn downcast_variant_ref(&self) -> Option<crate::storage::StorageVariantRef<'_>> {
+        self.inner.downcast_variant_ref()
     }
 
     type ElementTypeChange<NewET: ElementType> = IntoType<S, NewET>;

@@ -362,6 +362,9 @@ define_reduction_op!(
     /// and complex inputs keep their input width (`f16 -> f16`, `f32 -> f32`, `Complex<f32> ->
     /// Complex<f32>`, ...).
     ///
+    /// Integers narrower than 64 bits are summed in a 64-bit integer, which can overflow on huge
+    /// arrays. If it does, cast to `float64` first: `jix.mean(jix.cast(a, np.float64))`.
+    ///
     /// An empty reduction raises `RuntimeError`.
     ///
     /// Args:

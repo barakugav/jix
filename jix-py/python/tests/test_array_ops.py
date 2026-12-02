@@ -32,6 +32,16 @@ def test_compact_is_independent():
     np.testing.assert_array_equal(copied.numpy(), za.numpy())
 
 
+def test_block_shape():
+    za = jix.compact(np.zeros((6, 4), dtype=np.float32), params={"block_shape": [4, 2]})
+    assert za.block_shape == (4, 2)
+    assert jix.compact(za).block_shape == (4, 2)
+    assert jix.slice(za, (slice(None), slice(None))).block_shape == (4, 2)
+    assert (za + 1).block_shape is None
+    assert za.T.block_shape is None
+    assert za.plain().block_shape is None
+
+
 # ---------------------------------------------------------------------------
 # plain
 # ---------------------------------------------------------------------------
