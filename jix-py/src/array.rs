@@ -429,6 +429,29 @@ impl PyArray {
         self.numpy_dtype(py).map(NumpyDtype)
     }
 
+    /// The block shape of a compact array, or `None` if the array is not compact.
+    ///
+    /// Returns a tuple of block lengths, one per dimension, or `None` if the array is not compact,
+    /// e.g., a plain array or a lazy view.
+    ///
+    /// ```python
+    /// import jix
+    ///
+    /// a = jix.compact([[1, 2], [3, 4], [5, 6]], params={"block_shape": [2, 1]})
+    /// assert a.block_shape == (2, 1)
+    /// assert (a + 1).block_shape is None
+    /// assert a.plain().block_shape is None
+    /// ```
+    #[getter]
+    pub fn block_shape<'py>(&self, py: Python<'py>) -> PyResult<Option<Shape<'py>>> {
+        let Some(StorageVariantRef::Compact(storage)) = self.arr.storage().downcast_variant_ref()
+        else {
+            return Ok(None);
+        };
+        let block_shape = PyTuple::new(py, storage.block_shape().iter().copied())?;
+        Ok(Some(Shape(block_shape)))
+    }
+
     /// Decode the array (or a sub-region of it) into a NumPy array.
     ///
     /// This is the primary way to materialize a [`jix.Array`][jix.Array] into a form that ordinary
