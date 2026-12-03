@@ -14,7 +14,7 @@ use crate::common::{create_compact, create_ndarray};
 fn to_ndarray_sub_ctx(
     array: &Array<impl StorageBase>,
     region: &[Range<u64>; 2],
-    ctx: &Context,
+    context: &Context,
 ) -> ndarray::Array2<i32> {
     let shape = region
         .clone()
@@ -23,7 +23,7 @@ fn to_ndarray_sub_ctx(
     let buf = unsafe {
         std::slice::from_raw_parts_mut(out.as_mut_ptr().cast::<u8>(), out.len() * size_of::<i32>())
     };
-    array.to_buf_slice(region, buf, Some(ctx)).unwrap();
+    array.to_buf_slice(region, buf, Some(context)).unwrap();
     unsafe { out.assume_init() }
 }
 

@@ -223,7 +223,7 @@ impl<S: StorageBase> Array<S> {
                 ))
             };
             let mut out = unsafe { StridedBuf::from_slice_mut(buf, buf_strides) };
-            self.to_buf_strided_checked(&index, OutBuf::push(&mut out), None)?;
+            unsafe { self.to_buf_strided_checked(&index, OutBuf::push(&mut out), None) }?;
         }
         Ok(unsafe { array.assume_init() })
     }
@@ -294,7 +294,7 @@ impl<S: StorageBase> Array<S> {
         let strides = default_strides_slice(&size, dtype.itemsize() as usize);
         let index = unsafe { Index::new_unchecked(&start, &size) };
         let mut out = unsafe { StridedBuf::from_slice_mut(buf, strides) };
-        self.to_buf_strided_checked(&index, OutBuf::push(&mut out), context)?;
+        unsafe { self.to_buf_strided_checked(&index, OutBuf::push(&mut out), context) }?;
         Ok(())
     }
 
@@ -365,7 +365,7 @@ impl<S: StorageBase> Array<S> {
         }
         let index = unsafe { Index::new_unchecked(&start, &size) };
         let mut slot = None;
-        self.to_buf_strided_checked(&index, OutBuf::pull(&mut slot), context)?;
+        unsafe { self.to_buf_strided_checked(&index, OutBuf::pull(&mut slot), context) }?;
         Ok(slot.expect("a pull read puts its buffer in the slot"))
     }
 
@@ -443,13 +443,13 @@ impl<S: StorageBase> Array<S> {
         }
         let index = unsafe { Index::new_unchecked(&start, &size) };
         check_out_buf_impl(out, &index, itemsize)?;
-        self.to_buf_strided_checked(&index, OutBuf::push(&mut out.view_mut()), context)
+        unsafe { self.to_buf_strided_checked(&index, OutBuf::push(&mut out.view_mut()), context) }
     }
 
     // Like `to_buf_strided` / `to_buf_strided_into`, for an `index` the caller checked against the
     // shape and the region size, and an `out` that passes `check_out_buf_impl`.
     #[inline(always)]
-    fn to_buf_strided_checked<'a>(
+    unsafe fn to_buf_strided_checked<'a>(
         &'a self,
         index: &Index<'_>,
         out: OutBuf<'_, 'a>,
@@ -508,8 +508,6 @@ fn to_buf_strided_slow_dyn_dispatch<'a>(
         4 => to_buf_strided_slow_dyn::<Dim<4>>,
         5 => to_buf_strided_slow_dyn::<Dim<5>>,
         6 => to_buf_strided_slow_dyn::<Dim<6>>,
-        7 => to_buf_strided_slow_dyn::<Dim<7>>,
-        8 => to_buf_strided_slow_dyn::<Dim<8>>,
         _ => to_buf_strided_slow_dyn::<DimDyn>,
     };
     to_ndarray_fn(storage, index, context, out)
@@ -716,7 +714,7 @@ impl<S: StorageBase> Array<S> {
             let index = unsafe { Index::new_unchecked(&start, &shape_usize) };
             let buf = unsafe { std::slice::from_raw_parts_mut(data_ptr, nbytes) };
             let mut out = unsafe { StridedBuf::from_slice_mut(buf, strides.clone()) };
-            self.to_buf_strided_checked(&index, OutBuf::push(&mut out), None)?;
+            unsafe { self.to_buf_strided_checked(&index, OutBuf::push(&mut out), None) }?;
         }
         let mut array =
             unsafe { Array::plain_owned(allocation, data_ptr, shape, &strides, dtype.clone()) }?;

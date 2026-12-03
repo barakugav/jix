@@ -8,7 +8,7 @@ use crate::storage::{
 };
 use crate::util::iter::NdIter;
 use crate::util::{
-    AlignedBytes, IterExt, NdCopier, PtrMutNoalias, PtrNoalias, SliceExt, default_logical_strides,
+    IterExt, NdCopier, PtrMutNoalias, PtrNoalias, SliceExt, default_logical_strides,
     default_strides, scale_read_shape,
 };
 use crate::{Context, Dim, DimDyn, DimVec, Dimension, StorageBase};
@@ -207,7 +207,7 @@ fn compact_into_builder_dyn<B: BlockTableBuilder, D: Dimension>(
     };
 
     let itemsize = encoder.dtype.itemsize() as usize;
-    let alignment = encoder.dtype.alignment().as_usize();
+    let alignment = encoder.dtype.alignment();
     let block_size_bytes = block_size as usize * itemsize;
     let block_strides = default_strides(&block_shape, itemsize);
     let block_compressed_bound = encoder.encode_bound(block_size_bytes);
@@ -241,9 +241,10 @@ fn compact_into_builder_dyn<B: BlockTableBuilder, D: Dimension>(
     let max_chunk_size = D::vec(ndim, |dim| chunk_shape[dim].min(shape[dim]) as usize);
     check_region_size(max_chunk_size.as_ref(), itemsize)?;
 
-    let mut chunk_buf = AlignedBytes::new_padded(alignment);
-    let mut tmp_block_plain = AlignedBytes::new_padded(alignment);
-    let mut tmp_block_compressed = AlignedBytes::new_padded(alignment);
+    let max_chunk_bytes = max_chunk_size.as_ref().iter().product::<usize>() * itemsize;
+    let mut chunk_pool_buf = context.allocate_buf(max_chunk_bytes, alignment);
+    let mut block_plain_pool_buf = context.allocate_buf(block_size_bytes, alignment);
+    let mut block_compressed_pool_buf = context.allocate_buf(block_compressed_bound, alignment);
     let mut builder = builder_init(nblocks, block_shape.as_ref(), decoder_cfg)?;
 
     // Outer loop over chunks. The extension yields each chunk's active element extent, clamped
@@ -260,18 +261,13 @@ fn compact_into_builder_dyn<B: BlockTableBuilder, D: Dimension>(
         let chunk_start = D::vec(ndim, |dim| chunk_idx[dim] * chunk_shape[dim]);
         let chunk_size_usize = D::vec(ndim, |dim| chunk_size[dim] as usize);
         let chunk_bytes = chunk_size.as_ref().iter().product::<u64>() as usize * itemsize;
-        chunk_buf.clear();
-        chunk_buf.reserve(chunk_bytes);
-        unsafe { chunk_buf.set_len(chunk_bytes) };
+        let chunk_buf = &mut chunk_pool_buf.as_mut_slice()[..chunk_bytes];
         let chunk_strides = default_strides(&chunk_size, itemsize);
         storage.read_data_push(
             &unsafe { Index::new_unchecked(chunk_start.as_ref(), chunk_size_usize.as_ref()) },
             context,
             &mut unsafe {
-                StridedBuf::from_slice_mut(
-                    chunk_buf.as_mut_slice(),
-                    chunk_strides.as_ref().to_dim_vec::<DimDyn>(),
-                )
+                StridedBuf::from_slice_mut(chunk_buf, chunk_strides.as_ref().to_dim_vec::<DimDyn>())
             },
         )?;
         let chunk_offset_base = (0..ndim)
@@ -308,43 +304,40 @@ fn compact_into_builder_dyn<B: BlockTableBuilder, D: Dimension>(
 
             let plain_data = if full_block && full_block_in_place {
                 // Compress straight from the chunk buffer, no gather needed.
-                &chunk_buf.as_slice()[src_byte_offset..][..block_size_bytes]
+                &chunk_buf[src_byte_offset..][..block_size_bytes]
             } else {
                 // Gather the block out of the chunk buffer with the target block strides,
                 // zero-padding boundary blocks first.
-                tmp_block_plain.clear();
-                tmp_block_plain.reserve(block_size_bytes);
-                unsafe { tmp_block_plain.set_len(block_size_bytes) };
+                let tmp_block_plain = &mut block_plain_pool_buf.as_mut_slice()[..block_size_bytes];
                 if !full_block {
                     // TODO: to we need to fill all?
                     tmp_block_plain.fill(0); // zero-pad,
                 }
                 unsafe {
                     copier.copy(
-                        PtrNoalias::from_slice(
-                            chunk_buf.as_slice().get_unchecked(src_byte_offset..),
-                        ),
-                        PtrMutNoalias::from_slice(tmp_block_plain.as_mut_slice()),
+                        PtrNoalias::from_slice(chunk_buf.get_unchecked(src_byte_offset..)),
+                        PtrMutNoalias::from_slice(tmp_block_plain),
                         D::vec(ndim, |dim| block_active_size[dim] as usize).as_ref(),
                         chunk_strides.as_ref(),
                         block_strides.as_ref(),
                         dtype,
                     )
                 };
-                tmp_block_plain.as_slice()
+                tmp_block_plain
             };
 
             // Compress block data
-            tmp_block_compressed.clear();
-            tmp_block_compressed.reserve(block_compressed_bound);
-            unsafe { tmp_block_compressed.set_len(block_compressed_bound) };
-            let cdata_len = encoder.encode(plain_data, tmp_block_compressed.as_mut_slice())?;
+            let tmp_block_compressed =
+                &mut block_compressed_pool_buf.as_mut_slice()[..block_compressed_bound];
+            let cdata_len = encoder.encode(plain_data, tmp_block_compressed)?;
             debug_assert!(cdata_len <= block_compressed_bound);
-            unsafe { tmp_block_compressed.set_len(cdata_len) };
 
-            builder.write_compressed_block(block_index, tmp_block_compressed.as_slice())?;
+            builder.write_compressed_block(block_index, &tmp_block_compressed[..cdata_len])?;
         }
     }
+    context.return_buf(chunk_pool_buf);
+    context.return_buf(block_plain_pool_buf);
+    context.return_buf(block_compressed_pool_buf);
 
     builder.finalize()
 }
