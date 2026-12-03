@@ -395,7 +395,7 @@ pub(crate) mod tests {
 
     pub(crate) fn make_block_table<T: Dtyped>(
         blocks: &[&[T]],
-    ) -> BlockTable<crate::storage::block::Owned, T> {
+    ) -> BlockTable<crate::storage::block::Owned> {
         let block_len = blocks[0].len() as BlockSize;
         let data: Vec<u8> = blocks
             .iter()

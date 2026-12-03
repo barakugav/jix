@@ -11,8 +11,11 @@
 //! actual nd-array logic and delegates 1D block I/O to
 //! [`BlockTable`](crate::storage::block::BlockTable).
 
+use std::marker::PhantomData;
+
 use crate::dimension::dim_arr;
 use crate::dtype::Dtype;
+use crate::element_type::check_element_type;
 use crate::error::Result;
 use crate::storage::block::{BlockSize, BlockTable, BlockTableStorage, Owned, View};
 use crate::storage::cache_id::ArrayCacheId;
@@ -179,8 +182,9 @@ pub(crate) struct ArrayBlockTableStorageBase<S, ET>
 where
     S: BlockTableStorage,
 {
-    pub(crate) blocks: BlockTable<S, ET>,
+    pub(crate) blocks: BlockTable<S>,
     shape: DimDyn,
+    element_type: PhantomData<ET>,
 
     pub(crate) spec: ArraySpecOwned,
     cache_id: ArrayCacheId,
@@ -193,14 +197,11 @@ where
     ///
     /// The block shape resolved from `params` must match the block geometry already encoded in
     /// `blocks`.
-    pub(crate) fn new(
-        blocks: BlockTable<S, ET>,
-        shape: DimDyn,
-        params: CompactParams,
-    ) -> Result<Self>
+    pub(crate) fn new(blocks: BlockTable<S>, shape: DimDyn, params: CompactParams) -> Result<Self>
     where
         ET: ElementType,
     {
+        check_element_type::<ET>(blocks.dtype())?;
         let shape_slice = shape.as_slice();
         let mut spec = params.into_spec(
             shape_slice,
@@ -229,6 +230,7 @@ where
         Ok(Self {
             blocks,
             shape,
+            element_type: PhantomData,
             spec,
             cache_id,
         })
@@ -564,6 +566,7 @@ where
             cache_id: self.cache_id,
             blocks: self.blocks.as_ref(),
             shape: self.shape.clone(),
+            element_type: PhantomData,
             spec: self.spec.clone(),
         }
     }
@@ -580,6 +583,7 @@ where
         Ok(ArrayBlockTableStorageBase {
             blocks: self.blocks.to_owned()?,
             shape: self.shape.clone(),
+            element_type: PhantomData,
             spec,
             cache_id,
         })
@@ -592,10 +596,12 @@ where
     where
         ET: ElementType,
     {
+        check_element_type::<NewET>(self.blocks.dtype())?;
         Ok(ArrayBlockTableStorageBase {
             cache_id: self.cache_id,
-            blocks: self.blocks.element_type_change()?,
+            blocks: self.blocks,
             shape: self.shape,
+            element_type: PhantomData,
             spec: self.spec,
         })
     }
@@ -612,6 +618,7 @@ impl<ET> Clone for CompactView<'_, ET> {
         CompactView(ArrayBlockTableStorageBase {
             blocks: base.blocks.clone(),
             shape: base.shape.clone(),
+            element_type: PhantomData,
             spec: base.spec.clone(),
             cache_id: base.cache_id,
         })

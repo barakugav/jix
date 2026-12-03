@@ -98,7 +98,7 @@ impl<S: StorageBase> Array<S> {
         }
 
         let builder = self.compact_into_builder(&mut params, builder_init)?;
-        let blocks = unsafe { builder.into_table::<S::ElementType>()? };
+        let blocks = unsafe { builder.into_table()? };
         let shape = DimDyn::from_slice(self.shape());
         Ok(Array {
             storage: Compact(ArrayBlockTableStorageBase::new(blocks, shape, params)?),
