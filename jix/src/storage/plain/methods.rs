@@ -1,8 +1,10 @@
 use std::marker::PhantomData;
 
 use crate::error::{Result, bail, check_alloc_size, ensure};
-use crate::storage::plain::Owned;
-use crate::storage::{ElementType, Plain, PlainBase, PlainView};
+use crate::storage::plain::PlainDataOwned;
+use crate::storage::{
+    ElementType, Plain, PlainBase, PlainData, PlainDataMut, PlainDataView, PlainView,
+};
 use crate::util::{DimArray, NdCopier, PtrMutNoalias, PtrNoalias, SendSync, dim_arr};
 use crate::{Array, Storage, StorageBase};
 
@@ -25,15 +27,15 @@ impl<ET> Clone for PlainView<'_, ET> {
     }
 }
 
-impl<A, ET> PlainBase<A, ET> {
+impl<A: PlainData, ET> PlainBase<A, ET> {
     #[inline]
     fn as_ptr(&self) -> *const u8 {
         self.data.as_ptr()
     }
 
-    pub(super) fn as_view(&self) -> PlainBase<&(), ET> {
+    pub(super) fn as_view(&self) -> PlainBase<PlainDataView<'_>, ET> {
         PlainBase {
-            allocation: &(),
+            allocation: PlainDataView::new(),
             data: self.data,
             shape: self.shape.clone(),
             strides: self.strides.clone(),
@@ -43,7 +45,7 @@ impl<A, ET> PlainBase<A, ET> {
         }
     }
 
-    fn to_owned(&self) -> Result<PlainBase<Owned, ET>> {
+    fn to_owned(&self) -> Result<PlainBase<PlainDataOwned, ET>> {
         let shape = dim_arr(self.shape.len(), |d| self.shape[d] as usize);
         let itemsize = self.dtype.itemsize() as usize;
         check_alloc_size(&shape, itemsize)?;
@@ -58,7 +60,7 @@ impl<A, ET> PlainBase<A, ET> {
 
         let nitems = shape.iter().product::<usize>();
         let nbytes = nitems * itemsize;
-        let mut allocation = Owned::alloc(nbytes, self.dtype.alignment().as_usize())?;
+        let mut allocation = PlainDataOwned::alloc(nbytes, self.dtype.alignment().as_usize())?;
         if nitems > 0 {
             let src_span = itemsize
                 + std::iter::zip(&shape, &self.strides)
@@ -133,7 +135,7 @@ macro_rules! impl_plain_storage_methods {
 }
 impl_plain_storage_methods!([ET: ElementType] Plain<ET>, .0);
 impl_plain_storage_methods!(['a, ET: ElementType] PlainView<'a, ET>, .0);
-impl_plain_storage_methods!([A, ET: ElementType] PlainBase<A, ET>);
+impl_plain_storage_methods!([A: PlainData, ET: ElementType] PlainBase<A, ET>);
 macro_rules! impl_plain_storage_methods_ptr {
     ($Ptr:ty) => {
         impl<S: PlainStorageMethods> PlainStorageMethods for $Ptr {
@@ -161,6 +163,7 @@ impl_plain_storage_methods_ptr!(std::sync::Arc<S>);
 /// See also [`PlainStorageMethods`].
 pub trait PlainStorageMethodsMut: PlainStorageMethods {}
 impl<ET: ElementType> PlainStorageMethodsMut for Plain<ET> {}
+impl<A: PlainDataMut, ET: ElementType> PlainStorageMethodsMut for PlainBase<A, ET> {}
 impl<S: PlainStorageMethodsMut> PlainStorageMethodsMut for &mut S {}
 impl<S: PlainStorageMethodsMut> PlainStorageMethodsMut for Box<S> {}
 
@@ -631,14 +634,13 @@ mod tests {
     fn methods_plain_base() {
         use crate::TypeDyn;
         use crate::dtype::Dtyped;
-        use crate::storage::PlainBase;
+        use crate::storage::{PlainBase, PlainDataOwned};
 
-        let data = vec![1i32, 2, 3, 4, 5, 6];
-        let ptr = data.as_ptr().cast::<u8>();
-        let storage = unsafe {
-            PlainBase::<Vec<i32>, TypeDyn>::new(data, ptr, &[3, 2], &[4, 12], i32::DTYPE)
-        }
-        .unwrap();
+        let data = PlainDataOwned::from_vec(vec![1i32, 2, 3, 4, 5, 6]);
+        let ptr = data.as_ptr();
+        let storage =
+            unsafe { PlainBase::<_, TypeDyn>::new(data, ptr, &[3, 2], &[4, 12], i32::DTYPE) }
+                .unwrap();
         let a = Array::from_storage(storage);
         assert_eq!(a.data_ptr(), ptr);
         assert_eq!(a.strides(), &[4, 12]);

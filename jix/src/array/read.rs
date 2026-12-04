@@ -706,7 +706,7 @@ impl<S: StorageBase> Array<S> {
         }
         let nbytes = if is_empty { 0 } else { nbytes };
         let mut allocation =
-            crate::storage::plain::Owned::alloc(nbytes, dtype.alignment().as_usize())?;
+            crate::storage::plain::PlainDataOwned::alloc(nbytes, dtype.alignment().as_usize())?;
         let data_ptr = allocation.as_mut_ptr();
         advise_huge_pages(data_ptr, nbytes);
 

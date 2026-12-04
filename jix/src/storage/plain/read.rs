@@ -5,13 +5,14 @@ use crate::element_type::check_element_type;
 use crate::error::Result;
 use crate::storage::{
     ArraySpec, ArrayStorageInfo, ElementType, Index, OutBuf, OutBufInner, Plain, PlainBase,
-    PlainView, StridedBuf, check_out_buf, write_out_buf_slot,
+    PlainData, PlainView, StridedBuf, check_out_buf, write_out_buf_slot,
 };
 use crate::{Context, StorageBase};
 
-impl<A, ET> crate::storage::ArrayStorageImpl for PlainBase<A, ET> {}
+impl<A: PlainData, ET> crate::storage::ArrayStorageImpl for PlainBase<A, ET> {}
 impl<A, ET> StorageBase for PlainBase<A, ET>
 where
+    A: PlainData,
     ET: ElementType,
 {
     type ElementType = ET;

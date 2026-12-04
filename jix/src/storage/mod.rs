@@ -45,7 +45,7 @@ mod compact;
 pub use compact::*;
 
 pub(crate) mod plain;
-pub use plain::{Plain, PlainBase, PlainStorageMethods, PlainStorageMethodsMut, PlainView};
+pub use plain::*;
 
 pub(crate) mod params;
 pub use params::ArraySpec; // ArraySpec is doc(hidden), keep in a separate `pub use`

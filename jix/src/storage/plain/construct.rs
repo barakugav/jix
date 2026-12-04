@@ -4,18 +4,21 @@ use std::ptr::NonNull;
 use crate::dtype::{Dtype, Dtyped};
 use crate::error::{Result, bail, check_ndim, ensure, error};
 use crate::storage::params::{ArraySpecFlags, ReadTiling, read_layout_order_insert_dont_care_dim};
-use crate::storage::plain::Owned;
-use crate::storage::{CompactParams, ElementType, Plain, PlainBase, PlainView, TypeDyn};
+use crate::storage::plain::PlainDataOwned;
+use crate::storage::{
+    CompactParams, ElementType, Plain, PlainBase, PlainData, PlainDataView, PlainView, TypeDyn,
+};
 use crate::util::{DimArray, DimIdx, IterExt, SendSync, dim_arr};
 use crate::{Array, DimDyn, Dimension, PlainArray, StorageBase};
 
-impl<A> PlainBase<A, TypeDyn> {
+impl<A: PlainData> PlainBase<A, TypeDyn> {
     /// Construct a `PlainBase` storage from a raw pointer, shape, and byte strides.
     ///
     /// # Arguments
     ///
-    /// * `allocation` - any value that owns (or keeps alive) the memory behind `data`; stored
-    ///   alongside the pointer so the borrow checker enforces its lifetime through `A`.
+    /// * `allocation` - a value that owns (or keeps alive) the memory behind `data`; stored
+    ///   alongside the pointer so the borrow checker enforces its lifetime through `A`. If `A` is
+    ///   a [`PlainDataMut`](crate::storage::PlainDataMut), the storage may write the memory.
     /// * `data` - pointer to the first element (i.e. already offset to
     ///   `[0, 0, ..., 0]` of the logical view).
     /// * `shape` - number of elements along each dimension.
@@ -163,7 +166,7 @@ impl<T> PlainArray<T> {
         let strides = strides_from_ndarray::<T>(arr.shape(), arr.strides())?;
 
         let (allocation, allocation_offset) = arr.into_raw_vec_and_offset();
-        let mut allocation = Owned::from_vec(allocation);
+        let mut allocation = PlainDataOwned::from_vec(allocation);
         let mut data_ptr = allocation.as_mut_ptr();
         if let Some(allocation_offset) = allocation_offset {
             data_ptr = unsafe { data_ptr.add(allocation_offset * size_of::<T>()) };
@@ -175,7 +178,7 @@ impl<T> PlainArray<T> {
 
 impl<ET: ElementType> Array<Plain<ET>> {
     pub(crate) unsafe fn plain_owned(
-        allocation: Owned,
+        allocation: PlainDataOwned,
         data: *const u8,
         shape: &[u64],
         strides: &[usize],
@@ -283,7 +286,7 @@ impl<ET> Array<PlainView<'_, ET>> {
     where
         ET: ElementType,
     {
-        let allocation = &();
+        let allocation = PlainDataView::new();
         let storage = unsafe { PlainBase::new(allocation, data_ptr, shape, strides, dtype) }?;
         Ok(Array::from_storage(PlainView(
             storage.element_type_change::<ET>()?,

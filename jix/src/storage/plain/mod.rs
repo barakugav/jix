@@ -9,16 +9,15 @@ use crate::util::SendSync;
 mod construct;
 pub(crate) use construct::strides_from_ndarray;
 
-mod data;
-
-pub(crate) use data::*;
-
 mod read;
 
 mod methods;
 pub use methods::*;
 
 mod write;
+
+mod data;
+pub use data::*;
 
 /// Uncompressed nd-array storage that owns its data.
 ///
@@ -29,7 +28,7 @@ mod write;
 /// Its data can be accessed directly, without a copy, through methods of `Array`, e.g.
 /// [`Array::data_ptr`](crate::Array::data_ptr), and written in place, e.g. by
 /// [`Array::assign_array`](crate::Array::assign_array).
-pub struct Plain<ET>(pub(crate) PlainBase<Owned, ET>);
+pub struct Plain<ET>(pub(crate) PlainBase<PlainDataOwned, ET>);
 
 /// Uncompressed nd-array storage that borrows its data.
 ///
@@ -42,7 +41,7 @@ pub struct Plain<ET>(pub(crate) PlainBase<Owned, ET>);
 ///
 /// Its data is accessible directly, without a copy, through methods of `Array`, e.g.
 /// [`Array::data_ptr`](crate::Array::data_ptr).
-pub struct PlainView<'a, T>(pub(crate) PlainBase<&'a (), T>);
+pub struct PlainView<'a, T>(pub(crate) PlainBase<PlainDataView<'a>, T>);
 
 /// Storage type that provides a zero-copy view into an arbitrary strided buffer.
 ///
@@ -55,13 +54,15 @@ pub struct PlainView<'a, T>(pub(crate) PlainBase<&'a (), T>);
 /// Fortran-contiguous, transposed, sliced with gaps, etc.): a pull read lends a view of the
 /// requested sub-region at these strides, and a push read copies it into the destination.
 ///
-/// The type parameter `A` is the *owner* of the underlying memory and can be any type; keeping it
-/// alongside the pointer keeps the data valid. Most code uses one of the two aliases:
+/// The type parameter `A` is the *owner* of the underlying memory, a [`PlainData`]; keeping it
+/// alongside the pointer keeps the data valid. If it is also a [`PlainDataMut`], the data can be
+/// written in place, e.g. by [`Array::assign_array`](crate::Array::assign_array). Most code uses
+/// one of the two wrappers:
 ///
-/// * [`Plain<ET>`] - owns the data allocation (see
+/// * [`Plain<ET>`] - owns the data allocation, a [`PlainDataOwned`] (see
 ///   [`Array::plain_ndarray`](crate::Array::plain_ndarray)).
-/// * [`PlainView<'a, ET>`] - borrows the data, `&'a ()` is a marker for the borrowed allocation
-///   (see [`Array::plain_ndarray_ref`](crate::Array::plain_ndarray_ref)).
+/// * [`PlainView<'a, ET>`] - borrows the data, [`PlainDataView<'a>`] is a marker for the borrowed
+///   allocation (see [`Array::plain_ndarray_ref`](crate::Array::plain_ndarray_ref)).
 ///
 /// Other owners, e.g. a Python object keeping a NumPy buffer alive, use `PlainBase` directly
 /// through [`PlainBase::new`].
@@ -93,7 +94,7 @@ pub struct PlainView<'a, T>(pub(crate) PlainBase<&'a (), T>);
 /// assert_eq!(result, array![[11.0f32, 22.0], [33.0, 44.0]]);
 /// # Ok::<(), jix::Error>(())
 /// ```
-pub struct PlainBase<A, ET> {
+pub struct PlainBase<A: PlainData, ET> {
     #[allow(unused)]
     allocation: A,
 
