@@ -4,8 +4,8 @@ use crate::dtype::Dtype;
 use crate::element_type::check_element_type;
 use crate::error::Result;
 use crate::storage::{
-    ArraySpec, ArrayStorageInfo, ElementType, Index, OutBuf, OutBufInner, Plain, PlainBase,
-    PlainData, PlainView, StridedBuf, check_out_buf, write_out_buf_slot,
+    ArraySpec, ArrayStorageInfo, ElementType, Index, OutBuf, OutBufInner, PlainBase, PlainData,
+    StridedBuf, check_out_buf, write_out_buf_slot,
 };
 use crate::{Context, StorageBase};
 
@@ -73,7 +73,7 @@ where
 
     fn downcast_variant_ref(&self) -> Option<crate::storage::StorageVariantRef<'_>> {
         // Re-tagging to `TypeDyn` never fails
-        let view = PlainView(self.as_view().element_type_change().unwrap());
+        let view = self.as_view().element_type_change().unwrap();
         Some(crate::storage::StorageVariantRef::Plain(view))
     }
 
@@ -90,73 +90,6 @@ where
             element_type: PhantomData,
             spec: self.spec,
         })
-    }
-}
-
-macro_rules! forward_plain_storage {
-    () => {
-        #[inline(always)]
-        fn read_data<'rd>(
-            &'rd self,
-            index: &crate::storage::Index<'_>,
-            context: &crate::Context,
-            out: crate::storage::OutBuf<'_, 'rd>,
-        ) -> crate::error::Result<()> {
-            self.0.read_data(index, context, out)
-        }
-
-        #[inline(always)]
-        fn shape(&self) -> &[u64] {
-            self.0.shape()
-        }
-        #[inline(always)]
-        fn dtype(&self) -> &crate::dtype::Dtype {
-            self.0.dtype()
-        }
-        #[inline]
-        fn spec(&self) -> crate::storage::ArraySpec<'_> {
-            self.0.spec()
-        }
-
-        fn info(&self) -> crate::storage::ArrayStorageInfo<'_> {
-            self.0.info()
-        }
-
-        fn downcast_variant_ref(&self) -> Option<crate::storage::StorageVariantRef<'_>> {
-            self.0.downcast_variant_ref()
-        }
-    };
-}
-
-impl<ET> crate::storage::ArrayStorageImpl for Plain<ET> {}
-impl<ET> StorageBase for Plain<ET>
-where
-    ET: ElementType,
-{
-    type ElementType = ET;
-
-    forward_plain_storage!();
-
-    type ElementTypeChange<NewET: ElementType> = Plain<NewET>;
-    #[inline]
-    fn element_type_change<NewET: ElementType>(self) -> Result<Self::ElementTypeChange<NewET>> {
-        Ok(Plain(self.0.element_type_change()?))
-    }
-}
-
-impl<ET> crate::storage::ArrayStorageImpl for PlainView<'_, ET> {}
-impl<'a, ET> StorageBase for PlainView<'a, ET>
-where
-    ET: ElementType,
-{
-    type ElementType = ET;
-
-    forward_plain_storage!();
-
-    type ElementTypeChange<NewET: ElementType> = PlainView<'a, NewET>;
-    #[inline]
-    fn element_type_change<NewET: ElementType>(self) -> Result<Self::ElementTypeChange<NewET>> {
-        Ok(PlainView(self.0.element_type_change()?))
     }
 }
 

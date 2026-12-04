@@ -8,25 +8,6 @@ use crate::storage::{
 use crate::util::{DimArray, NdCopier, PtrMutNoalias, PtrNoalias, SendSync, dim_arr};
 use crate::{Array, Storage, StorageBase};
 
-impl<ET: ElementType> Clone for Plain<ET> {
-    fn clone(&self) -> Self {
-        Plain(self.0.to_owned().expect("Failed to clone Plain storage"))
-    }
-}
-impl<ET> Clone for PlainView<'_, ET> {
-    fn clone(&self) -> Self {
-        PlainView(PlainBase {
-            allocation: self.0.allocation,
-            data: self.0.data,
-            shape: self.0.shape.clone(),
-            strides: self.0.strides.clone(),
-            dtype: self.0.dtype.clone(),
-            element_type: PhantomData,
-            spec: self.0.spec.clone(),
-        })
-    }
-}
-
 impl<A: PlainData, ET> PlainBase<A, ET> {
     #[inline]
     fn as_ptr(&self) -> *const u8 {
@@ -133,8 +114,6 @@ macro_rules! impl_plain_storage_methods {
         }
     };
 }
-impl_plain_storage_methods!([ET: ElementType] Plain<ET>, .0);
-impl_plain_storage_methods!(['a, ET: ElementType] PlainView<'a, ET>, .0);
 impl_plain_storage_methods!([A: PlainData, ET: ElementType] PlainBase<A, ET>);
 macro_rules! impl_plain_storage_methods_ptr {
     ($Ptr:ty) => {
@@ -162,7 +141,6 @@ impl_plain_storage_methods_ptr!(std::sync::Arc<S>);
 ///
 /// See also [`PlainStorageMethods`].
 pub trait PlainStorageMethodsMut: PlainStorageMethods {}
-impl<ET: ElementType> PlainStorageMethodsMut for Plain<ET> {}
 impl<A: PlainDataMut, ET: ElementType> PlainStorageMethodsMut for PlainBase<A, ET> {}
 impl<S: PlainStorageMethodsMut> PlainStorageMethodsMut for &mut S {}
 impl<S: PlainStorageMethodsMut> PlainStorageMethodsMut for Box<S> {}
@@ -434,6 +412,25 @@ impl<S: PlainStorageMethods> Array<S> {
             };
         }
         Ok(unsafe { ndarray::ArrayView::from_shape_ptr(dim.strides(strides), ptr) })
+    }
+}
+
+impl<ET: ElementType> Clone for Plain<ET> {
+    fn clone(&self) -> Self {
+        self.to_owned().expect("Failed to clone Plain storage")
+    }
+}
+impl<ET> Clone for PlainView<'_, ET> {
+    fn clone(&self) -> Self {
+        PlainBase {
+            allocation: self.allocation,
+            data: self.data,
+            shape: self.shape.clone(),
+            strides: self.strides.clone(),
+            dtype: self.dtype.clone(),
+            element_type: PhantomData,
+            spec: self.spec.clone(),
+        }
     }
 }
 

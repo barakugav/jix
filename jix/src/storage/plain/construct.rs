@@ -185,7 +185,7 @@ impl<ET: ElementType> Array<Plain<ET>> {
         dtype: Dtype,
     ) -> Result<Self> {
         let storage = unsafe { PlainBase::new(allocation, data, shape, strides, dtype) }?;
-        Ok(Array::from_storage(Plain(storage.element_type_change()?)))
+        Ok(Array::from_storage(storage.element_type_change()?))
     }
 }
 
@@ -288,9 +288,7 @@ impl<ET> Array<PlainView<'_, ET>> {
     {
         let allocation = PlainDataView::new();
         let storage = unsafe { PlainBase::new(allocation, data_ptr, shape, strides, dtype) }?;
-        Ok(Array::from_storage(PlainView(
-            storage.element_type_change::<ET>()?,
-        )))
+        Ok(Array::from_storage(storage.element_type_change::<ET>()?))
     }
 }
 

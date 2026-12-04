@@ -19,30 +19,6 @@ mod write;
 mod data;
 pub use data::*;
 
-/// Uncompressed nd-array storage that owns its data.
-///
-/// Same as [`PlainBase`] (see there for details), owning the heap allocation of the data.
-/// Created by [`Array::plain_ndarray`](crate::Array::plain_ndarray) and
-/// [`Array::to_plain`](crate::Array::to_plain).
-///
-/// Its data can be accessed directly, without a copy, through methods of `Array`, e.g.
-/// [`Array::data_ptr`](crate::Array::data_ptr), and written in place, e.g. by
-/// [`Array::assign_array`](crate::Array::assign_array).
-pub struct Plain<ET>(pub(crate) PlainBase<PlainDataOwned, ET>);
-
-/// Uncompressed nd-array storage that borrows its data.
-///
-/// Same as [`PlainBase`] (see there for details) but borrows the data for the lifetime `'a`
-/// instead of owning it.
-///
-/// Created by [`Array::plain_ndarray_ref`](crate::Array::plain_ndarray_ref),
-/// [`Array::plain_ndarray_view`](crate::Array::plain_ndarray_view) and
-/// [`Array::plain_ndarray_ptr`](crate::Array::plain_ndarray_ptr).
-///
-/// Its data is accessible directly, without a copy, through methods of `Array`, e.g.
-/// [`Array::data_ptr`](crate::Array::data_ptr).
-pub struct PlainView<'a, T>(pub(crate) PlainBase<PlainDataView<'a>, T>);
-
 /// Storage type that provides a zero-copy view into an arbitrary strided buffer.
 ///
 /// `PlainBase` lets uncompressed data be the storage of an `Array`, unlike the block-compressed
@@ -57,7 +33,7 @@ pub struct PlainView<'a, T>(pub(crate) PlainBase<PlainDataView<'a>, T>);
 /// The type parameter `A` is the *owner* of the underlying memory, a [`PlainData`]; keeping it
 /// alongside the pointer keeps the data valid. If it is also a [`PlainDataMut`], the data can be
 /// written in place, e.g. by [`Array::assign_array`](crate::Array::assign_array). Most code uses
-/// one of the two wrappers:
+/// one of two types:
 ///
 /// * [`Plain<ET>`] - owns the data allocation, a [`PlainDataOwned`] (see
 ///   [`Array::plain_ndarray`](crate::Array::plain_ndarray)).
@@ -105,3 +81,27 @@ pub struct PlainBase<A: PlainData, ET> {
     element_type: PhantomData<ET>,
     spec: ArraySpecOwned,
 }
+
+/// Uncompressed nd-array storage that owns its data.
+///
+/// A [`PlainBase`] (see there for details) that owns the heap allocation of the data.
+/// Created by [`Array::plain_ndarray`](crate::Array::plain_ndarray) and
+/// [`Array::to_plain`](crate::Array::to_plain).
+///
+/// Its data can be accessed directly, without a copy, through methods of `Array`, e.g.
+/// [`Array::data_ptr`](crate::Array::data_ptr), and written in place, e.g. by
+/// [`Array::assign_array`](crate::Array::assign_array).
+pub type Plain<ET> = PlainBase<PlainDataOwned, ET>;
+
+/// Uncompressed nd-array storage that borrows its data.
+///
+/// A [`PlainBase`] (see there for details) that borrows the data for the lifetime `'a` instead of
+/// owning it.
+///
+/// Created by [`Array::plain_ndarray_ref`](crate::Array::plain_ndarray_ref),
+/// [`Array::plain_ndarray_view`](crate::Array::plain_ndarray_view) and
+/// [`Array::plain_ndarray_ptr`](crate::Array::plain_ndarray_ptr).
+///
+/// Its data is accessible directly, without a copy, through methods of `Array`, e.g.
+/// [`Array::data_ptr`](crate::Array::data_ptr).
+pub type PlainView<'a, ET> = PlainBase<PlainDataView<'a>, ET>;

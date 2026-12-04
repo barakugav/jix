@@ -1,7 +1,7 @@
 use crate::Context;
 use crate::error::{Result, check_get_range};
 use crate::storage::{
-    ArraySpec, ElementType, Index, OutBuf, Plain, PlainBase, PlainDataMut, StorageMut, StridedBuf,
+    ArraySpec, ElementType, Index, OutBuf, PlainBase, PlainDataMut, StorageMut, StridedBuf,
 };
 use crate::util::{dim_arr, strided_span_bytes};
 
@@ -49,31 +49,6 @@ impl<A: PlainDataMut, ET: ElementType> StorageMut for PlainBase<A, ET> {
         data: &mut dyn FnMut(&Index<'_>, &Context, OutBuf<'_, 'a>) -> Result<()>,
     ) -> Result<()> {
         unsafe { self.write_data_fn(index, context, spec, data) }
-    }
-}
-
-impl<ET: ElementType> StorageMut for Plain<ET> {
-    unsafe fn write_data_fn<'a>(
-        &mut self,
-        index: &Index<'_>,
-        context: &Context,
-        spec: Option<&ArraySpec<'_>>,
-        data: impl FnMut(&Index<'_>, &Context, OutBuf<'_, 'a>) -> Result<()>,
-    ) -> Result<()>
-    where
-        Self: Sized,
-    {
-        unsafe { self.0.write_data_fn(index, context, spec, data) }
-    }
-
-    unsafe fn write_data_fn_dyn<'a>(
-        &mut self,
-        index: &Index<'_>,
-        context: &Context,
-        spec: Option<&ArraySpec<'_>>,
-        data: &mut dyn FnMut(&Index<'_>, &Context, OutBuf<'_, 'a>) -> Result<()>,
-    ) -> Result<()> {
-        unsafe { self.0.write_data_fn_dyn(index, context, spec, data) }
     }
 }
 
