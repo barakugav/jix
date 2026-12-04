@@ -52,6 +52,15 @@ fn warm_up<T, R>(make: fn() -> T, op: fn(&T) -> R) -> &'static T {
     input
 }
 
+/// Like [`warm_up`], for an op that mutates its input.
+fn warm_up_mut<T, R>(make: fn() -> T, op: fn(&mut T) -> R) -> &'static mut T {
+    let input = Box::leak(Box::new(make()));
+    for _ in 0..WARMUP_CALLS {
+        black_box(op(black_box(&mut *input)));
+    }
+    input
+}
+
 fn read_compact_item_op(a: &CompactArray<i32>) -> i32 {
     a.get(&ITEM).unwrap()
 }
@@ -132,6 +141,16 @@ fn op2_add_plain_full(input: &'static (PlainArray<i32>, PlainArray<i32>)) -> nda
     black_box(op2_add_plain_full_op(input))
 }
 
+fn write_plain_item_op(a: &mut PlainArray<i32>) {
+    a.set(&ITEM, 7).unwrap()
+}
+
+#[library_benchmark]
+#[bench::default(args = (plain, write_plain_item_op), setup = warm_up_mut)]
+fn write_plain_item(input: &'static mut PlainArray<i32>) {
+    write_plain_item_op(black_box(input))
+}
+
 library_benchmark_group!(
     name = core,
     benchmarks = [
@@ -142,7 +161,8 @@ library_benchmark_group!(
         op1_neg_plain_item,
         op1_neg_plain_full,
         op2_add_plain_item,
-        op2_add_plain_full
+        op2_add_plain_full,
+        write_plain_item
     ]
 );
 
