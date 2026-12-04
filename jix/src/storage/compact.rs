@@ -656,15 +656,6 @@ pub trait CompactStorageMethods: StorageBase + crate::util::Sealed {
     where
         Self: Sized;
 }
-
-/// Methods of the block-compressed storages that allow mutable access.
-///
-/// See also [`CompactStorageMethods`].
-pub trait CompactStorageMethodsMut:
-    CompactStorageMethods + crate::storage::StorageReadParamsMut
-{
-}
-
 macro_rules! impl_compact_storage_methods {
     ([$($gen:tt)*] $S:ty) => {
         impl<$($gen)*> crate::util::Sealed for $S {}
@@ -696,7 +687,6 @@ macro_rules! impl_compact_storage_methods {
             }
         }
 
-        impl<$($gen)*> crate::storage::CompactStorageMethodsMut for $S {}
 
         impl<$($gen)*> crate::__private::BlockShapeFixedDims for $S {
             fn block_shape_fixed_dims(&self) -> Vec<bool> {
@@ -709,10 +699,52 @@ macro_rules! impl_compact_storage_methods {
         }
     };
 }
+impl_compact_storage_methods!([ET: ElementType] Compact<ET>);
+impl_compact_storage_methods!(['a, ET: ElementType] CompactView<'a, ET>);
+impl_compact_storage_methods!([ET: ElementType] CompactMmap<ET>);
+macro_rules! impl_compact_storage_methods_ptr {
+    ($Ptr:ty) => {
+        impl<S: CompactStorageMethods> CompactStorageMethods for $Ptr {
+            #[inline]
+            fn block_shape(&self) -> &[BlockSize] {
+                (**self).block_shape()
+            }
 
-impl_compact_storage_methods!([ET: crate::ElementType] Compact<ET>);
-impl_compact_storage_methods!(['a, ET: crate::ElementType] CompactView<'a, ET>);
-impl_compact_storage_methods!([ET: crate::ElementType] CompactMmap<ET>);
+            #[inline]
+            fn codec(&self) -> &crate::storage::Codec {
+                (**self).codec()
+            }
+
+            #[inline]
+            fn compression_filters(&self) -> &[crate::storage::Filter] {
+                (**self).compression_filters()
+            }
+
+            #[inline]
+            fn clone_compact(&self) -> Result<Compact<Self::ElementType>> {
+                (**self).clone_compact()
+            }
+        }
+    };
+}
+impl_compact_storage_methods_ptr!(&S);
+impl_compact_storage_methods_ptr!(&mut S);
+impl_compact_storage_methods_ptr!(Box<S>);
+impl_compact_storage_methods_ptr!(std::rc::Rc<S>);
+impl_compact_storage_methods_ptr!(std::sync::Arc<S>);
+
+/// Methods of the block-compressed storages that allow mutable access.
+///
+/// See also [`CompactStorageMethods`].
+pub trait CompactStorageMethodsMut: CompactStorageMethods {}
+impl<ET: ElementType> CompactStorageMethodsMut for Compact<ET> {}
+macro_rules! impl_compact_storage_methods_mut_ptr {
+    ($Ptr:ty) => {
+        impl<S: CompactStorageMethodsMut> CompactStorageMethodsMut for $Ptr {}
+    };
+}
+impl_compact_storage_methods_mut_ptr!(&mut S);
+impl_compact_storage_methods_mut_ptr!(Box<S>);
 
 impl<S: CompactStorageMethods> Array<S> {
     /// The shape of one block, in elements per dimension.
@@ -822,47 +854,6 @@ impl<S: crate::__private::BlockShapeFixedDims> crate::__private::BlockShapeFixed
         self.storage.set_block_shape_fixed_dims(fixed)
     }
 }
-
-macro_rules! impl_compact_storage_methods_ptr {
-    ($Ptr:ty) => {
-        impl<S: CompactStorageMethods> CompactStorageMethods for $Ptr {
-            #[inline]
-            fn block_shape(&self) -> &[BlockSize] {
-                (**self).block_shape()
-            }
-
-            #[inline]
-            fn codec(&self) -> &crate::storage::Codec {
-                (**self).codec()
-            }
-
-            #[inline]
-            fn compression_filters(&self) -> &[crate::storage::Filter] {
-                (**self).compression_filters()
-            }
-
-            #[inline]
-            fn clone_compact(&self) -> Result<Compact<Self::ElementType>> {
-                (**self).clone_compact()
-            }
-        }
-    };
-}
-
-impl_compact_storage_methods_ptr!(&S);
-impl_compact_storage_methods_ptr!(&mut S);
-impl_compact_storage_methods_ptr!(Box<S>);
-impl_compact_storage_methods_ptr!(std::rc::Rc<S>);
-impl_compact_storage_methods_ptr!(std::sync::Arc<S>);
-
-macro_rules! impl_compact_storage_methods_mut_ptr {
-    ($Ptr:ty) => {
-        impl<S: CompactStorageMethodsMut> CompactStorageMethodsMut for $Ptr {}
-    };
-}
-
-impl_compact_storage_methods_mut_ptr!(&mut S);
-impl_compact_storage_methods_mut_ptr!(Box<S>);
 
 impl<ET: ElementType> StorageMut for Compact<ET> {
     unsafe fn write_data_fn<'a>(

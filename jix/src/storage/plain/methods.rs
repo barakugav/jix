@@ -108,15 +108,6 @@ pub trait PlainStorageMethods: StorageBase + crate::util::Sealed {
     /// See [`Array::strides`].
     fn strides(&self) -> &[usize];
 }
-
-/// Methods of the plain (uncompressed) storages that allow mutable access.
-///
-/// See also [`PlainStorageMethods`].
-pub trait PlainStorageMethodsMut:
-    PlainStorageMethods + crate::storage::StorageReadParamsMut
-{
-}
-
 macro_rules! impl_plain_storage_methods {
     ([$($gen:tt)*] $S:ty $(, .$field:tt)?) => {
         impl<$($gen)*> crate::util::Sealed for $S {}
@@ -138,14 +129,40 @@ macro_rules! impl_plain_storage_methods {
                 self $(.$field)? .spec.read_params_mut()
             }
         }
-
-        impl<$($gen)*> crate::storage::PlainStorageMethodsMut for $S {}
     };
 }
-
 impl_plain_storage_methods!([ET: ElementType] Plain<ET>, .0);
 impl_plain_storage_methods!(['a, ET: ElementType] PlainView<'a, ET>, .0);
 impl_plain_storage_methods!([A, ET: ElementType] PlainBase<A, ET>);
+macro_rules! impl_plain_storage_methods_ptr {
+    ($Ptr:ty) => {
+        impl<S: PlainStorageMethods> PlainStorageMethods for $Ptr {
+            #[inline]
+            fn data_ptr(&self) -> *const u8 {
+                (**self).data_ptr()
+            }
+
+            #[inline]
+            fn strides(&self) -> &[usize] {
+                (**self).strides()
+            }
+        }
+    };
+}
+
+impl_plain_storage_methods_ptr!(&S);
+impl_plain_storage_methods_ptr!(&mut S);
+impl_plain_storage_methods_ptr!(Box<S>);
+impl_plain_storage_methods_ptr!(std::rc::Rc<S>);
+impl_plain_storage_methods_ptr!(std::sync::Arc<S>);
+
+/// Methods of the plain (uncompressed) storages that allow mutable access.
+///
+/// See also [`PlainStorageMethods`].
+pub trait PlainStorageMethodsMut: PlainStorageMethods {}
+impl<ET: ElementType> PlainStorageMethodsMut for Plain<ET> {}
+impl<S: PlainStorageMethodsMut> PlainStorageMethodsMut for &mut S {}
+impl<S: PlainStorageMethodsMut> PlainStorageMethodsMut for Box<S> {}
 
 impl<S: PlainStorageMethods> Array<S> {
     /// A raw pointer to the first element, at index `[0, 0, ..., 0]`.
@@ -416,31 +433,6 @@ impl<S: PlainStorageMethods> Array<S> {
         Ok(unsafe { ndarray::ArrayView::from_shape_ptr(dim.strides(strides), ptr) })
     }
 }
-
-macro_rules! impl_plain_storage_methods_ptr {
-    ($Ptr:ty) => {
-        impl<S: PlainStorageMethods> PlainStorageMethods for $Ptr {
-            #[inline]
-            fn data_ptr(&self) -> *const u8 {
-                (**self).data_ptr()
-            }
-
-            #[inline]
-            fn strides(&self) -> &[usize] {
-                (**self).strides()
-            }
-        }
-    };
-}
-
-impl_plain_storage_methods_ptr!(&S);
-impl_plain_storage_methods_ptr!(&mut S);
-impl_plain_storage_methods_ptr!(Box<S>);
-impl_plain_storage_methods_ptr!(std::rc::Rc<S>);
-impl_plain_storage_methods_ptr!(std::sync::Arc<S>);
-
-impl<S: PlainStorageMethodsMut> PlainStorageMethodsMut for &mut S {}
-impl<S: PlainStorageMethodsMut> PlainStorageMethodsMut for Box<S> {}
 
 #[cfg(test)]
 mod tests {
