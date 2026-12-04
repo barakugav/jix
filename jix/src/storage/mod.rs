@@ -38,7 +38,7 @@
 
 mod core_trait;
 pub(crate) use core_trait::{ArrayStorageExt, ArrayStorageImpl};
-pub use core_trait::{Storage, StorageBase, StorageVariantRef};
+pub use core_trait::{Storage, StorageBase, StorageMut, StorageVariantRef};
 
 mod compact;
 pub use compact::*;

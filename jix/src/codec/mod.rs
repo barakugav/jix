@@ -154,6 +154,7 @@ impl<'a> Encoder<'a> {
             dst[..data.len()].copy_from_slice(data);
             Ok(data.len())
         };
+        #[allow(clippy::manual_flatten)]
         for tmp_buf in [tmp_buf1, tmp_buf2] {
             if let Some(tmp_buf) = tmp_buf {
                 self.context.return_buf(tmp_buf);

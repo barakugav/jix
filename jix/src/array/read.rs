@@ -449,7 +449,7 @@ impl<S: StorageBase> Array<S> {
     // Like `to_buf_strided` / `to_buf_strided_into`, for an `index` the caller checked against the
     // shape and the region size, and an `out` that passes `check_out_buf_impl`.
     #[inline(always)]
-    unsafe fn to_buf_strided_checked<'a>(
+    pub(crate) unsafe fn to_buf_strided_checked<'a>(
         &'a self,
         index: &Index<'_>,
         out: OutBuf<'_, 'a>,

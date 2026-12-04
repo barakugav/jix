@@ -8,6 +8,8 @@ mod read;
 
 mod compact;
 
+mod write;
+
 /// A multi-dimensional array, usually compressed, backed by a generic storage.
 ///
 /// `Array<S>` is the central type in jix. It behaves like a regular n-dimensional array, but its

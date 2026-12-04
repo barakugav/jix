@@ -46,7 +46,8 @@ use crate::{Array, DimDyn, StorageBase};
 /// A context made by [`new`](Context::new), [`new_for_array`](Context::new_for_array) or
 /// [`default`](Context::default) creates its own decompressor on its first block read, and
 /// keeps it until dropped. [`Context::thread_ctx`] borrows the one of the current thread
-/// instead.
+/// instead. Likewise a context creates a compressor on its first block write (see e.g.
+/// [`Array::assign_array`]) and keeps it until dropped.
 ///
 /// `Context::default()` creates a context independent of any array:
 /// ```

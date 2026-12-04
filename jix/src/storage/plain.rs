@@ -4,16 +4,17 @@ use std::ptr::NonNull;
 
 use crate::dtype::{Dtype, Dtyped};
 use crate::element_type::check_element_type;
-use crate::error::{Result, bail, check_alloc_size, check_ndim, ensure, error};
+use crate::error::{Result, bail, check_alloc_size, check_get_range, check_ndim, ensure, error};
 use crate::storage::params::{
     ArraySpecFlags, ArraySpecOwned, ReadTiling, read_layout_order_insert_dont_care_dim,
 };
 use crate::storage::{
     ArraySpec, ArrayStorageInfo, CompactParams, ElementType, Index, OutBuf, OutBufInner,
-    StridedBuf, TypeDyn, check_out_buf, write_out_buf_slot,
+    StorageMut, StridedBuf, TypeDyn, check_out_buf, write_out_buf_slot,
 };
 use crate::util::{
     DimArray, DimIdx, IterExt, NdCopier, PtrMutNoalias, PtrNoalias, SendSyncPtr, dim_arr,
+    strided_span_bytes,
 };
 use crate::{Array, Context, DimDyn, Dimension, PlainArray, Storage, StorageBase};
 
@@ -23,7 +24,7 @@ use crate::{Array, Context, DimDyn, Dimension, PlainArray, Storage, StorageBase}
 /// Created by [`Array::plain_ndarray`] and [`Array::to_plain`].
 ///
 /// Its data can be accessed directly, without a copy, through methods of `Array`, e.g.
-/// [`Array::data_ptr`].
+/// [`Array::data_ptr`], and written in place, e.g. by [`Array::assign_array`].
 pub struct Plain<ET>(PlainBase<Owned, ET>);
 
 /// Uncompressed nd-array storage that borrows its data.
@@ -594,7 +595,10 @@ fn shape_from_ndarray(shape: &[usize]) -> Result<DimDyn> {
     Ok(DimDyn::from_fn(shape.len(), |i| shape[i] as u64))
 }
 
-fn strides_from_ndarray<T>(shape: &[usize], strides: &[isize]) -> Result<DimArray<usize>> {
+pub(crate) fn strides_from_ndarray<T>(
+    shape: &[usize],
+    strides: &[isize],
+) -> Result<DimArray<usize>> {
     let empty = shape.contains(&0);
     std::iter::zip(shape, strides)
         .map(|(&len, &s)| {
@@ -1024,6 +1028,54 @@ impl_plain_storage_methods_ptr!(std::sync::Arc<S>);
 
 impl<S: PlainStorageMethodsMut> PlainStorageMethodsMut for &mut S {}
 impl<S: PlainStorageMethodsMut> PlainStorageMethodsMut for Box<S> {}
+
+impl<ET: ElementType> StorageMut for Plain<ET> {
+    unsafe fn write_data_fn<'a>(
+        &mut self,
+        index: &Index<'_>,
+        context: &Context,
+        _spec: Option<&ArraySpec<'_>>,
+        mut data: impl FnMut(&Index<'_>, &Context, OutBuf<'_, 'a>) -> Result<()>,
+    ) -> Result<()>
+    where
+        Self: Sized,
+    {
+        let plain = &mut self.0;
+        check_get_range(plain.shape.as_slice(), index)?;
+        let size = index.size();
+
+        // Read the whole region first, so a failed read leaves the data as it was
+        let start = dim_arr(index.ndim(), |_| 0);
+        let sub_index = unsafe { Index::new_unchecked(&start, size) };
+        let mut slot = None;
+        data(&sub_index, context, OutBuf::pull(&mut slot))?;
+        let src = slot.expect("a pull read puts its buffer in the slot");
+
+        let offset = std::iter::zip(index.start(), &plain.strides)
+            .map(|(&start, &stride)| start as usize * stride)
+            .sum::<usize>();
+        let span = strided_span_bytes(size, &plain.strides, plain.dtype.itemsize() as usize);
+        let mut dst = unsafe {
+            let dst_ptr = plain.data.as_ptr().cast_mut().add(offset);
+            let dst_slice = std::slice::from_raw_parts_mut(dst_ptr, span);
+            StridedBuf::from_slice_mut(dst_slice, plain.strides.clone())
+        };
+        let (src_data, src_strides) = src.data();
+        unsafe { dst.copy_from(src_data, src_strides, size, &plain.dtype) };
+        context.return_buf_strided(src);
+        Ok(())
+    }
+
+    unsafe fn write_data_fn_dyn<'a>(
+        &mut self,
+        index: &Index<'_>,
+        context: &Context,
+        spec: Option<&ArraySpec<'_>>,
+        data: &mut dyn FnMut(&Index<'_>, &Context, OutBuf<'_, 'a>) -> Result<()>,
+    ) -> Result<()> {
+        unsafe { self.write_data_fn(index, context, spec, data) }
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -1720,5 +1772,26 @@ mod tests {
         let b_view = b.as_ndarray::<ndarray::Ix2>().unwrap();
         assert_eq!(b_view.as_ptr(), nd.as_ptr());
         assert_eq!(b_view.strides(), nd.strides());
+    }
+
+    #[test]
+    fn a_failed_write_changes_nothing() {
+        use crate::storage::{Index, StorageMut};
+
+        let nd = ndarray::Array2::from_shape_fn((3, 4), |(i, j)| (i * 4 + j) as i32);
+        let mut a = Array::plain_ndarray(nd.clone()).unwrap();
+        let src = Array::plain_ndarray(-&nd).unwrap();
+        let context = Context::new().unwrap();
+        let index = unsafe { Index::new_unchecked(&[1, 1], &[2, 3]) };
+        // Fails after reading the whole source
+        let res = unsafe {
+            a.storage
+                .write_data_fn(&index, &context, None, |sub_idx, context, out| {
+                    src.to_buf_strided_checked(sub_idx, out, Some(context))?;
+                    crate::error::bail!(InvalidArgument, "write fails")
+                })
+        };
+        assert!(res.is_err());
+        assert_eq!(a.to_ndarray().unwrap(), nd);
     }
 }

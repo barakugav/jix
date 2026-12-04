@@ -250,3 +250,52 @@ pub(crate) trait ArrayStorageExt: StorageBase {
     }
 }
 impl<S: StorageBase + ?Sized> ArrayStorageExt for S {}
+
+/// A storage whose data can be written in place.
+///
+/// The write methods of [`Array`](crate::Array) (e.g. [`assign_array`](crate::Array::assign_array))
+/// are implemented using this trait.
+pub trait StorageMut: StorageBase {
+    /// Write to the region `index` of the array from the source `data`.
+    ///
+    /// # Arguments
+    ///
+    /// - `index` - a start and a size per dimension, within the array shape.
+    /// - `context` - context carrying reusable buffers, codec state, etc.
+    /// - `spec` - the spec of the source, if any.
+    /// - `data` - the source. It is called with a sub-region, at coordinates relative to the start
+    ///   of `index`, and must read it into its [`OutBuf`], like
+    ///   [`read_data`](StorageBase::read_data) does: in push mode the whole sub-region must be
+    ///   written into the buffer at its strides, in pull mode a buffer holding it must be put in
+    ///   the slot.
+    ///
+    /// # Safety
+    ///
+    /// Each call of `data` must fill the whole sub-region it is given with valid items of
+    /// [`dtype`](StorageBase::dtype): in push mode by writing every item of the buffer of the
+    /// [`OutBuf`], in pull mode by putting in the slot a buffer that holds the sub-region at its
+    /// strides. A pulled buffer must not overlap the memory of the array.
+    unsafe fn write_data_fn<'a>(
+        &mut self,
+        index: &Index<'_>,
+        context: &Context,
+        spec: Option<&ArraySpec<'_>>,
+        data: impl FnMut(&Index<'_>, &Context, OutBuf<'_, 'a>) -> Result<()>,
+    ) -> Result<()>
+    where
+        Self: Sized;
+
+    /// Like [`write_data_fn`](Self::write_data_fn), with `data` as a trait object, so it can be
+    /// called on a `dyn StorageMut`.
+    ///
+    /// # Safety
+    ///
+    /// The same as [`write_data_fn`](Self::write_data_fn).
+    unsafe fn write_data_fn_dyn<'a>(
+        &mut self,
+        index: &Index<'_>,
+        context: &Context,
+        spec: Option<&ArraySpec<'_>>,
+        data: &mut dyn FnMut(&Index<'_>, &Context, OutBuf<'_, 'a>) -> Result<()>,
+    ) -> Result<()>;
+}
