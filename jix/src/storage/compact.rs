@@ -918,7 +918,10 @@ impl<ET: ElementType> ArrayBlockTableStorageBase<Owned, ET> {
             )
         };
 
-        write_result.inspect_err(|_err| self.blocks.block_data.truncate(data_len))?;
+        write_result.inspect_err(|_err| {
+            // restore original state
+            self.blocks.block_data.truncate(data_len)
+        })?;
 
         self.blocks.shrink_data()
     }
@@ -961,14 +964,14 @@ unsafe fn write_data_fn_impl<'a, D: Dimension>(
     let block_end = D::vec(ndim, |dim| {
         calc_block_end(index.start()[dim], index.end(dim), block_shape[dim])
     });
-    let touched_shape = D::vec(ndim, |dim| block_end[dim] - block_begin[dim]);
-    let nblocks = touched_shape.as_ref().iter().product::<u64>() as usize;
+    let touched_blocks_shape = D::vec(ndim, |dim| block_end[dim] - block_begin[dim]);
+    let nblocks = touched_blocks_shape.as_ref().iter().product::<u64>() as usize;
     let block_grid_shape = D::vec(ndim, |dim| shape[dim].div_ceil(block_shape[dim]));
 
     // The source is read a chunk at a time, a box of our blocks. As in compaction, the chunk
     // is seeded with the source block shape and scaled to the read size, so that (hopefully)
     // neither a source block nor one of ours is decoded more than once. Without a source spec,
-    // our own seeds it with one block.
+    // we seeds it with our own (one) block shape.
     let spec = spec.unwrap_or(own_spec);
     let src_block_shape = spec.block_shape();
     debug_assert_eq!(src_block_shape.len(), ndim);
@@ -982,8 +985,8 @@ unsafe fn write_data_fn_impl<'a, D: Dimension>(
     );
     scale_read_shape(
         chunk_shape_in_blocks.as_mut(),
-        touched_shape.as_ref(),
-        touched_shape.as_ref(),
+        touched_blocks_shape.as_ref(),
+        touched_blocks_shape.as_ref(),
         (min_chunk, max_chunk),
         spec.read_shape_scale_weight(),
         spec.read_shape_scale_order().iter().map(|&i| i as usize),
@@ -1008,11 +1011,11 @@ unsafe fn write_data_fn_impl<'a, D: Dimension>(
     let mut new_locs_count = 0;
 
     let chunk_iter = NdIter::builder(D::vec(ndim, |dim| {
-        touched_shape[dim].div_ceil(chunk_shape_in_blocks[dim])
+        touched_blocks_shape[dim].div_ceil(chunk_shape_in_blocks[dim])
     }))
     .with_block_offset_size_ext(
         &D::vec(ndim, |_| 0),
-        &touched_shape,
+        &touched_blocks_shape,
         chunk_shape_in_blocks.clone(),
     )
     .build();

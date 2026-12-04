@@ -339,28 +339,6 @@ impl BlockTableBuilder for OwnedBlockTableBuilder {
 }
 
 impl BlockTable<Owned> {
-    /// Append the compressed bytes of a block to the data buffer and return their location. No
-    /// block points to them until its entry in `blocks_loc` is set to it, and the bytes it replaces
-    /// stay in the data buffer until [`shrink_data`](Self::shrink_data) drops them.
-    pub(crate) fn append_block_data(&mut self, compressed: &[u8]) -> BlockLocation {
-        let loc = BlockLocation::new(self.block_data.len() as u64, compressed.len() as u32);
-        self.block_data.extend_from_slice(compressed);
-        loc
-    }
-
-    /// Repack the data buffer if the bytes of replaced blocks outweigh the bytes in use.
-    pub(crate) fn shrink_data(&mut self) -> Result<()> {
-        let used = self
-            .blocks_loc
-            .iter()
-            .map(|loc| loc.len() as u64)
-            .sum::<u64>();
-        if self.block_data.len() as u64 / 3 * 2 > used.max(16) {
-            *self = self.to_owned()?; // TODO: shrink in place
-        }
-        Ok(())
-    }
-
     /// Build a `BlockTable` by encoding raw item bytes in one shot.
     ///
     /// Splits `data` into blocks of `block_size * dtype.itemsize()` bytes and compresses each with
@@ -443,6 +421,28 @@ impl BlockTable<Owned> {
             block_size,
             decoder_config,
         )
+    }
+
+    /// Append the compressed bytes of a block to the data buffer and return their location. No
+    /// block points to them until its entry in `blocks_loc` is set to it, and the bytes it replaces
+    /// stay in the data buffer until [`shrink_data`](Self::shrink_data) drops them.
+    pub(crate) fn append_block_data(&mut self, compressed: &[u8]) -> BlockLocation {
+        let loc = BlockLocation::new(self.block_data.len() as u64, compressed.len() as u32);
+        self.block_data.extend_from_slice(compressed);
+        loc
+    }
+
+    /// Repack the data buffer once the bytes of replaced blocks are over half the bytes in use.
+    pub(crate) fn shrink_data(&mut self) -> Result<()> {
+        let used = self
+            .blocks_loc
+            .iter()
+            .map(|loc| loc.len() as u64)
+            .sum::<u64>();
+        if self.block_data.len() as u64 >= used.saturating_add(used / 2) {
+            *self = self.to_owned()?; // TODO: shrink in place
+        }
+        Ok(())
     }
 }
 

@@ -138,7 +138,7 @@ impl Context {
     pub(crate) fn thread_ctx_with(
         read_params: ReadParams,
         needs_decompressor: bool,
-    ) -> impl AsRef<Context> + AsMut<Context> + use<> {
+    ) -> impl AsRef<Context> + AsMut<Context> {
         let decompressor = if needs_decompressor {
             THREAD_CTX
                 .try_with(|state| state.decompressor.take())
