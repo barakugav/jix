@@ -37,8 +37,9 @@
 //! type and regain compile-time tracking.
 
 mod core_trait;
+pub use core_trait::StorageVariantRef; // StorageVariantRef is doc(hidden), keep in a separate `pub use`
 pub(crate) use core_trait::{ArrayStorageExt, ArrayStorageImpl};
-pub use core_trait::{Storage, StorageBase, StorageMut, StorageVariantRef};
+pub use core_trait::{Storage, StorageBase, StorageMut};
 
 mod compact;
 pub use compact::*;
@@ -47,7 +48,8 @@ pub(crate) mod plain;
 pub use plain::{Plain, PlainBase, PlainStorageMethods, PlainStorageMethodsMut, PlainView};
 
 pub(crate) mod params;
-pub use params::{ArraySpec, CompactParams, ReadParams, StorageReadParamsMut};
+pub use params::ArraySpec; // ArraySpec is doc(hidden), keep in a separate `pub use`
+pub use params::{CompactParams, ReadParams, StorageReadParamsMut};
 
 pub use crate::archive::ArchiveValidation;
 pub use crate::codec::{Codec, Filter};

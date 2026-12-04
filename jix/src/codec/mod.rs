@@ -147,10 +147,9 @@ impl<'a> Encoder<'a> {
             }
         };
 
-        #[cfg(not(miri))]
-        let result = self.compress(data, dst);
-        #[cfg(miri)]
-        let result = {
+        let result = if !cfg!(miri) {
+            self.compress(data, dst)
+        } else {
             dst[..data.len()].copy_from_slice(data);
             Ok(data.len())
         };
@@ -164,13 +163,14 @@ impl<'a> Encoder<'a> {
     }
 
     fn compress(&self, data: &[u8], dst: &mut [u8]) -> Result<usize> {
-        let mut compressor = self.context.compressor.borrow_mut();
+        // SAFETY: `Context` is `!Sync`, and the reference does not outlive this function
+        let compressor = unsafe { &mut *self.context.compressor.get() };
         if compressor.is_none() {
             let inner = zstd::bulk::Compressor::new(self.level)
                 .map_err(|e| error!(CodecError, "Failed to create Zstd compressor: {e}"))?;
-            *compressor = Some((inner, self.level));
+            *compressor = Some(Box::new((inner, self.level)));
         }
-        let (compressor, level) = compressor.as_mut().unwrap();
+        let (compressor, level) = &mut **compressor.as_mut().unwrap();
         if *level != self.level {
             compressor
                 .set_compression_level(self.level)
@@ -183,12 +183,9 @@ impl<'a> Encoder<'a> {
     }
 
     pub(crate) fn encode_bound(&self, src_size: usize) -> usize {
-        #[cfg(not(miri))]
-        {
+        if !cfg!(miri) {
             zstd::zstd_safe::compress_bound(src_size)
-        }
-        #[cfg(miri)]
-        {
+        } else {
             src_size
         }
     }
@@ -257,16 +254,14 @@ impl<'a> Decoder<'a> {
             tmp_buf
         };
 
-        #[cfg(not(miri))]
-        let nbytes = {
-            let mut inner = self.context.decompressor.borrow_mut();
+        let nbytes = if !cfg!(miri) {
+            // SAFETY: `Context` is `!Sync`, and the reference does not outlive this block
+            let inner = unsafe { &mut *self.context.decompressor.get() };
             let inner = inner.get_or_insert_with(|| zstd::bulk::Decompressor::new().unwrap());
             inner
                 .decompress_to_buffer(src, decompress_out)
                 .map_err(|e| error!(InvalidArchive, "Failed to decompress data with Zstd: {e}"))?
-        };
-        #[cfg(miri)]
-        let nbytes = {
+        } else {
             decompress_out.copy_from_slice(src);
             src.len()
         };
@@ -370,11 +365,14 @@ mod tests {
         };
 
         let context = Context::default();
-        assert!(context.compressor.borrow().is_none());
+        assert!(unsafe { &*context.compressor.get() }.is_none());
         for (level, nfilters) in [(1, 0), (19, 1), (1, 2), (3, 1), (3, 0)] {
             let got = encode(&context, level, nfilters);
             assert_eq!(got, encode(&Context::default(), level, nfilters));
-            assert_eq!(context.compressor.borrow().as_ref().unwrap().1, level);
+            assert_eq!(
+                unsafe { &*context.compressor.get() }.as_ref().unwrap().1,
+                level
+            );
         }
         // The levels compress differently, so a level change took effect.
         assert_ne!(encode(&context, 1, 0), encode(&context, 19, 0));

@@ -20,13 +20,15 @@ pub(crate) struct BufferPool {
     /// Free list for alignments <= CACHE_LINE_SIZE, all allocated at CACHE_LINE_SIZE alignment.
     align_standard: UnsafeCell<Vec<RawAlignedBytes>>,
     /// Free lists for alignments > CACHE_LINE_SIZE, sorted by alignment value.
-    align_other: UnsafeCell<Vec<(Alignment, Vec<RawAlignedBytes>)>>,
+    align_other: UnsafeCell<Option<Box<AlignedFreeLists>>>,
 }
+type AlignedFreeLists = Vec<(Alignment, Vec<RawAlignedBytes>)>;
+
 impl BufferPool {
     pub(crate) fn new() -> Self {
         Self {
             align_standard: UnsafeCell::new(Vec::new()),
-            align_other: UnsafeCell::new(Vec::new()),
+            align_other: UnsafeCell::new(None),
         }
     }
 
@@ -70,7 +72,7 @@ impl BufferPool {
         if alignment.as_usize() <= standard_alignment.as_usize() {
             (self.align_standard.get(), standard_alignment)
         } else {
-            let align_other = unsafe { &mut *self.align_other.get() };
+            let align_other = unsafe { &mut *self.align_other.get() }.get_or_insert_default();
             debug_assert!(
                 align_other
                     .iter()
@@ -132,7 +134,7 @@ mod tests {
             pool.return_buf(buf);
         }
         // Each buffer was returned before the next request, so one allocation served all three.
-        assert!(unsafe { &*pool.align_other.get() }.is_empty());
+        assert!(unsafe { &*pool.align_other.get() }.is_none());
         assert_eq!(unsafe { &*pool.align_standard.get() }.len(), 1);
     }
 
@@ -173,7 +175,7 @@ mod tests {
             pool.return_buf(buf);
         }
 
-        let lists = unsafe { &*pool.align_other.get() };
+        let lists = unsafe { &*pool.align_other.get() }.as_ref().unwrap();
         assert_eq!(lists.len(), 2);
         assert_eq!(lists[0].0, narrow);
         assert_eq!(lists[1].0, wide);

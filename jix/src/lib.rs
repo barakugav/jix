@@ -411,7 +411,7 @@ pub mod dtype;
 pub mod scalar;
 
 pub mod storage;
-pub use storage::{Storage, StorageBase};
+pub use storage::{Storage, StorageBase, StorageMut};
 
 mod archive;
 

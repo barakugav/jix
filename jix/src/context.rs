@@ -1,4 +1,4 @@
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, RefCell, UnsafeCell};
 use std::sync::Arc;
 
 use crate::codec::{Decoder, DecoderCodecConfig, Encoder, EncoderParams};
@@ -63,19 +63,24 @@ use crate::{Array, DimDyn, StorageBase};
 pub struct Context {
     pub(crate) buffer_pool: BufferPool,
 
-    pub(crate) compressor: RefCell<Option<(zstd::bulk::Compressor<'static>, i32)>>,
-    pub(crate) decompressor: RefCell<Option<zstd::bulk::Decompressor<'static>>>,
+    pub(crate) compressor: UnsafeCell<Option<Box<(zstd::bulk::Compressor<'static>, i32)>>>,
+    pub(crate) decompressor: UnsafeCell<Option<zstd::bulk::Decompressor<'static>>>,
 
-    /// The read cache of the current cache scope, `None` if the scope has no arrays to cache.
-    read_cache: RefCell<Option<Cache>>,
-    /// Equals `read_cache.is_some()`, so the reads in a scope without arrays to cache never touch
-    /// the `RefCell`.
+    read_cache: RefCell<Option<Box<ContextReadCacheFields>>>,
+    /// Equals `read_cache.cache.is_some()`.
+    ///
+    /// Stored independently so it can be checked quickly without borrowing `read_cache`.
     read_cache_enabled: Cell<bool>,
-    /// Reusable cache maps for cache scopes.
-    #[allow(clippy::vec_box)]
-    temp_cache_maps: RefCell<Vec<Box<CacheMap>>>,
 
     read_params: ReadParams,
+}
+#[derive(Default)]
+struct ContextReadCacheFields {
+    /// The read cache of the current cache scope, `None` if the scope has no arrays to cache.
+    cache: Option<Cache>,
+    /// Reusable cache maps for cache scopes.
+    #[allow(clippy::vec_box)]
+    temp_cache_maps: Vec<Box<CacheMap>>,
 }
 
 impl Context {
@@ -84,27 +89,31 @@ impl Context {
     ///
     /// Prefer [`Context::new_for_array`] over calling this directly - it uses the read
     /// parameters of the array.
+    #[inline]
     pub fn new() -> Result<Self> {
-        Ok(Self {
-            buffer_pool: BufferPool::new(),
-
-            decompressor: RefCell::new(None),
-            compressor: RefCell::new(None),
-
-            read_cache: RefCell::new(None),
-            read_cache_enabled: Cell::new(false),
-            temp_cache_maps: RefCell::new(Vec::new()),
-
-            read_params: ReadParams::default(),
-        })
+        Ok(Self::new_with(ReadParams::default()))
     }
 
     /// Creates a new `Context` with the [read parameters](Array::read_params) of `array`,
     /// e.g. its read size.
     pub fn new_for_array(array: &Array<impl StorageBase>) -> Result<Self> {
-        let mut context = Self::new()?;
-        context.read_params = array.read_params().clone();
-        Ok(context)
+        Ok(Self::new_with(array.read_params().clone()))
+    }
+
+    /// Creates a new `Context` with `read_params`.
+    #[inline]
+    pub(crate) fn new_with(read_params: ReadParams) -> Self {
+        Self {
+            buffer_pool: BufferPool::new(),
+
+            decompressor: UnsafeCell::new(None),
+            compressor: UnsafeCell::new(None),
+
+            read_cache: RefCell::new(None),
+            read_cache_enabled: Cell::new(false),
+
+            read_params,
+        }
     }
 
     /// A context with the default read parameters, borrowing the decompressor of the current
@@ -122,13 +131,26 @@ impl Context {
     /// Set its read parameters with `context.as_mut().read_params_mut()`.
     #[inline]
     pub fn thread_ctx() -> impl AsRef<Context> + AsMut<Context> {
-        let decompressor = THREAD_CTX
-            .try_with(|state| state.decompressor.take())
-            .ok()
-            .flatten();
-        let context = Context::default();
-        context.decompressor.replace(decompressor);
-        ThreadCtx(context)
+        Self::thread_ctx_with(ReadParams::default(), true)
+    }
+
+    #[inline]
+    pub(crate) fn thread_ctx_with(
+        read_params: ReadParams,
+        needs_decompressor: bool,
+    ) -> impl AsRef<Context> + AsMut<Context> + use<> {
+        let decompressor = if needs_decompressor {
+            THREAD_CTX
+                .try_with(|state| state.decompressor.take())
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
+        ThreadCtx(Context {
+            decompressor: UnsafeCell::new(decompressor),
+            ..Context::new_with(read_params)
+        })
     }
 
     /// The read parameters of the reads using this context, e.g. the read size.
@@ -187,6 +209,7 @@ const _: fn() = || {
 };
 
 impl Default for Context {
+    #[inline]
     fn default() -> Self {
         Self::new().unwrap()
     }
@@ -200,6 +223,7 @@ thread_local! {
         decompressor: Cell::new(None),
     } };
 }
+#[repr(transparent)]
 struct ThreadCtx(Context);
 impl AsRef<Context> for ThreadCtx {
     #[inline]
@@ -216,8 +240,14 @@ impl AsMut<Context> for ThreadCtx {
 impl Drop for ThreadCtx {
     #[inline]
     fn drop(&mut self) {
-        if let Some(decompressor) = self.0.decompressor.take() {
-            let _ = THREAD_CTX.try_with(|state| state.decompressor.replace(Some(decompressor)));
+        if self.0.decompressor.get_mut().is_some() {
+            return_thread_decompressor(&mut self.0);
+
+            #[inline(never)]
+            fn return_thread_decompressor(context: &mut Context) {
+                let decompressor = context.decompressor.get_mut().take();
+                let _ = THREAD_CTX.try_with(|state| state.decompressor.replace(decompressor));
+            }
         }
     }
 }
@@ -293,6 +323,7 @@ impl Context {
         // Check if cache is enabled for this array ID
         let cache = cache_guard
             .as_mut()
+            .and_then(|fields| fields.cache.as_mut())
             .filter(|c| c.arrays_to_cache.contains(id));
         let Some(cache) = cache else {
             drop(cache_guard); // before calling unknown `read()`
@@ -350,6 +381,7 @@ impl Context {
             .read_cache
             .borrow_mut()
             .as_mut()
+            .and_then(|fields| fields.cache.as_mut())
             .unwrap()
             .map
             .insert(id, entry);
@@ -374,8 +406,10 @@ impl Context {
 
     #[inline(never)]
     fn enter_cache_scope(&self, arrays_to_cache: &Option<Arc<ArrayCacheIdSet>>) -> Option<Cache> {
+        let mut fields = self.read_cache.borrow_mut();
+        let fields = fields.get_or_insert_default();
         let cache = arrays_to_cache.as_ref().map(|ids| {
-            let map = self.temp_cache_maps.borrow_mut().pop().unwrap_or_default();
+            let map = fields.temp_cache_maps.pop().unwrap_or_default();
             debug_assert!(map.is_empty());
             Cache {
                 arrays_to_cache: ids.clone(),
@@ -383,25 +417,30 @@ impl Context {
             }
         });
         self.read_cache_enabled.set(cache.is_some());
-        self.read_cache.replace(cache)
+        std::mem::replace(&mut fields.cache, cache)
     }
 
     #[inline(never)]
     fn exit_cache_scope(&self, prev: Option<Cache>) {
         self.read_cache_enabled.set(prev.is_some());
-        let ended = self.read_cache.replace(prev);
+        let mut fields = self.read_cache.borrow_mut();
+        let fields = fields.as_mut().expect("a cache scope was entered");
+        let ended = std::mem::replace(&mut fields.cache, prev);
         if let Some(mut ended) = ended {
             ended
                 .map
                 .clear_with(|entry| self.buffer_pool.return_shared(entry.data));
-            self.temp_cache_maps.borrow_mut().push(ended.map);
+            fields.temp_cache_maps.push(ended.map);
         }
     }
 
     #[inline(always)]
     fn read_cache_enabled(&self) -> bool {
         let enabled = self.read_cache_enabled.get();
-        debug_assert!(enabled == self.read_cache.borrow().is_some());
+        debug_assert!(
+            enabled
+                == (self.read_cache.borrow().as_ref()).is_some_and(|fields| fields.cache.is_some())
+        );
         enabled
     }
 }
@@ -409,7 +448,12 @@ impl Context {
 pub(crate) mod tests {
     #[allow(unused)]
     pub(crate) fn context_read_cache_len(context: &super::Context) -> usize {
-        match &*context.read_cache.borrow() {
+        match context
+            .read_cache
+            .borrow()
+            .as_ref()
+            .and_then(|fields| fields.cache.as_ref())
+        {
             Some(cache) => cache.map.keys().count(),
             None => 0,
         }
@@ -461,12 +505,12 @@ mod thread_ctx_tests {
         a.to_ndarray::<ndarray::Ix1>().unwrap();
         assert!(has_thread_decompressor());
         {
-            let context = Context::thread_ctx();
+            let mut context = Context::thread_ctx();
             assert!(!has_thread_decompressor());
-            assert!(context.as_ref().decompressor.borrow().is_some());
+            assert!(context.as_mut().decompressor.get_mut().is_some());
             // A nested context finds none to borrow, and keeps the thread's when it is dropped.
-            let inner = Context::thread_ctx();
-            assert!(inner.as_ref().decompressor.borrow().is_none());
+            let mut inner = Context::thread_ctx();
+            assert!(inner.as_mut().decompressor.get_mut().is_none());
         }
         assert!(has_thread_decompressor());
     }

@@ -2,6 +2,7 @@ use super::Array;
 use crate::codec::DecoderCodecConfig;
 use crate::error::{Result, check_region_size};
 use crate::storage::block::{BlockTableBuilder, OwnedBlockTableBuilder};
+use crate::storage::params::ReadTiling;
 use crate::storage::{
     ArrayBlockTableStorageBase, ArrayStorageExt, BlockSize, Compact, CompactParams, Index,
     ReadParams, StridedBuf,
@@ -148,8 +149,8 @@ fn compact_into_builder_dyn_dispatch<B: BlockTableBuilder>(
         /* decoder_config */ DecoderCodecConfig,
     ) -> Result<B>,
 ) -> Result<B::Output> {
-    let mut context = Context::thread_ctx();
-    *context.as_mut().read_params_mut() = read_params.clone();
+    let needs_decompressor = storage.spec().flags().read_tiling() != ReadTiling::ZeroCopy;
+    let context = Context::thread_ctx_with(read_params.clone(), needs_decompressor);
     let compact_fn = match storage.shape().len() {
         1 => compact_into_builder_dyn::<_, Dim<1>>,
         2 => compact_into_builder_dyn::<_, Dim<2>>,

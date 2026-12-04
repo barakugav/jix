@@ -72,9 +72,18 @@ impl Default for ReadSize {
 /// context.read_params_mut().set_read_size((16, 32));
 /// # Ok::<(), jix::Error>(())
 /// ```
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReadParams {
     pub(crate) read_size: ReadSize,
+}
+
+impl Default for ReadParams {
+    #[inline]
+    fn default() -> Self {
+        Self {
+            read_size: ReadSize::default(),
+        }
+    }
 }
 
 impl ReadParams {

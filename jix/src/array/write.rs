@@ -1,6 +1,7 @@
 use std::ops::Range;
 
 use crate::error::{Result, check_ndim, check_ranges, check_region, check_region_size, ensure};
+use crate::storage::params::ReadTiling;
 use crate::storage::plain::strides_from_ndarray;
 use crate::storage::{Index, StorageMut, StridedBuf, check_out_buf, split_ranges};
 use crate::{Array, Context, NDIM_MAX, Storage, StorageBase, dim_arr};
@@ -38,7 +39,7 @@ impl<S: StorageMut> Array<S> {
         check_ndim(data.ndim())?;
         let size = data.shape();
         check_region(self.shape(), offset, size)?;
-        let strides = strides_from_ndarray::<S::Item>(size, data.strides())?;
+        let strides = strides_from_ndarray::<R::Elem>(size, data.strides())?;
         let ptr = data.as_ptr().cast::<u8>();
         unsafe { self.assign_ndarray_ptr_unchecked(offset, size, ptr, &strides, None) }
     }
@@ -113,12 +114,14 @@ impl<S: StorageMut> Array<S> {
         }
         let index = unsafe { Index::new_unchecked(start, size) };
 
-        let mut thread_ctx;
+        let thread_ctx;
         let context = match context {
             Some(context) => context,
             None => {
-                thread_ctx = Context::thread_ctx();
-                *thread_ctx.as_mut().read_params_mut() = self.read_params().clone();
+                let needs_decompressor =
+                    self.storage.spec().flags().read_tiling() != ReadTiling::ZeroCopy;
+                thread_ctx =
+                    Context::thread_ctx_with(self.read_params().clone(), needs_decompressor);
                 thread_ctx.as_ref()
             }
         };
@@ -186,29 +189,36 @@ impl<S: StorageMut> Array<S> {
             "Cannot assign an array of shape {shape:?}, a dim does not fit in usize"
         );
         let size = dim_arr(shape.len(), |d| shape[d] as usize);
-        let itemsize = dtype.itemsize() as usize;
         if size.contains(&0) {
             return Ok(());
         }
         let index = unsafe { Index::new_unchecked(offset, &size) };
 
-        let mut thread_ctx;
+        let thread_ctx;
         let context = match context {
             Some(context) => context,
             None => {
-                thread_ctx = Context::thread_ctx();
-                *thread_ctx.as_mut().read_params_mut() = data.read_params().clone();
+                let needs_decompressor = [self.storage.spec(), data.storage.spec()]
+                    .iter()
+                    .any(|spec| spec.flags().read_tiling() != ReadTiling::ZeroCopy);
+                thread_ctx =
+                    Context::thread_ctx_with(data.read_params().clone(), needs_decompressor);
                 thread_ctx.as_ref()
             }
         };
 
         unsafe {
             let spec = data.storage.spec();
-            self.storage
-                .write_data_fn(&index, context, Some(&spec), |sub_idx, context, out| {
+            let itemsize = dtype.itemsize() as usize;
+            self.storage.write_data_fn(
+                &index,
+                context,
+                Some(&spec),
+                move |sub_idx, context, out| {
                     check_out_buf(&out, shape, sub_idx, itemsize)?;
                     data.to_buf_strided_checked(sub_idx, out, Some(context))
-                })
+                },
+            )
         }
     }
 
@@ -515,15 +525,15 @@ mod tests {
         let mut a = Array::compact_ndarray_with(&nd, params).unwrap();
         let context = Context::new().unwrap();
         let src = Array::plain_ndarray(Array2::<i32>::zeros((2, 2))).unwrap();
-        assert!(context.compressor.borrow().is_none());
+        assert!(unsafe { &*context.compressor.get() }.is_none());
         a.assign_array(&[1, 1], &src, Some(&context)).unwrap();
-        assert!(context.compressor.borrow().is_some());
+        assert!(unsafe { &*context.compressor.get() }.is_some());
 
         // A write into a plain array compresses nothing.
         let mut plain = Array::plain_ndarray(nd).unwrap();
         let context = Context::new().unwrap();
         plain.assign_array(&[1, 1], &src, Some(&context)).unwrap();
-        assert!(context.compressor.borrow().is_none());
+        assert!(unsafe { &*context.compressor.get() }.is_none());
     }
 
     #[test]
