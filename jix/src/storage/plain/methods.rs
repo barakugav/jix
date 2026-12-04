@@ -1,100 +1,15 @@
 use std::marker::PhantomData;
 
-use crate::error::{Result, bail, check_alloc_size, ensure};
-use crate::storage::plain::PlainDataOwned;
+use crate::error::{Result, bail, ensure};
 use crate::storage::{
     ElementType, Plain, PlainBase, PlainData, PlainDataMut, PlainDataView, PlainDataViewMut,
     PlainView, PlainViewMut,
 };
-use crate::util::{DimArray, NdCopier, PtrMutNoalias, PtrNoalias, SendSync, dim_arr};
+use crate::util::DimArray;
 use crate::{Array, Storage, StorageBase};
 
-impl<A: PlainDataMut, ET> PlainBase<A, ET> {
-    fn as_view_mut(&mut self) -> PlainBase<PlainDataViewMut<'_>, ET> {
-        PlainBase {
-            allocation: PlainDataViewMut::new(),
-            data: self.data,
-            shape: self.shape.clone(),
-            strides: self.strides.clone(),
-            dtype: self.dtype.clone(),
-            element_type: PhantomData,
-            spec: self.spec.clone(),
-        }
-    }
-}
-
-impl<A: PlainData, ET> PlainBase<A, ET> {
-    #[inline]
-    fn as_ptr(&self) -> *const u8 {
-        self.data.as_ptr()
-    }
-
-    pub(super) fn as_view(&self) -> PlainBase<PlainDataView<'_>, ET> {
-        PlainBase {
-            allocation: PlainDataView::new(),
-            data: self.data,
-            shape: self.shape.clone(),
-            strides: self.strides.clone(),
-            dtype: self.dtype.clone(),
-            element_type: PhantomData,
-            spec: self.spec.clone(),
-        }
-    }
-
-    fn to_owned(&self) -> Result<PlainBase<PlainDataOwned, ET>> {
-        let shape = dim_arr(self.shape.len(), |d| self.shape[d] as usize);
-        let itemsize = self.dtype.itemsize() as usize;
-        check_alloc_size(&shape, itemsize)?;
-
-        // Contiguous strides, from the innermost dim of the layout order out
-        let mut strides = dim_arr(shape.len(), |_| 0);
-        let mut stride = itemsize;
-        for &d in self.spec.as_ref().read_layout_order().iter().rev() {
-            strides[d as usize] = stride;
-            stride *= shape[d as usize].max(1);
-        }
-
-        let nitems = shape.iter().product::<usize>();
-        let nbytes = nitems * itemsize;
-        let mut allocation = PlainDataOwned::alloc(nbytes, self.dtype.alignment().as_usize())?;
-        if nitems > 0 {
-            let src_span = itemsize
-                + std::iter::zip(&shape, &self.strides)
-                    .map(|(&len, &stride)| (len - 1) * stride)
-                    .sum::<usize>();
-            unsafe {
-                let src = PtrNoalias::new(self.data.as_ptr(), src_span);
-                let dst = PtrMutNoalias::new(allocation.as_mut_ptr(), nbytes);
-                NdCopier::new(&self.dtype).copy(
-                    src,
-                    dst,
-                    &shape,
-                    &self.strides,
-                    &strides,
-                    &self.dtype,
-                );
-            }
-        }
-
-        Ok(PlainBase {
-            data: unsafe { SendSync::new(allocation.ptr) },
-            allocation,
-            shape: self.shape.clone(),
-            strides,
-            dtype: self.dtype.clone(),
-            element_type: PhantomData,
-            spec: self.spec.clone(),
-        })
-    }
-
-    #[inline]
-    fn strides(&self) -> &[usize] {
-        self.strides.as_ref()
-    }
-}
-
-/// Methods of the plain (uncompressed) storages [`Plain`], [`PlainView`] and [`PlainBase`], and of
-/// pointers to them.
+/// Methods of the plain (uncompressed) storage [`PlainBase`] (e.g. [`Plain`], [`PlainView`] and
+/// [`PlainViewMut`]), and of pointers to it.
 ///
 /// An [`Array`] of such a storage has the same methods (see e.g. [`Array::data_ptr`]).
 ///
@@ -111,35 +26,38 @@ pub trait PlainStorageMethods: StorageBase + crate::util::Sealed {
     where
         Self: Sized;
 }
-macro_rules! impl_plain_storage_methods {
-    ([$($gen:tt)*] $S:ty $(, .$field:tt)?) => {
-        impl<$($gen)*> crate::util::Sealed for $S {}
-        impl<$($gen)*> crate::storage::PlainStorageMethods for $S {
-            #[inline]
-            fn data_ptr(&self) -> *const u8 {
-                self $(.$field)? .as_ptr()
-            }
+impl<A: PlainData, ET: ElementType> crate::util::Sealed for PlainBase<A, ET> {}
+impl<A: PlainData, ET: ElementType> PlainStorageMethods for PlainBase<A, ET> {
+    #[inline]
+    fn data_ptr(&self) -> *const u8 {
+        self.data.as_ptr()
+    }
 
-            #[inline]
-            fn strides(&self) -> &[usize] {
-                self $(.$field)? .strides()
-            }
+    #[inline]
+    fn strides(&self) -> &[usize] {
+        &self.strides
+    }
 
-            #[inline]
-            fn plain_view(&self) -> crate::storage::PlainView<'_, Self::ElementType> {
-                self $(.$field)? .as_view()
-            }
+    #[inline]
+    fn plain_view(&self) -> PlainView<'_, ET> {
+        PlainBase {
+            allocation: PlainDataView::new(),
+            data: self.data,
+            shape: self.shape.clone(),
+            strides: self.strides.clone(),
+            dtype: self.dtype.clone(),
+            element_type: PhantomData,
+            spec: self.spec.clone(),
         }
-
-        impl<$($gen)*> crate::storage::StorageReadParamsMut for $S {
-            #[inline]
-            fn read_params_mut(&mut self) -> &mut crate::storage::ReadParams {
-                self $(.$field)? .spec.read_params_mut()
-            }
-        }
-    };
+    }
 }
-impl_plain_storage_methods!([A: PlainData, ET: ElementType] PlainBase<A, ET>);
+impl<A: PlainData, ET: ElementType> crate::storage::StorageReadParamsMut for PlainBase<A, ET> {
+    #[inline]
+    fn read_params_mut(&mut self) -> &mut crate::storage::ReadParams {
+        self.spec.read_params_mut()
+    }
+}
+
 macro_rules! impl_plain_storage_methods_ptr {
     ($Ptr:ty) => {
         impl<S: PlainStorageMethods> PlainStorageMethods for $Ptr {
@@ -187,7 +105,15 @@ impl<A: PlainDataMut, ET: ElementType> PlainStorageMethodsMut for PlainBase<A, E
 
     #[inline]
     fn plain_view_mut(&mut self) -> PlainViewMut<'_, ET> {
-        self.as_view_mut()
+        PlainBase {
+            allocation: PlainDataViewMut::new(),
+            data: self.data,
+            shape: self.shape.clone(),
+            strides: self.strides.clone(),
+            dtype: self.dtype.clone(),
+            element_type: PhantomData,
+            spec: self.spec.clone(),
+        }
     }
 }
 macro_rules! impl_plain_storage_methods_mut_ptr {
@@ -661,7 +587,8 @@ impl<S: PlainStorageMethods> Array<S> {
 
 impl<ET: ElementType> Clone for Plain<ET> {
     fn clone(&self) -> Self {
-        self.to_owned().expect("Failed to clone Plain storage")
+        let array = Array::from_storage(self.plain_view()).to_plain();
+        array.expect("Failed to clone Plain storage").into_storage()
     }
 }
 impl<ET> Clone for PlainView<'_, ET> {

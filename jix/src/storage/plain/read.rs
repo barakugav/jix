@@ -5,7 +5,7 @@ use crate::element_type::check_element_type;
 use crate::error::Result;
 use crate::storage::{
     ArraySpec, ArrayStorageInfo, ElementType, Index, OutBuf, OutBufInner, PlainBase, PlainData,
-    StridedBuf, check_out_buf, write_out_buf_slot,
+    PlainStorageMethods, StridedBuf, check_out_buf, write_out_buf_slot,
 };
 use crate::{Context, StorageBase};
 
@@ -25,7 +25,7 @@ where
         out: OutBuf<'_, 'a>,
     ) -> Result<()> {
         let dtype = self.dtype();
-        check_out_buf(&out, self.shape(), index, self.dtype().itemsize() as usize)?;
+        check_out_buf(&out, self.shape(), index, dtype.itemsize() as usize)?;
 
         let mut offset = 0;
         let mut span = dtype.itemsize() as usize;
@@ -73,7 +73,7 @@ where
 
     fn downcast_variant_ref(&self) -> Option<crate::storage::StorageVariantRef<'_>> {
         // Re-tagging to `TypeDyn` never fails
-        let view = self.as_view().element_type_change().unwrap();
+        let view = self.plain_view().element_type_change().unwrap();
         Some(crate::storage::StorageVariantRef::Plain(view))
     }
 
