@@ -101,8 +101,9 @@ pub type Plain<ET> = PlainBase<PlainDataOwned, ET>;
 /// owning it.
 ///
 /// Created by [`Array::plain_ndarray_ref`](crate::Array::plain_ndarray_ref),
-/// [`Array::plain_ndarray_view`](crate::Array::plain_ndarray_view) and
-/// [`Array::plain_ndarray_ptr`](crate::Array::plain_ndarray_ptr).
+/// [`Array::plain_ndarray_view`](crate::Array::plain_ndarray_view),
+/// [`Array::plain_ndarray_ptr`](crate::Array::plain_ndarray_ptr) and
+/// [`Array::plain_view`](crate::Array::plain_view).
 ///
 /// Its data is accessible directly, without a copy, through methods of `Array`, e.g.
 /// [`Array::data_ptr`](crate::Array::data_ptr).
@@ -114,8 +115,13 @@ pub type PlainView<'a, ET> = PlainBase<PlainDataView<'a>, ET>;
 /// so it can be written in place, e.g. by [`Array::assign_array`](crate::Array::assign_array).
 ///
 /// Created by [`Array::plain_ndarray_ref_mut`](crate::Array::plain_ndarray_ref_mut),
-/// [`Array::plain_ndarray_view_mut`](crate::Array::plain_ndarray_view_mut) and
-/// [`Array::plain_ndarray_ptr_mut`](crate::Array::plain_ndarray_ptr_mut).
+/// [`Array::plain_ndarray_view_mut`](crate::Array::plain_ndarray_view_mut),
+/// [`Array::plain_ndarray_ptr_mut`](crate::Array::plain_ndarray_ptr_mut) and
+/// [`Array::plain_view_mut`](crate::Array::plain_view_mut).
+///
+/// Creating one from an ndarray is `unsafe`: reads and writes cover the bytes between the elements
+/// too, so no other view may access them while the array lives (see
+/// [`Array::plain_ndarray_ref_mut`](crate::Array::plain_ndarray_ref_mut)).
 ///
 /// Its data is accessible directly, without a copy, through methods of `Array`, e.g.
 /// [`Array::data_ptr_mut`](crate::Array::data_ptr_mut).

@@ -140,8 +140,10 @@ Nothing runs until you materialize via `.to_ndarray()`, `.compact()`, or `.write
 
 - `Compact<T>` / `CompactMmap<T>` - heap-allocated / memory-mapped block-compressed storage (the
   main backends).
-- `Plain<...>` - zero-copy view over a contiguous/strided in-memory buffer, so plain ndarrays can
-  participate in the same op chains.
+- `PlainBase<A, ET>` - zero-copy view over a contiguous/strided in-memory buffer, so plain
+  ndarrays can participate in the same op chains. `A: PlainData` keeps the buffer alive (and, if
+  also `PlainDataMut`, lets it be written): `Plain<ET>` owns it, `PlainView<'a, ET>` /
+  `PlainViewMut<'a, ET>` borrow it.
 - `ArrayAny<ET = TypeDyn>` (= `Array<StorageAny<ET>>`) - storage-erased (`Arc<dyn StorageBase>`)
   for holding mixed storage types in one collection; keeps the element type `ET`, so an
   `ArrayAny<f32>` still has element-wise ops.

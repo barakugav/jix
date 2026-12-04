@@ -82,7 +82,8 @@ mod tests {
         use ndarray::{array, s};
 
         let mut nd = ndarray::Array2::<i32>::zeros((3, 4));
-        let mut a = Array::plain_ndarray_view_mut(nd.slice_mut(s![.., 1..3])).unwrap();
+        // SAFETY: nothing else accesses `nd` while `a` lives.
+        let mut a = unsafe { Array::plain_ndarray_view_mut(nd.slice_mut(s![.., 1..3])) }.unwrap();
         a.assign_ndarray(&[1, 0], &array![[1i32, 2], [3, 4]])
             .unwrap();
         assert_eq!(nd, array![[0, 0, 0, 0], [0, 1, 2, 0], [0, 3, 4, 0]]);

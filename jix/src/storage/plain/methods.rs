@@ -139,7 +139,7 @@ impl<S: PlainStorageMethods> Array<S> {
     ///
     /// Element `[i0, i1, ...]` is at byte offset `i0 * strides[0] + i1 * strides[1] + ...` (see
     /// [`strides`](Self::strides)). The pointer may not be aligned to the element type if the
-    /// array was made with [`Array::plain_ndarray_ptr`].
+    /// array was made from a raw pointer, e.g. with [`Array::plain_ndarray_ptr`].
     ///
     /// # Examples
     ///
@@ -332,8 +332,9 @@ impl<S: PlainStorageMethods> Array<S> {
     /// [standard layout](Self::is_standard_layout) or the data is not aligned to the element
     /// type.
     ///
-    /// Data from an ndarray is always aligned; only [`Array::plain_ndarray_ptr`] and
-    /// [`PlainBase::new`] can make unaligned arrays. Needs a compile-time element type: for
+    /// Data from an ndarray is always aligned; only the raw pointer constructors
+    /// ([`Array::plain_ndarray_ptr`], [`Array::plain_ndarray_ptr_mut`] and [`PlainBase::new`]) can
+    /// make unaligned arrays. Needs a compile-time element type: for
     /// [`TypeDyn`](crate::TypeDyn), call [`Array::into_typed`] first.
     ///
     /// # Examples
@@ -412,7 +413,7 @@ impl<S: PlainStorageMethods> Array<S> {
     ///   different ndim than the array.
     /// - [`InvalidArgument`](crate::error::ErrorKind::InvalidArgument) - the data is not aligned
     ///   to the element type, or a stride is not a whole number of elements. Only possible for
-    ///   arrays made with [`Array::plain_ndarray_ptr`] or [`PlainBase::new`].
+    ///   arrays made from a raw pointer, e.g. with [`Array::plain_ndarray_ptr`].
     ///
     /// # Examples
     ///

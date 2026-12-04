@@ -540,23 +540,12 @@ impl<T> SendSync<T> {
     pub unsafe fn new(value: T) -> Self {
         Self(value)
     }
-
-    // #[inline]
-    // pub fn into_inner(self) -> T {
-    //     self.0
-    // }
 }
 impl<T> std::ops::Deref for SendSync<T> {
     type Target = T;
     #[inline]
     fn deref(&self) -> &Self::Target {
         &self.0
-    }
-}
-impl<T> std::ops::DerefMut for SendSync<T> {
-    #[inline]
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
     }
 }
 

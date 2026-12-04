@@ -22,7 +22,7 @@ pub unsafe trait PlainDataMut: PlainData {}
 
 /// A heap allocation that owns the data of a [`Plain`](crate::storage::Plain) storage.
 pub struct PlainDataOwned {
-    pub(crate) ptr: NonNull<u8>,
+    ptr: NonNull<u8>,
     layout: Layout,
 }
 impl PlainDataOwned {
@@ -91,8 +91,9 @@ unsafe impl Sync for PlainDataOwned {}
 unsafe impl PlainData for PlainDataOwned {}
 unsafe impl PlainDataMut for PlainDataOwned {}
 
-/// A heap allocation that owns the data of a [`Plain`](crate::storage::Plain) storage, but is
-/// immutable. Usually used for broadcasted arrays.
+/// A heap allocation that owns the data of a [`PlainBase`](crate::storage::PlainBase) storage,
+/// like [`PlainDataOwned`], but does not allow writes. For data whose elements overlap in memory,
+/// e.g. a broadcast array.
 pub struct PlainDataOwnedImmutable(PlainDataOwned);
 impl PlainDataOwnedImmutable {
     /// Create a `PlainDataOwnedImmutable` from a raw pointer and its layout.
