@@ -39,52 +39,96 @@ fn plain_pair() -> (PlainArray<i32>, PlainArray<i32>) {
     )
 }
 
-#[library_benchmark]
-#[bench::default(setup = compact)]
-fn read_compact_item(a: CompactArray<i32>) -> i32 {
-    black_box(a.get(&ITEM).unwrap())
+/// The calls made in the setup before the measured one, so the counts leave out one-time costs such
+/// as the first touch of a thread local or a lazy static.
+const WARMUP_CALLS: usize = 9;
+
+fn warm_up<T, R>(make: fn() -> T, op: fn(&T) -> R) -> T {
+    let input = make();
+    for _ in 0..WARMUP_CALLS {
+        black_box(op(black_box(&input)));
+    }
+    input
+}
+
+fn read_compact_item_op(a: &CompactArray<i32>) -> i32 {
+    a.get(&ITEM).unwrap()
 }
 
 #[library_benchmark]
-#[bench::default(setup = compact)]
-fn read_compact_full(a: CompactArray<i32>) -> ndarray::Array2<i32> {
-    black_box(a.to_ndarray::<Ix2>().unwrap())
+#[bench::default(args = (compact, read_compact_item_op), setup = warm_up)]
+fn read_compact_item(input: CompactArray<i32>) -> i32 {
+    black_box(read_compact_item_op(&input))
+}
+
+fn read_compact_full_op(a: &CompactArray<i32>) -> ndarray::Array2<i32> {
+    a.to_ndarray::<Ix2>().unwrap()
 }
 
 #[library_benchmark]
-#[bench::default(setup = plain)]
-fn read_plain_item(a: PlainArray<i32>) -> i32 {
-    black_box(a.get(&ITEM).unwrap())
+#[bench::default(args = (compact, read_compact_full_op), setup = warm_up)]
+fn read_compact_full(input: CompactArray<i32>) -> ndarray::Array2<i32> {
+    black_box(read_compact_full_op(&input))
+}
+
+fn read_plain_item_op(a: &PlainArray<i32>) -> i32 {
+    a.get(&ITEM).unwrap()
 }
 
 #[library_benchmark]
-#[bench::default(setup = plain)]
-fn read_plain_full(a: PlainArray<i32>) -> ndarray::Array2<i32> {
-    black_box(a.to_ndarray::<Ix2>().unwrap())
+#[bench::default(args = (plain, read_plain_item_op), setup = warm_up)]
+fn read_plain_item(input: PlainArray<i32>) -> i32 {
+    black_box(read_plain_item_op(&input))
+}
+
+fn read_plain_full_op(a: &PlainArray<i32>) -> ndarray::Array2<i32> {
+    a.to_ndarray::<Ix2>().unwrap()
 }
 
 #[library_benchmark]
-#[bench::default(setup = plain)]
-fn op1_neg_plain_item(a: PlainArray<i32>) -> i32 {
-    black_box(a.view().neg().get(&ITEM).unwrap())
+#[bench::default(args = (plain, read_plain_full_op), setup = warm_up)]
+fn read_plain_full(input: PlainArray<i32>) -> ndarray::Array2<i32> {
+    black_box(read_plain_full_op(&input))
+}
+
+fn op1_neg_plain_item_op(a: &PlainArray<i32>) -> i32 {
+    a.view().neg().get(&ITEM).unwrap()
 }
 
 #[library_benchmark]
-#[bench::default(setup = plain)]
-fn op1_neg_plain_full(a: PlainArray<i32>) -> ndarray::Array2<i32> {
-    black_box(a.view().neg().to_ndarray::<Ix2>().unwrap())
+#[bench::default(args = (plain, op1_neg_plain_item_op), setup = warm_up)]
+fn op1_neg_plain_item(input: PlainArray<i32>) -> i32 {
+    black_box(op1_neg_plain_item_op(&input))
+}
+
+fn op1_neg_plain_full_op(a: &PlainArray<i32>) -> ndarray::Array2<i32> {
+    a.view().neg().to_ndarray::<Ix2>().unwrap()
 }
 
 #[library_benchmark]
-#[bench::default(setup = plain_pair)]
-fn op2_add_plain_item((a, b): (PlainArray<i32>, PlainArray<i32>)) -> i32 {
-    black_box((a.view() + b.view()).get(&ITEM).unwrap())
+#[bench::default(args = (plain, op1_neg_plain_full_op), setup = warm_up)]
+fn op1_neg_plain_full(input: PlainArray<i32>) -> ndarray::Array2<i32> {
+    black_box(op1_neg_plain_full_op(&input))
+}
+
+fn op2_add_plain_item_op((a, b): &(PlainArray<i32>, PlainArray<i32>)) -> i32 {
+    (a.view() + b.view()).get(&ITEM).unwrap()
 }
 
 #[library_benchmark]
-#[bench::default(setup = plain_pair)]
-fn op2_add_plain_full((a, b): (PlainArray<i32>, PlainArray<i32>)) -> ndarray::Array2<i32> {
-    black_box((a.view() + b.view()).to_ndarray::<Ix2>().unwrap())
+#[bench::default(args = (plain_pair, op2_add_plain_item_op), setup = warm_up)]
+fn op2_add_plain_item(input: (PlainArray<i32>, PlainArray<i32>)) -> i32 {
+    black_box(op2_add_plain_item_op(&input))
+}
+
+fn op2_add_plain_full_op((a, b): &(PlainArray<i32>, PlainArray<i32>)) -> ndarray::Array2<i32> {
+    (a.view() + b.view()).to_ndarray::<Ix2>().unwrap()
+}
+
+#[library_benchmark]
+#[bench::default(args = (plain_pair, op2_add_plain_full_op), setup = warm_up)]
+fn op2_add_plain_full(input: (PlainArray<i32>, PlainArray<i32>)) -> ndarray::Array2<i32> {
+    black_box(op2_add_plain_full_op(&input))
 }
 
 library_benchmark_group!(
