@@ -134,7 +134,7 @@ impl<S: StorageBase> StorageBase for Slice<S> {
     fn read_data<'a>(
         &'a self,
         index: &Index<'_>,
-        context: &ReadContext,
+        context: &Context,
         out: OutBuf<'_, 'a>,
     ) -> Result<()> {
         check_out_buf(&out, self.shape(), index, self.dtype().itemsize() as usize)?;
@@ -458,7 +458,7 @@ mod tests {
     use crate::array::Array;
     use crate::storage::{ArrayStorageExt, Index};
     use crate::util::{ScalarStrategy, arr_params, shape_strategy};
-    use crate::{CompactArray, PlainArray, ReadContext, StorageBase};
+    use crate::{CompactArray, Context, PlainArray, StorageBase};
 
     fn make2d(vals: Vec<i32>, rows: usize, cols: usize) -> CompactArray<i32> {
         let nd = ndarray::Array::from_shape_vec([rows, cols], vals).unwrap();
@@ -610,7 +610,7 @@ mod tests {
     fn stepped_slice_pull_returns_strided_view_plain() {
         // Plain-backed inner (`ZeroCopy`), so a stepped slice lends a strided view.
         let s = plain6x4().slice((SliceItem::new(None, None, 2), ..)); // rows 0, 2, 4
-        let ctx = ReadContext::new_for_array(&s).unwrap();
+        let ctx = Context::new_for_array(&s).unwrap();
         let view = s
             .storage()
             .read_data_pull(&Index::new(&[0, 0], &[3, 4]).unwrap(), &ctx)
@@ -636,7 +636,7 @@ mod tests {
     #[test]
     fn stepped_slice_pull_subregion_plain() {
         let s = plain6x4().slice((SliceItem::new(None, None, 2), ..)); // rows 0, 2, 4
-        let ctx = ReadContext::new_for_array(&s).unwrap();
+        let ctx = Context::new_for_array(&s).unwrap();
         // Output sub-region [1..3, 1..3] -> orig rows 2 & 4, cols 1 & 2.
         let view = s
             .storage()

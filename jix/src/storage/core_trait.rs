@@ -4,7 +4,7 @@ use crate::ops::{ElementwisePipeline, OperandTyped};
 use crate::storage::{
     ArraySpec, ArrayStorageInfo, CompactView, Index, OutBuf, PlainView, StridedBuf,
 };
-use crate::{ElementType, ReadContext, TypeDyn};
+use crate::{Context, ElementType, TypeDyn};
 
 mod sealed {
     /// Seals [`StorageBase`](super::StorageBase).
@@ -83,7 +83,7 @@ pub trait StorageBase: sealed::ArrayStorageImpl {
     ///
     /// - `index` - a start and a size per dimension, one per dimension of `self.shape()`.
     ///   The region must be within the array shape bounds; an [`Index`] is never empty.
-    /// - `context` - read context carrying reusable buffers and decoder state.
+    /// - `context` - context carrying reusable buffers and decoder state.
     /// - `out` - the destination, as described above.
     ///
     /// # Alignment
@@ -94,7 +94,7 @@ pub trait StorageBase: sealed::ArrayStorageImpl {
     fn read_data<'a>(
         &'a self,
         index: &Index<'_>,
-        context: &ReadContext,
+        context: &Context,
         out: OutBuf<'_, 'a>,
     ) -> Result<()>;
 
@@ -114,7 +114,7 @@ pub trait StorageBase: sealed::ArrayStorageImpl {
     fn read_as_elementwise_pipeline<'a, T>(
         &'a self,
         index: &Index<'_>,
-        context: &ReadContext,
+        context: &Context,
     ) -> Result<impl ElementwisePipeline<T> + use<'a, T, Self>>
     where
         T: Dtyped,
@@ -200,7 +200,7 @@ pub(crate) trait ArrayStorageExt: StorageBase {
     fn read_data_pull<'a>(
         &'a self,
         index: &Index<'_>,
-        context: &ReadContext,
+        context: &Context,
     ) -> Result<StridedBuf<'a>> {
         let mut slot = None;
         self.read_data_pull_in(index, context, &mut slot)?;
@@ -211,7 +211,7 @@ pub(crate) trait ArrayStorageExt: StorageBase {
     fn read_data_pull_in<'s, 'a>(
         &'a self,
         index: &Index<'_>,
-        context: &ReadContext,
+        context: &Context,
         slot: &'s mut Option<StridedBuf<'a>>,
     ) -> Result<&'s mut StridedBuf<'a>> {
         self.read_data(index, context, OutBuf::pull(slot))?;
@@ -224,7 +224,7 @@ pub(crate) trait ArrayStorageExt: StorageBase {
     fn read_data_push<'a>(
         &'a self,
         index: &Index<'_>,
-        context: &ReadContext,
+        context: &Context,
         out: &mut StridedBuf<'a>,
     ) -> Result<()> {
         self.read_data(index, context, OutBuf::push(out))
@@ -250,3 +250,52 @@ pub(crate) trait ArrayStorageExt: StorageBase {
     }
 }
 impl<S: StorageBase + ?Sized> ArrayStorageExt for S {}
+
+/// A storage whose data can be written in place.
+///
+/// The write methods of [`Array`](crate::Array) (e.g. [`assign_array`](crate::Array::assign_array))
+/// are implemented using this trait.
+pub trait StorageMut: StorageBase {
+    /// Write to the region `index` of the array from the source `data`.
+    ///
+    /// # Arguments
+    ///
+    /// - `index` - a start and a size per dimension, within the array shape.
+    /// - `context` - context carrying reusable buffers, codec state, etc.
+    /// - `spec` - the spec of the source, if any.
+    /// - `data` - the source. It is called with a sub-region, at coordinates relative to the start
+    ///   of `index`, and must read it into its [`OutBuf`], like
+    ///   [`read_data`](StorageBase::read_data) does: in push mode the whole sub-region must be
+    ///   written into the buffer at its strides, in pull mode a buffer holding it must be put in
+    ///   the slot.
+    ///
+    /// # Safety
+    ///
+    /// Each call of `data` must fill the whole sub-region it is given with valid items of
+    /// [`dtype`](StorageBase::dtype): in push mode by writing every item of the buffer of the
+    /// [`OutBuf`], in pull mode by putting in the slot a buffer that holds the sub-region at its
+    /// strides. A pulled buffer must not overlap the memory of the array.
+    unsafe fn write_data_fn<'a>(
+        &mut self,
+        index: &Index<'_>,
+        context: &Context,
+        spec: Option<&ArraySpec<'_>>,
+        data: impl FnMut(&Index<'_>, &Context, OutBuf<'_, 'a>) -> Result<()>,
+    ) -> Result<()>
+    where
+        Self: Sized;
+
+    /// Like [`write_data_fn`](Self::write_data_fn), with `data` as a trait object, so it can be
+    /// called on a `dyn StorageMut`.
+    ///
+    /// # Safety
+    ///
+    /// The same as [`write_data_fn`](Self::write_data_fn).
+    unsafe fn write_data_fn_dyn<'a>(
+        &mut self,
+        index: &Index<'_>,
+        context: &Context,
+        spec: Option<&ArraySpec<'_>>,
+        data: &mut dyn FnMut(&Index<'_>, &Context, OutBuf<'_, 'a>) -> Result<()>,
+    ) -> Result<()>;
+}

@@ -7,7 +7,7 @@ use crate::storage::{
     StorageVariantRef, StridedBuf, check_out_buf, write_out_buf_slot,
 };
 use crate::util::{cast_slice, cast_slice_mut, dim_arr};
-use crate::{Array, DimDyn, Dimension, ReadContext, TypeDyn};
+use crate::{Array, Context, DimDyn, Dimension, TypeDyn};
 
 /// Storage that broadcasts a single scalar value across an arbitrary shape: a zero-copy
 /// constant array. A 0-D `Scalar` (empty `shape`) is a plain scalar value.
@@ -78,7 +78,7 @@ where
     fn read_data<'a>(
         &'a self,
         index: &Index<'_>,
-        _context: &ReadContext,
+        _context: &Context,
         out: OutBuf<'_, 'a>,
     ) -> Result<()> {
         check_out_buf(&out, self.shape(), index, self.dtype().itemsize() as usize)?;
@@ -117,7 +117,7 @@ where
     fn read_as_elementwise_pipeline<'a, T2>(
         &'a self,
         index: &Index<'_>,
-        _context: &ReadContext,
+        _context: &Context,
     ) -> Result<impl ElementwisePipeline<T2> + use<'a, T2, T>>
     where
         T2: Dtyped,
@@ -197,7 +197,7 @@ mod tests {
     use crate::error::Result;
     use crate::storage::{ArrayStorageExt, Index};
     use crate::util::DimArray;
-    use crate::{Array, ReadContext};
+    use crate::{Array, Context};
 
     pub fn plain_scalar<T>(value: T, shape: &[u64]) -> Result<Array<Scalar<T>>>
     where
@@ -213,7 +213,7 @@ mod tests {
         use crate::storage::StridedBuf;
 
         let a = plain_scalar(5i32, &[3, 4]).unwrap();
-        let ctx = ReadContext::default();
+        let ctx = Context::default();
         let mut dst = [-1i32; 12];
         {
             let bytes = unsafe { crate::util::cast_slice_mut::<i32, u8>(&mut dst) };

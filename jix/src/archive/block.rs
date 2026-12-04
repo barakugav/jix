@@ -13,7 +13,6 @@ use crate::storage::block::{
 };
 use crate::util::arrayvec::ArrayVec;
 use crate::util::{SendSyncPtr, cast_slice, cast_slice_mut, value_as_bytes, value_from_io};
-use crate::{ElementType, TypeDyn};
 
 /// Extension of [`BlockTableStorage`] that can populate its `Data<T>` arrays from an archive.
 ///
@@ -46,9 +45,8 @@ pub(crate) trait BlockTableStorageRead: BlockTableStorage {
         R: Read + Seek;
 }
 
-impl<S, ET> BlockTable<S, ET>
+impl<S> BlockTable<S>
 where
-    ET: ElementType,
     S: BlockTableStorage,
 {
     /// Write this `BlockTable`'s content into an already-opened [`ArchiveWriter`].
@@ -235,7 +233,7 @@ where
     }
 }
 
-impl<S> BlockTable<S, TypeDyn>
+impl<S> BlockTable<S>
 where
     S: BlockTableStorage,
 {
@@ -467,7 +465,7 @@ mod tests {
     use std::io::{Read, Seek, Write};
     use std::marker::PhantomData;
 
-    use crate::ReadContext;
+    use crate::Context;
     use crate::archive::common::{ArchiveReader, ArchiveWriter};
     use crate::archive::schema;
     use crate::codec::EncoderParams;
@@ -481,8 +479,8 @@ mod tests {
         items: &[T],
         block_size: BlockSize,
         mut stream: impl Read + Write + Seek,
-    ) -> BlockTable<Owned, T> {
-        let table = BlockTable::<Owned, T>::build_from_data(
+    ) -> BlockTable<Owned> {
+        let table = BlockTable::<Owned>::build_from_data(
             unsafe { cast_slice::<T, u8>(items) },
             T::DTYPE,
             block_size,
@@ -497,17 +495,16 @@ mod tests {
         reader.read_file_meta().unwrap();
         BlockTable::read_content(&mut reader, Owned(PhantomData), ArchiveValidation::Strict)
             .unwrap()
-            .element_type_change::<T>()
-            .unwrap()
     }
 
     /// Decompress all blocks of `table` back to back.
-    fn decode_all<T: Dtyped>(table: &BlockTable<Owned, T>) -> Vec<u8> {
-        let mut buf = vec![0u8; table.nitems as usize * size_of::<T>()];
-        let block_bytes = table.block_size as usize * size_of::<T>();
+    fn decode_all(table: &BlockTable<Owned>) -> Vec<u8> {
+        let itemsize = table.dtype().itemsize() as usize;
+        let mut buf = vec![0u8; table.nitems as usize * itemsize];
+        let block_bytes = table.block_size as usize * itemsize;
         for (i, block) in buf.chunks_mut(block_bytes).enumerate() {
             table
-                .read_block(i as u64, block, &ReadContext::default())
+                .read_block(i as u64, block, &Context::default())
                 .unwrap();
         }
         buf

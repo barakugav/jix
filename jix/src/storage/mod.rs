@@ -37,8 +37,9 @@
 //! type and regain compile-time tracking.
 
 mod core_trait;
+pub use core_trait::StorageVariantRef; // StorageVariantRef is doc(hidden), keep in a separate `pub use`
 pub(crate) use core_trait::{ArrayStorageExt, ArrayStorageImpl};
-pub use core_trait::{Storage, StorageBase, StorageVariantRef};
+pub use core_trait::{Storage, StorageBase, StorageMut};
 
 mod compact;
 pub use compact::*;
@@ -47,7 +48,8 @@ pub(crate) mod plain;
 pub use plain::{Plain, PlainBase, PlainStorageMethods, PlainStorageMethodsMut, PlainView};
 
 pub(crate) mod params;
-pub use params::{ArraySpec, CompactParams, ReadParams, StorageReadParamsMut};
+pub use params::ArraySpec; // ArraySpec is doc(hidden), keep in a separate `pub use`
+pub use params::{CompactParams, ReadParams, StorageReadParamsMut};
 
 pub use crate::archive::ArchiveValidation;
 pub use crate::codec::{Codec, Filter};
@@ -80,7 +82,7 @@ use std::sync::Arc;
 use crate::dtype::{Dtype, Dtyped};
 use crate::error::Result;
 use crate::ops::ElementwisePipeline;
-use crate::{ElementType, ReadContext, TypeDyn};
+use crate::{Context, ElementType, TypeDyn};
 
 macro_rules! impl_array_storage_smart_ptr {
     (<$($gen:tt),*>, $Ptr:ty) => {
@@ -97,7 +99,7 @@ macro_rules! impl_array_storage_smart_ptr {
             fn read_data<'a>(
                 &'a self,
                 index: &crate::storage::Index<'_>,
-                context: &crate::ReadContext,
+                context: &crate::Context,
                 out: OutBuf<'_, 'a>,
             ) -> crate::error::Result<()> {
                 (**self).read_data(index, context, out)
@@ -108,7 +110,7 @@ macro_rules! impl_array_storage_smart_ptr {
             fn read_as_elementwise_pipeline<'a, T>(
                 &'a self,
                 index: &crate::storage::Index<'_>,
-                context: &crate::ReadContext,
+                context: &crate::Context,
             ) -> crate::error::Result<impl ElementwisePipeline<T> + use<'a, T, S>>
             where
                 T: Dtyped,
@@ -167,7 +169,7 @@ impl StorageBase for &dyn StorageBase {
     fn read_data<'a>(
         &'a self,
         index: &Index<'_>,
-        context: &ReadContext,
+        context: &Context,
         out: OutBuf<'_, 'a>,
     ) -> Result<()> {
         (**self).read_data(index, context, out)
@@ -210,7 +212,7 @@ macro_rules! impl_array_storage_forward {
         fn read_data<'rd>(
             &'rd self,
             index: &crate::storage::Index<'_>,
-            context: &crate::ReadContext,
+            context: &crate::Context,
             out: crate::storage::OutBuf<'_, 'rd>,
         ) -> crate::error::Result<()> {
             self.0.read_data(index, context, out)
@@ -221,7 +223,7 @@ macro_rules! impl_array_storage_forward {
         fn read_as_elementwise_pipeline<$lifetime, $T>(
             &$lifetime self,
             index: &crate::storage::Index<'_>,
-            context: &crate::ReadContext,
+            context: &crate::Context,
         ) -> crate::error::Result<impl crate::ops::ElementwisePipeline<$T> + use<$lifetime, $T, $($generics),*>>
         where
             $T: crate::dtype::Dtyped,

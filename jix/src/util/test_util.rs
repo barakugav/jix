@@ -1414,7 +1414,7 @@ pub(crate) fn assert_same_elements<T: PartialEq + Debug, const N: usize>(
 #[track_caller]
 #[allow(clippy::reversed_empty_ranges, clippy::single_range_in_vec_init)]
 pub(crate) fn assert_read_rejects_invalid_index(storage: &impl StorageBase) {
-    use crate::ReadContext;
+    use crate::Context;
     use crate::error::ErrorKind;
     use crate::storage::StridedBuf;
 
@@ -1460,7 +1460,7 @@ pub(crate) fn assert_read_rejects_invalid_index(storage: &impl StorageBase) {
     }
     let mut dst = vec![0u8; dst_shape.iter().product::<usize>() * itemsize];
 
-    let ctx = ReadContext::default();
+    let ctx = Context::default();
     for index in invalid {
         // A reversed range or an empty region cannot be an `Index`; the storage must reject the rest
         let read = |out: Option<&mut StridedBuf>| {

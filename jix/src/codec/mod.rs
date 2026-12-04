@@ -8,14 +8,12 @@ pub use filter::*;
 mod bit_shuffle;
 mod byte_shuffle;
 
-use crate::ReadContext;
+use crate::Context;
 use crate::dtype::{Alignment, Dtype};
 #[allow(unused_imports)]
 use crate::error::{Result, ensure, error};
+use crate::util::AlternatingBuffers;
 use crate::util::arrayvec::ArrayVec;
-use crate::util::buf_pool::BufferPool;
-use crate::util::cpu_cache::CACHE_LINE_SIZE;
-use crate::util::{AlignedBytes, AlternatingBuffers};
 
 /// The compression algorithm applied to each block.
 #[derive(Clone, Debug)]
@@ -97,44 +95,28 @@ impl EncoderParams {
     }
 }
 
-pub(crate) struct Encoder {
-    pub(crate) dtype: Dtype,
-    pub(crate) filters: ArrayVec<Filter, MAX_FILTERS>,
-    pub(crate) compressor: Compressor,
-    filters_tmp_buf1: AlignedBytes,
-    filters_tmp_buf2: AlignedBytes,
-    buf_pool: BufferPool,
+pub(crate) struct Encoder<'a> {
+    context: &'a Context,
+
+    dtype: &'a Dtype,
+    filters: &'a [Filter],
+    level: i32,
 }
-pub(crate) enum Compressor {
-    #[cfg(not(miri))]
-    Zstd(zstd::bulk::Compressor<'static>),
-    #[cfg(miri)]
-    Zstd(()),
-}
-impl Encoder {
-    pub(crate) fn new(params: &EncoderParams, dtype: Dtype) -> Result<Self> {
-        let filters_tmp_buf1 = AlignedBytes::new_padded(dtype.alignment().as_usize());
-        let filters_tmp_buf2 = filters_tmp_buf1.clone();
-        Ok(Self {
+impl<'a> Encoder<'a> {
+    #[inline]
+    pub(crate) fn new(context: &'a Context, params: &'a EncoderParams, dtype: &'a Dtype) -> Self {
+        match params.codec {
+            Codec::Zstd => {}
+        }
+        Self {
+            context,
             dtype,
-            filters: params.filters.clone(),
-            filters_tmp_buf1,
-            filters_tmp_buf2,
-            buf_pool: BufferPool::new(),
-            compressor: match params.codec {
-                Codec::Zstd => {
-                    #[cfg(not(miri))]
-                    let inner = zstd::bulk::Compressor::new(params.level as i32)
-                        .map_err(|e| error!(CodecError, "Failed to create Zstd compressor: {e}"))?;
-                    #[cfg(miri)]
-                    let inner = ();
-                    Compressor::Zstd(inner)
-                }
-            },
-        })
+            filters: &params.filters,
+            level: params.level as i32,
+        }
     }
 
-    pub(crate) fn encode(&mut self, data: &[u8], dst: &mut [u8]) -> Result<usize> {
+    pub(crate) fn encode(&self, data: &[u8], dst: &mut [u8]) -> Result<usize> {
         let itemsize = self.dtype.itemsize() as usize;
         ensure!(
             data.len().is_multiple_of(itemsize),
@@ -142,61 +124,69 @@ impl Encoder {
             "Data length is not a multiple of item size"
         );
 
+        let (mut tmp_buf1, mut tmp_buf2) = (None, None);
         let data = if self.filters.is_empty() {
             data
         } else {
-            let tmp_buf1 = &mut self.filters_tmp_buf1;
-            tmp_buf1.clear();
-            tmp_buf1.reserve(data.len());
-            unsafe { tmp_buf1.set_len(data.len()) };
-            let tmp_buf1 = tmp_buf1.as_mut_slice();
+            let buf_pool = &self.context.buffer_pool;
+            let tmp_buf1 = tmp_buf1.insert(buf_pool.allocate(data.len(), Alignment::cache_line()));
+            let tmp_buf1 = &mut tmp_buf1.as_mut_slice()[..data.len()];
             if self.filters.len() == 1 {
-                self.filters[0].encode(data, tmp_buf1, &self.dtype, &self.buf_pool);
+                self.filters[0].encode(data, tmp_buf1, self.dtype, buf_pool);
                 tmp_buf1
             } else {
-                let tmp_buf2 = &mut self.filters_tmp_buf2;
-                tmp_buf2.clear();
-                tmp_buf2.reserve(data.len());
-                unsafe { tmp_buf2.set_len(data.len()) };
-                let tmp_buf2 = tmp_buf2.as_mut_slice();
+                let tmp_buf2 =
+                    tmp_buf2.insert(buf_pool.allocate(data.len(), Alignment::cache_line()));
+                let tmp_buf2 = &mut tmp_buf2.as_mut_slice()[..data.len()];
                 let mut buffers = AlternatingBuffers::with_const_src(data, tmp_buf1, tmp_buf2);
-                for filter in &self.filters {
+                for filter in self.filters {
                     let (data, buf) = buffers.edit();
-                    filter.encode(data, buf, &self.dtype, &self.buf_pool);
+                    filter.encode(data, buf, self.dtype, buf_pool);
                 }
                 buffers.into_data()
             }
         };
 
-        match &mut self.compressor {
-            Compressor::Zstd(compressor) => {
-                #[cfg(not(miri))]
-                let result = compressor
-                    .compress_to_buffer(data, dst)
-                    .map_err(|e| error!(CodecError, "Failed to compress data with Zstd: {e}"));
-                #[cfg(miri)]
-                let result = {
-                    let _ = compressor;
-                    dst.copy_from_slice(data);
-                    Ok(data.len())
-                };
-                result
+        let result = if !cfg!(miri) {
+            self.compress(data, dst)
+        } else {
+            dst[..data.len()].copy_from_slice(data);
+            Ok(data.len())
+        };
+        #[allow(clippy::manual_flatten)]
+        for tmp_buf in [tmp_buf1, tmp_buf2] {
+            if let Some(tmp_buf) = tmp_buf {
+                self.context.return_buf(tmp_buf);
             }
         }
+        result
+    }
+
+    fn compress(&self, data: &[u8], dst: &mut [u8]) -> Result<usize> {
+        // SAFETY: `Context` is `!Sync`, and the reference does not outlive this function
+        let compressor = unsafe { &mut *self.context.compressor.get() };
+        if compressor.is_none() {
+            let inner = zstd::bulk::Compressor::new(self.level)
+                .map_err(|e| error!(CodecError, "Failed to create Zstd compressor: {e}"))?;
+            *compressor = Some(Box::new((inner, self.level)));
+        }
+        let (compressor, level) = &mut **compressor.as_mut().unwrap();
+        if *level != self.level {
+            compressor
+                .set_compression_level(self.level)
+                .map_err(|e| error!(CodecError, "Failed to set the Zstd level: {e}"))?;
+            *level = self.level;
+        }
+        compressor
+            .compress_to_buffer(data, dst)
+            .map_err(|e| error!(CodecError, "Failed to compress data with Zstd: {e}"))
     }
 
     pub(crate) fn encode_bound(&self, src_size: usize) -> usize {
-        match &self.compressor {
-            Compressor::Zstd(_) => {
-                #[cfg(not(miri))]
-                {
-                    zstd::zstd_safe::compress_bound(src_size)
-                }
-                #[cfg(miri)]
-                {
-                    src_size
-                }
-            }
+        if !cfg!(miri) {
+            zstd::zstd_safe::compress_bound(src_size)
+        } else {
+            src_size
         }
     }
 }
@@ -216,14 +206,14 @@ pub(crate) struct DecoderCodecConfig {
 }
 
 pub(crate) struct Decoder<'a> {
-    context: &'a ReadContext,
+    context: &'a Context,
 
     dtype: &'a Dtype,
     filters: &'a [Filter],
 }
 impl<'a> Decoder<'a> {
     #[inline]
-    pub(crate) fn new(context: &'a ReadContext, config: &'a DecoderCodecConfig) -> Self {
+    pub(crate) fn new(context: &'a Context, config: &'a DecoderCodecConfig) -> Self {
         Self {
             context,
             dtype: &config.dtype,
@@ -240,7 +230,7 @@ impl<'a> Decoder<'a> {
         } else {
             let tmp_buf = tmp_buf.insert(
                 self.context
-                    .allocate_buf(dst.len(), Alignment::new(CACHE_LINE_SIZE).unwrap()),
+                    .allocate_buf(dst.len(), Alignment::cache_line()),
             );
             let tmp_buf = &mut tmp_buf.as_mut_slice()[..dst.len()];
 
@@ -264,16 +254,14 @@ impl<'a> Decoder<'a> {
             tmp_buf
         };
 
-        #[cfg(not(miri))]
-        let nbytes = {
-            let mut inner = self.context.decompressor.borrow_mut();
+        let nbytes = if !cfg!(miri) {
+            // SAFETY: `Context` is `!Sync`, and the reference does not outlive this block
+            let inner = unsafe { &mut *self.context.decompressor.get() };
             let inner = inner.get_or_insert_with(|| zstd::bulk::Decompressor::new().unwrap());
             inner
                 .decompress_to_buffer(src, decompress_out)
                 .map_err(|e| error!(InvalidArchive, "Failed to decompress data with Zstd: {e}"))?
-        };
-        #[cfg(miri)]
-        let nbytes = {
+        } else {
             decompress_out.copy_from_slice(src);
             src.len()
         };
@@ -323,7 +311,7 @@ mod tests {
     #[cfg_attr(miri, ignore)] // the miri stand-in for zstd needs equal lengths
     fn a_short_decode_errors_before_the_filters_touch_dst() {
         let src = zstd::bulk::compress(&[1u8; 8], 3).unwrap();
-        let ctx = ReadContext::default();
+        let ctx = Context::default();
         for nfilters in [0, 1, 3] {
             let config = DecoderCodecConfig {
                 codec: Codec::Zstd,
@@ -352,5 +340,41 @@ mod tests {
 
         let array = Array::compact_ndarray_with(&nd, params).unwrap();
         assert_eq!(array.to_ndarray().unwrap(), nd);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // zstd
+    fn one_context_encodes_at_each_level_as_a_new_one() {
+        use crate::dtype::Dtyped;
+
+        let data = (0..4096u32)
+            .flat_map(|i| (i * i % 251).to_le_bytes())
+            .collect::<Vec<_>>();
+        let dtype = u32::DTYPE;
+        let encode = |context: &Context, level: i32, nfilters: usize| {
+            let mut params = EncoderParams::default();
+            params.level(level).unwrap();
+            params
+                .filters(&vec![Filter::ByteShuffle; nfilters])
+                .unwrap();
+            let encoder = context.encoder(&params, &dtype);
+            let mut dst = vec![0u8; encoder.encode_bound(data.len())];
+            let len = encoder.encode(&data, &mut dst).unwrap();
+            dst.truncate(len);
+            dst
+        };
+
+        let context = Context::default();
+        assert!(unsafe { &*context.compressor.get() }.is_none());
+        for (level, nfilters) in [(1, 0), (19, 1), (1, 2), (3, 1), (3, 0)] {
+            let got = encode(&context, level, nfilters);
+            assert_eq!(got, encode(&Context::default(), level, nfilters));
+            assert_eq!(
+                unsafe { &*context.compressor.get() }.as_ref().unwrap().1,
+                level
+            );
+        }
+        // The levels compress differently, so a level change took effect.
+        assert_ne!(encode(&context, 1, 0), encode(&context, 19, 0));
     }
 }

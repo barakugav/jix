@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use crate::dtype::Dtype;
 use crate::storage::Index;
-use crate::util::IterExt;
+use crate::util::{Idx, IterExt};
 use crate::{Dimension, NDIM_MAX};
 
 /// The single error type of all fallible operations in this crate.
@@ -251,6 +251,29 @@ pub(crate) fn check_ranges(shape: &[u64], ranges: &[Range<u64>]) -> Result<()> {
     Ok(())
 }
 
+/// Like [`check_ranges`], for the region of size `size` at `start`, which need not fit in memory.
+#[inline]
+pub(crate) fn check_region<S: Idx>(shape: &[u64], start: &[u64], size: &[S]) -> Result<()> {
+    check_ndim(start.len())?;
+    ensure!(
+        start.len() == size.len(),
+        InvalidIndex,
+        "Index start has {} dimensions but its size has {}",
+        start.len(),
+        size.len()
+    );
+    if shape.len() != start.len() {
+        return get_range_fail_ndim(shape.len(), start.len());
+    }
+    for (dim, ((&start, &size), &dim_size)) in start.iter().zip(size).zip(shape).enumerate() {
+        let size = size.u64();
+        if start.checked_add(size).is_none_or(|end| end > dim_size) {
+            return check_range_fail(dim, start..start.saturating_add(size), dim_size);
+        }
+    }
+    Ok(())
+}
+
 #[inline]
 pub(crate) fn check_get_range(shape: &[u64], index: &Index<'_>) -> Result<()> {
     if shape.len() != index.ndim() {
@@ -465,6 +488,19 @@ mod tests {
             assert_eq!(kind, ErrorKind::InvalidIndex, "{bad:?}");
         }
 
+        assert!(check_region(&[2, 3], &[0, 1], &[2u64, 2]).is_ok());
+        assert!(check_region(&[2, 3], &[2, 3], &[0u64, 0]).is_ok());
+        for (start, size) in [
+            (&[0][..], &[2u64][..]),
+            (&[0, 0], &[2]),
+            (&[0, 0], &[2, 4]),
+            (&[0, 3], &[2, 1]),
+            (&[0, u64::MAX], &[2, 2]),
+        ] {
+            let kind = check_region(&[2, 3], start, size).unwrap_err().kind();
+            assert_eq!(kind, ErrorKind::InvalidIndex, "{start:?} {size:?}");
+        }
+
         let check = |start, size| check_get_range(&[2, 3], &Index::new(start, size).unwrap());
         assert!(check(&[0, 0], &[2, 3]).is_ok());
         for (start, size) in [(&[0][..], &[2][..]), (&[0, 0], &[2, 4]), (&[0, 1], &[2, 3])] {
@@ -482,6 +518,7 @@ mod tests {
         assert!(check_region_size(&[1 << 30, 1], 1).is_ok());
         assert!(check_region_size(&[1 << 30, 2], 1).is_err());
         assert!(check_ranges(&[1 << 33], &[0..1 << 32]).is_err());
+        assert!(check_region(&[1 << 33], &[0], &[1u64 << 32]).is_ok());
     }
 
     #[test]

@@ -402,7 +402,7 @@ mod array;
 pub use array::Array;
 
 mod context;
-pub use context::ReadContext;
+pub use context::Context;
 
 pub(crate) mod codec;
 
@@ -411,7 +411,7 @@ pub mod dtype;
 pub mod scalar;
 
 pub mod storage;
-pub use storage::{Storage, StorageBase};
+pub use storage::{Storage, StorageBase, StorageMut};
 
 mod archive;
 

@@ -8,6 +8,8 @@ mod read;
 
 mod compact;
 
+mod write;
+
 /// A multi-dimensional array, usually compressed, backed by a generic storage.
 ///
 /// `Array<S>` is the central type in jix. It behaves like a regular n-dimensional array, but its
@@ -229,7 +231,7 @@ impl<S: StorageBase> Array<S> {
 
     /// The read parameters of this array, e.g. its read size.
     ///
-    /// Reads without a [`ReadContext`](crate::ReadContext) use them, and [`compact`](Array::compact)
+    /// Reads without a [`Context`](crate::Context) use them, and [`compact`](Array::compact)
     /// keeps them. A lazy view takes them from its input (a view over several arrays takes them
     /// from one of them, usually the first). Change them on a compact or plain array with
     /// [`read_params_mut`](Array::read_params_mut).
@@ -395,7 +397,7 @@ pub(crate) mod tests {
 
     pub(crate) fn make_block_table<T: Dtyped>(
         blocks: &[&[T]],
-    ) -> BlockTable<crate::storage::block::Owned, T> {
+    ) -> BlockTable<crate::storage::block::Owned> {
         let block_len = blocks[0].len() as BlockSize;
         let data: Vec<u8> = blocks
             .iter()

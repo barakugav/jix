@@ -7,7 +7,7 @@ use crate::storage::params::{ArraySpecFlags, ArraySpecOwned};
 use crate::storage::{ArrayStorageInfo, Compact, CompactParams, Index, OutBuf, check_out_buf};
 use crate::util::iter::NdIter;
 use crate::util::{SliceExt, dim_arr};
-use crate::{CompactArray, DimArray, DimDyn, ReadContext, StorageBase, TypeDyn};
+use crate::{CompactArray, Context, DimArray, DimDyn, StorageBase, TypeDyn};
 
 impl<T> CompactArray<T> {
     /// Compress an ndarray into a block-compressed `Array<Compact>` with default encoding settings.
@@ -228,7 +228,7 @@ impl<T> CompactArray<T> {
             fn read_data<'a>(
                 &'a self,
                 index: &Index<'_>,
-                context: &ReadContext,
+                context: &Context,
                 out: OutBuf<'_, 'a>,
             ) -> Result<()> {
                 check_out_buf(&out, self.shape(), index, self.dtype().itemsize() as usize)?;

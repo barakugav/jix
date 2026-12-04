@@ -133,7 +133,7 @@ pub(crate) mod prelude {
         DimsArg, ElementwisePipeline, ElementwisePipelineImpl, Operand, max_itemsize,
         n_operands_sum,
     };
-    pub(crate) use crate::context::{CacheScope, ReadContext};
+    pub(crate) use crate::context::{CacheScope, Context};
     pub(crate) use crate::dtype::{Alignment, Dtype, Dtyped, Itemsize};
     pub(crate) use crate::error::*;
     pub(crate) use crate::scalar::bool8;

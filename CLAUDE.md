@@ -149,17 +149,17 @@ Nothing runs until you materialize via `.to_ndarray()`, `.compact()`, or `.write
 ### Block storage & codec pipeline
 
 Arrays are an n-d grid of fixed-size blocks, each compressed independently; `BlockStorage`
-(`jix/src/storage/block.rs`) tracks per-block offsets for random access, and a `ReadContext` carries
+(`jix/src/storage/block.rs`) tracks per-block offsets for random access, and a `Context` carries
 scratch buffers, a zstd decompressor, the read params and a read cache. `StorageBase::read_data`
-takes one explicitly; the `to_buf_*` methods take an `Option<&ReadContext>`, and with `None` (as do
+takes one explicitly; the `to_buf_*` methods take an `Option<&Context>`, and with `None` (as do
 all other `Array` read/compact/write methods) create one per call that borrows a thread-local
-decompressor (`ReadContext::thread_ctx_with`). When no block shape is given, one is auto-selected
+decompressor (`Context::thread_ctx`). When no block shape is given, one is auto-selected
 according to the CPU cache sizes.
 Codec pipeline (`jix/src/codec/`): `raw bytes -> filters (byte-shuffle default, bit-shuffle) -> codec
 (zstd) -> stored bytes`, reversed on read. Write settings (block layout, codec, level, filters) live in
 `CompactParams`; the codec and filters are serialized into the archive, so readers never need to know
 them in advance. Read-time settings such as the read size (how much data one read pass pulls) live
-in `ReadParams` and are never stored: `ReadContext::read_params_mut`, or `Array::read_params_mut` on
+in `ReadParams` and are never stored: `Context::read_params_mut`, or `Array::read_params_mut` on
 a compact or plain array, whose `read_params()` the reads without a context use. Methods specific to
 compact or plain storages are defined on the storage traits `CompactStorageMethods(Mut)` /
 `PlainStorageMethods(Mut)` (plus `StorageReadParamsMut`, shared by both), and mirrored as inherent
