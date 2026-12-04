@@ -2,7 +2,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use crate::Context;
-use crate::codec::{Codec, Compressor, DecoderCodecConfig, Encoder, EncoderParams};
+use crate::codec::{DecoderCodecConfig, EncoderParams};
 use crate::dtype::Dtype;
 use crate::error::{Result, ensure, error};
 use crate::util::{SendSyncPtr, Unaligned};
@@ -382,7 +382,8 @@ impl BlockTable<Owned> {
         );
 
         let b_size_bytes = block_size as usize * itemsize as usize;
-        let mut encoder = Encoder::new(encoder_params, dtype.clone())?;
+        let context = Context::default();
+        let encoder = context.encoder(encoder_params, &dtype);
         let max_blk_cdata_len = encoder.encode_bound(b_size_bytes);
 
         let nblocks = nitems / block_size as usize;
@@ -409,10 +410,8 @@ impl BlockTable<Owned> {
         }
 
         let decoder_config = DecoderCodecConfig {
-            codec: match &encoder.compressor {
-                Compressor::Zstd(_) => Codec::Zstd,
-            },
-            filters: encoder.filters.clone(),
+            codec: encoder_params.codec.clone(),
+            filters: encoder_params.filters.clone(),
             dtype: dtype.clone(),
         };
         BlockTable::new(

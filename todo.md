@@ -20,3 +20,5 @@
 - every op copies the cache-ids of everything below it, so a deep chain of n ops holds n^2/2 ids
 - provide ops on dyn arrays in core, not just in jix-py
 - remove ArchiveValidation arg from read_from_file and friends. Instead, have a separate func `Array::validate_invariants` that can be called later
+- add Filter::DimPermute
+- add Filter::Delta

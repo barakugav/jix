@@ -3,7 +3,6 @@ use std::sync::Arc;
 
 use crate::dtype::Alignment;
 use crate::util::RawAlignedBytes;
-use crate::util::cpu_cache::CACHE_LINE_SIZE;
 
 /// A pool of aligned byte buffers.
 ///
@@ -65,10 +64,10 @@ impl BufferPool {
     /// (allocated at `CACHE_LINE_SIZE`-byte alignment). Larger alignments are looked up (or
     /// inserted) in the sorted `align_other` list.
     fn get_pool(&self, alignment: Alignment) -> (*mut Vec<RawAlignedBytes>, Alignment) {
-        let standard_alignment = Alignment::new(CACHE_LINE_SIZE).unwrap();
+        let standard_alignment = Alignment::cache_line();
         let alignment = alignment.max(standard_alignment);
 
-        if alignment.as_usize() <= CACHE_LINE_SIZE {
+        if alignment.as_usize() <= standard_alignment.as_usize() {
             (self.align_standard.get(), standard_alignment)
         } else {
             let align_other = unsafe { &mut *self.align_other.get() };
@@ -101,9 +100,7 @@ impl BufferPool {
 pub(crate) struct PoolBuf(RawAlignedBytes);
 impl PoolBuf {
     pub(crate) fn empty() -> Self {
-        Self(unsafe {
-            RawAlignedBytes::new_unchecked(Alignment::new(CACHE_LINE_SIZE).unwrap().as_usize())
-        })
+        Self(unsafe { RawAlignedBytes::new_unchecked(Alignment::cache_line().as_usize()) })
     }
 
     #[inline(always)]
@@ -121,6 +118,8 @@ impl PoolBuf {
 
 #[cfg(test)]
 mod tests {
+    use crate::util::cpu_cache::CACHE_LINE_SIZE;
+
     use super::*;
 
     #[test]

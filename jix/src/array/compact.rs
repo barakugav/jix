@@ -1,5 +1,5 @@
 use super::Array;
-use crate::codec::{DecoderCodecConfig, Encoder};
+use crate::codec::DecoderCodecConfig;
 use crate::error::{Result, check_region_size};
 use crate::storage::block::{BlockTableBuilder, OwnedBlockTableBuilder};
 use crate::storage::{
@@ -199,15 +199,15 @@ fn compact_into_builder_dyn<B: BlockTableBuilder, D: Dimension>(
     let block_grid_lstrides = default_logical_strides(&block_grid_shape);
 
     let encoder_params = params.encoder_params.clone().unwrap_or_default();
-    let mut encoder = Encoder::new(&encoder_params, dtype.clone())?;
+    let encoder = context.encoder(&encoder_params, dtype);
     let decoder_cfg = DecoderCodecConfig {
-        codec: encoder_params.codec,
-        filters: encoder_params.filters,
+        codec: encoder_params.codec.clone(),
+        filters: encoder_params.filters.clone(),
         dtype: dtype.clone(),
     };
 
-    let itemsize = encoder.dtype.itemsize() as usize;
-    let alignment = encoder.dtype.alignment();
+    let itemsize = dtype.itemsize() as usize;
+    let alignment = dtype.alignment();
     let block_size_bytes = block_size as usize * itemsize;
     let block_strides = default_strides(&block_shape, itemsize);
     let block_compressed_bound = encoder.encode_bound(block_size_bytes);

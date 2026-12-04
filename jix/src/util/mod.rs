@@ -1,4 +1,5 @@
 mod aligned_vec;
+#[allow(unused_imports)]
 pub(crate) use aligned_vec::{AlignedBytes, RawAlignedBytes};
 
 mod arr_sequence;

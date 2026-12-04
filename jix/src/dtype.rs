@@ -86,6 +86,12 @@ impl Alignment {
         Self::new(align_of::<T>()).unwrap()
     }
 
+    pub(crate) const fn cache_line() -> Self {
+        const CACHE_LINE_ALIGNMENT: Alignment =
+            Alignment::new(crate::util::cpu_cache::CACHE_LINE_SIZE).unwrap();
+        CACHE_LINE_ALIGNMENT
+    }
+
     /// Returns the underlying value of the alignment in bytes.
     #[inline(always)]
     pub const fn as_usize(self) -> usize {

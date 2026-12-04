@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
-use crate::codec::{Decoder, DecoderCodecConfig};
+use crate::codec::{Decoder, DecoderCodecConfig, Encoder, EncoderParams};
 use crate::dtype::{Alignment, Dtype};
 use crate::error::Result;
 use crate::storage::cache_id::{ArrayCacheId, ArrayCacheIdMap, ArrayCacheIdSet};
@@ -60,8 +60,10 @@ use crate::{Array, DimDyn, StorageBase};
 /// # Ok::<(), jix::Error>(())
 /// ```
 pub struct Context {
-    pub(crate) decompressor: RefCell<Option<zstd::bulk::Decompressor<'static>>>,
     pub(crate) buffer_pool: BufferPool,
+
+    pub(crate) compressor: RefCell<Option<(zstd::bulk::Compressor<'static>, i32)>>,
+    pub(crate) decompressor: RefCell<Option<zstd::bulk::Decompressor<'static>>>,
 
     /// The read cache of the current cache scope, `None` if the scope has no arrays to cache.
     read_cache: RefCell<Option<Cache>>,
@@ -83,8 +85,10 @@ impl Context {
     /// parameters of the array.
     pub fn new() -> Result<Self> {
         Ok(Self {
-            decompressor: RefCell::new(None),
             buffer_pool: BufferPool::new(),
+
+            decompressor: RefCell::new(None),
+            compressor: RefCell::new(None),
 
             read_cache: RefCell::new(None),
             read_cache_enabled: Cell::new(false),
@@ -150,6 +154,15 @@ impl Context {
     #[inline]
     pub(crate) fn decoder<'a>(&'a self, config: &'a DecoderCodecConfig) -> Decoder<'a> {
         Decoder::new(self, config)
+    }
+
+    #[inline]
+    pub(crate) fn encoder<'a>(
+        &'a self,
+        params: &'a EncoderParams,
+        dtype: &'a Dtype,
+    ) -> Encoder<'a> {
+        Encoder::new(self, params, dtype)
     }
 
     #[inline]
