@@ -12,7 +12,7 @@ use crate::storage::block::{
     Owned,
 };
 use crate::util::arrayvec::ArrayVec;
-use crate::util::{SendSyncPtr, cast_slice, cast_slice_mut, value_as_bytes, value_from_io};
+use crate::util::{SendSync, cast_slice, cast_slice_mut, value_as_bytes, value_from_io};
 
 /// Extension of [`BlockTableStorage`] that can populate its `Data<T>` arrays from an archive.
 ///
@@ -455,7 +455,7 @@ impl BlockTableStorageRead for Mmap {
 
         Ok(MmapData {
             mmap: self.mmap.clone(),
-            data: (unsafe { SendSyncPtr::new(data) }, len),
+            data: (unsafe { SendSync::new(data) }, len),
         })
     }
 }

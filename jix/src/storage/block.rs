@@ -5,7 +5,7 @@ use crate::Context;
 use crate::codec::{DecoderCodecConfig, EncoderParams};
 use crate::dtype::Dtype;
 use crate::error::{Result, ensure, error};
-use crate::util::{SendSyncPtr, Unaligned};
+use crate::util::{SendSync, Unaligned};
 
 const _: () = const {
     assert!(
@@ -477,12 +477,12 @@ impl<'a> BlockTableStorage for View<'a> {
 pub(crate) struct MmapData<T: 'static> {
     #[allow(unused)]
     pub(crate) mmap: Arc<memmap2::Mmap>,
-    pub(crate) data: (SendSyncPtr<T>, usize),
+    pub(crate) data: (SendSync<*const T>, usize),
 }
 impl<T: 'static> AsRef<[T]> for MmapData<T> {
     #[inline(always)]
     fn as_ref(&self) -> &[T] {
-        unsafe { std::slice::from_raw_parts(self.data.0.as_ptr(), self.data.1) }
+        unsafe { std::slice::from_raw_parts(*self.data.0, self.data.1) }
     }
 }
 impl BlockTableStorage for Mmap {

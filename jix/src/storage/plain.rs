@@ -13,7 +13,7 @@ use crate::storage::{
     StorageMut, StridedBuf, TypeDyn, check_out_buf, write_out_buf_slot,
 };
 use crate::util::{
-    DimArray, DimIdx, IterExt, NdCopier, PtrMutNoalias, PtrNoalias, SendSyncPtr, dim_arr,
+    DimArray, DimIdx, IterExt, NdCopier, PtrMutNoalias, PtrNoalias, SendSync, dim_arr,
     strided_span_bytes,
 };
 use crate::{Array, Context, DimDyn, Dimension, PlainArray, Storage, StorageBase};
@@ -90,8 +90,8 @@ pub struct PlainBase<A, ET> {
     #[allow(unused)]
     allocation: A,
 
-    data: SendSyncPtr<u8>,
-    shape: DimDyn,
+    data: SendSync<NonNull<u8>>,
+    shape: DimArray<u64>,
     strides: DimArray<usize>, // in bytes
     dtype: Dtype,
     element_type: PhantomData<ET>,
@@ -144,8 +144,13 @@ impl<A> PlainBase<A, TypeDyn> {
         dtype: Dtype,
     ) -> Result<Self> {
         check_ndim(shape.len())?;
-        let shape = DimDyn::from_slice(shape);
-        let ndim = shape.ndim();
+        let shape = dim_arr(shape.len(), |d| shape[d]);
+        let data = match NonNull::new(data.cast_mut()) {
+            Some(data) => data,
+            None if shape.contains(&0) => NonNull::dangling(),
+            None => bail!(InvalidArgument, "Data pointer is null"),
+        };
+        let ndim = shape.len();
 
         ensure!(
             strides.len() == ndim,
@@ -212,7 +217,7 @@ impl<A> PlainBase<A, TypeDyn> {
 
         Ok(Self {
             allocation,
-            data: unsafe { SendSyncPtr::new(data) },
+            data: unsafe { SendSync::new(data) },
             shape,
             strides,
             dtype,
@@ -466,7 +471,7 @@ where
 
     #[inline(always)]
     fn shape(&self) -> &[u64] {
-        self.shape.as_slice()
+        &self.shape
     }
     #[inline(always)]
     fn dtype(&self) -> &Dtype {
@@ -579,7 +584,7 @@ impl<ET> Clone for PlainView<'_, ET> {
     fn clone(&self) -> Self {
         PlainView(PlainBase {
             allocation: self.0.allocation,
-            data: unsafe { SendSyncPtr::new(self.0.data.as_ptr()) },
+            data: self.0.data,
             shape: self.0.shape.clone(),
             strides: self.0.strides.clone(),
             dtype: self.0.dtype.clone(),
@@ -621,7 +626,7 @@ impl<A, ET> PlainBase<A, ET> {
     fn as_view(&self) -> PlainBase<&(), ET> {
         PlainBase {
             allocation: &(),
-            data: unsafe { SendSyncPtr::new(self.data.as_ptr()) },
+            data: self.data,
             shape: self.shape.clone(),
             strides: self.strides.clone(),
             dtype: self.dtype.clone(),
@@ -631,7 +636,7 @@ impl<A, ET> PlainBase<A, ET> {
     }
 
     fn to_owned(&self) -> Result<PlainBase<Owned, ET>> {
-        let shape = dim_arr(self.shape.ndim(), |d| self.shape[d] as usize);
+        let shape = dim_arr(self.shape.len(), |d| self.shape[d] as usize);
         let itemsize = self.dtype.itemsize() as usize;
         check_alloc_size(&shape, itemsize)?;
 
@@ -666,7 +671,7 @@ impl<A, ET> PlainBase<A, ET> {
         }
 
         Ok(PlainBase {
-            data: unsafe { SendSyncPtr::new(allocation.as_mut_ptr()) },
+            data: unsafe { SendSync::new(allocation.ptr) },
             allocation,
             shape: self.shape.clone(),
             strides,
@@ -1041,7 +1046,7 @@ impl<ET: ElementType> StorageMut for Plain<ET> {
         Self: Sized,
     {
         let plain = &mut self.0;
-        check_get_range(plain.shape.as_slice(), index)?;
+        check_get_range(&plain.shape, index)?;
         let size = index.size();
 
         // Read the whole region first, so a failed read leaves the data as it was
@@ -1056,7 +1061,7 @@ impl<ET: ElementType> StorageMut for Plain<ET> {
             .sum::<usize>();
         let span = strided_span_bytes(size, &plain.strides, plain.dtype.itemsize() as usize);
         let mut dst = unsafe {
-            let dst_ptr = plain.data.as_ptr().cast_mut().add(offset);
+            let dst_ptr = plain.data.as_ptr().add(offset);
             let dst_slice = std::slice::from_raw_parts_mut(dst_ptr, span);
             StridedBuf::from_slice_mut(dst_slice, plain.strides.clone())
         };
