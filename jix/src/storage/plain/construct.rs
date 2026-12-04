@@ -6,7 +6,8 @@ use crate::error::{Result, bail, check_ndim, ensure, error};
 use crate::storage::params::{ArraySpecFlags, ReadTiling, read_layout_order_insert_dont_care_dim};
 use crate::storage::plain::PlainDataOwned;
 use crate::storage::{
-    CompactParams, ElementType, Plain, PlainBase, PlainData, PlainDataView, PlainView, TypeDyn,
+    CompactParams, ElementType, Plain, PlainBase, PlainData, PlainDataView, PlainDataViewMut,
+    PlainView, PlainViewMut, TypeDyn,
 };
 use crate::util::{DimArray, DimIdx, IterExt, SendSync, dim_arr};
 use crate::{Array, DimDyn, Dimension, PlainArray, StorageBase};
@@ -292,6 +293,92 @@ impl<ET> Array<PlainView<'_, ET>> {
     }
 }
 
+impl<'a, T> Array<PlainViewMut<'a, T>> {
+    /// Create a [`PlainViewMut`] array that borrows mutably from an ndarray.
+    ///
+    /// No element data is copied: writes to the returned array, e.g. by
+    /// [`Array::assign_array`], go straight to `arr`. Any layout supported by ndarray is handled,
+    /// except negative strides.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the ndarray's number of dimensions exceeds the
+    /// maximum supported ndim, or if it has a negative stride (e.g. a reversed axis).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use jix::Array;
+    /// use ndarray::array;
+    ///
+    /// let mut nd = array![[1i32, 2, 3], [4, 5, 6]];
+    /// let mut a = Array::plain_ndarray_ref_mut(&mut nd)?;
+    /// a.assign_ndarray(&[0, 1], &array![[20, 30]])?;
+    /// assert_eq!(nd, array![[1, 20, 30], [4, 5, 6]]);
+    /// # Ok::<(), jix::Error>(())
+    /// ```
+    pub fn plain_ndarray_ref_mut<S, D>(arr: &'a mut ndarray::ArrayBase<S, D>) -> Result<Self>
+    where
+        S: ndarray::DataMut<Elem = T>,
+        D: ndarray::Dimension,
+        T: Dtyped,
+    {
+        let shape = shape_from_ndarray(arr.shape())?;
+        let strides = strides_from_ndarray::<T>(arr.shape(), arr.strides())?;
+        let data_ptr = arr.as_mut_ptr().cast::<u8>();
+        // SAFETY: `arr` is borrowed mutably for 'a, and an ndarray never has overlapping elements.
+        unsafe { Self::plain_ndarray_ptr_mut(data_ptr, shape.as_slice(), &strides, T::DTYPE) }
+    }
+
+    /// Create a [`PlainViewMut`] array that borrows mutably from an ndarray view.
+    ///
+    /// Similar to [`Self::plain_ndarray_ref_mut`] but takes an `ArrayViewMut` instead of an
+    /// `ArrayBase`. See `plain_ndarray_ref_mut` for more details.
+    pub fn plain_ndarray_view_mut<D>(mut arr: ndarray::ArrayViewMut<'a, T, D>) -> Result<Self>
+    where
+        D: ndarray::Dimension,
+        T: Dtyped,
+    {
+        let shape = shape_from_ndarray(arr.shape())?;
+        let strides = strides_from_ndarray::<T>(arr.shape(), arr.strides())?;
+        let data_ptr = arr.as_mut_ptr().cast::<u8>();
+        // SAFETY: the *data* of `arr` is borrowed mutably for 'a, and an ndarray never has
+        // overlapping elements.
+        unsafe { Self::plain_ndarray_ptr_mut(data_ptr, shape.as_slice(), &strides, T::DTYPE) }
+    }
+}
+impl<ET> Array<PlainViewMut<'_, ET>> {
+    /// Create a [`PlainViewMut`] array from a raw pointer, shape, and byte strides, borrowing
+    /// mutably from an external allocation.
+    ///
+    /// Same as [`Array::plain_ndarray_ptr`], but the array can be written in place.
+    ///
+    /// # Safety
+    ///
+    /// The caller must ensure:
+    /// * `data_ptr` is a valid, non-dangling pointer for the lifetime of the returned `Array`.
+    /// * The memory region reachable via `data_ptr` and `strides` is valid to read and write for
+    ///   all index combinations in `0..shape[d]` on each dimension `d`.
+    /// * Elements accessed by the data pointer must be valid for the specified `dtype`.
+    /// * No two elements overlap in memory (e.g. no broadcast dim with a stride of 0).
+    /// * Every byte from the first to the last element (the strided span, gaps between elements
+    ///   included) lies in one allocation, and none of it is accessed through anything but the
+    ///   returned `Array` while it lives.
+    pub unsafe fn plain_ndarray_ptr_mut(
+        data_ptr: *mut u8,
+        shape: &[u64],
+        strides: &[usize],
+        dtype: Dtype,
+    ) -> Result<Self>
+    where
+        ET: ElementType,
+    {
+        let allocation = PlainDataViewMut::new();
+        let storage = unsafe { PlainBase::new(allocation, data_ptr, shape, strides, dtype) }?;
+        Ok(Array::from_storage(storage.element_type_change::<ET>()?))
+    }
+}
+
 #[inline]
 fn shape_from_ndarray(shape: &[usize]) -> Result<DimDyn> {
     check_ndim(shape.len())?;
@@ -410,5 +497,28 @@ mod tests {
         assert!(make(isize::MAX as u64 / 2).is_ok());
         let err = make(isize::MAX as u64 / 2 + 1).map(|_| ()).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::InvalidShapeOperation);
+    }
+
+    #[test]
+    fn plain_ndarray_mut_shares_the_data() {
+        let mut nd = array![[1i32, 2, 3], [4, 5, 6]];
+        let ptr = nd.as_ptr().cast::<u8>();
+        let mut a = Array::plain_ndarray_ref_mut(&mut nd).unwrap();
+        assert_eq!(a.data_ptr(), ptr);
+        assert_eq!(a.to_ndarray().unwrap(), array![[1, 2, 3], [4, 5, 6]]);
+        a.as_data_slice_mut().unwrap()[0] = 10;
+        assert_eq!(nd[[0, 0]], 10);
+
+        // A transposed view, written at its own strides
+        let mut a = Array::plain_ndarray_view_mut(nd.view_mut().reversed_axes()).unwrap();
+        assert_eq!(a.strides(), &[4, 12]);
+        a.assign_ndarray(&[2, 0], &array![[30, 60]]).unwrap();
+        assert_eq!(nd, array![[10, 2, 30], [4, 5, 60]]);
+
+        let mut reversed = nd.slice_mut(s![.., ..;-1]);
+        let err = Array::plain_ndarray_view_mut(reversed.view_mut())
+            .map(|_| ())
+            .unwrap_err();
+        assert_eq!(err.kind(), crate::error::ErrorKind::InvalidArgument);
     }
 }

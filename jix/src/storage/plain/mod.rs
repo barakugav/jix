@@ -33,12 +33,14 @@ pub use data::*;
 /// The type parameter `A` is the *owner* of the underlying memory, a [`PlainData`]; keeping it
 /// alongside the pointer keeps the data valid. If it is also a [`PlainDataMut`], the data can be
 /// written in place, e.g. by [`Array::assign_array`](crate::Array::assign_array). Most code uses
-/// one of two types:
+/// one of these types:
 ///
 /// * [`Plain<ET>`] - owns the data allocation, a [`PlainDataOwned`] (see
 ///   [`Array::plain_ndarray`](crate::Array::plain_ndarray)).
 /// * [`PlainView<'a, ET>`] - borrows the data, [`PlainDataView<'a>`] is a marker for the borrowed
 ///   allocation (see [`Array::plain_ndarray_ref`](crate::Array::plain_ndarray_ref)).
+/// * [`PlainViewMut<'a, ET>`] - borrows the data mutably, with the marker
+///   [`PlainDataViewMut<'a>`] (see [`Array::plain_ndarray_ref_mut`](crate::Array::plain_ndarray_ref_mut)).
 ///
 /// Other owners, e.g. a Python object keeping a NumPy buffer alive, use `PlainBase` directly
 /// through [`PlainBase::new`].
@@ -105,3 +107,16 @@ pub type Plain<ET> = PlainBase<PlainDataOwned, ET>;
 /// Its data is accessible directly, without a copy, through methods of `Array`, e.g.
 /// [`Array::data_ptr`](crate::Array::data_ptr).
 pub type PlainView<'a, ET> = PlainBase<PlainDataView<'a>, ET>;
+
+/// Uncompressed nd-array storage that borrows its data mutably.
+///
+/// A [`PlainBase`] (see there for details) that borrows the data mutably for the lifetime `'a`,
+/// so it can be written in place, e.g. by [`Array::assign_array`](crate::Array::assign_array).
+///
+/// Created by [`Array::plain_ndarray_ref_mut`](crate::Array::plain_ndarray_ref_mut),
+/// [`Array::plain_ndarray_view_mut`](crate::Array::plain_ndarray_view_mut) and
+/// [`Array::plain_ndarray_ptr_mut`](crate::Array::plain_ndarray_ptr_mut).
+///
+/// Its data is accessible directly, without a copy, through methods of `Array`, e.g.
+/// [`Array::data_ptr_mut`](crate::Array::data_ptr_mut).
+pub type PlainViewMut<'a, ET> = PlainBase<PlainDataViewMut<'a>, ET>;

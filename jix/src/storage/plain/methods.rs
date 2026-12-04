@@ -140,17 +140,35 @@ impl_plain_storage_methods_ptr!(std::sync::Arc<S>);
 /// Methods of the plain (uncompressed) storages that allow mutable access.
 ///
 /// See also [`PlainStorageMethods`].
-pub trait PlainStorageMethodsMut: PlainStorageMethods {}
-impl<A: PlainDataMut, ET: ElementType> PlainStorageMethodsMut for PlainBase<A, ET> {}
-impl<S: PlainStorageMethodsMut> PlainStorageMethodsMut for &mut S {}
-impl<S: PlainStorageMethodsMut> PlainStorageMethodsMut for Box<S> {}
+pub trait PlainStorageMethodsMut: PlainStorageMethods {
+    /// See [`Array::data_ptr_mut`].
+    fn data_ptr_mut(&mut self) -> *mut u8;
+}
+impl<A: PlainDataMut, ET: ElementType> PlainStorageMethodsMut for PlainBase<A, ET> {
+    #[inline]
+    fn data_ptr_mut(&mut self) -> *mut u8 {
+        self.data.as_ptr()
+    }
+}
+macro_rules! impl_plain_storage_methods_mut_ptr {
+    ($Ptr:ty) => {
+        impl<S: PlainStorageMethodsMut> PlainStorageMethodsMut for $Ptr {
+            #[inline]
+            fn data_ptr_mut(&mut self) -> *mut u8 {
+                (**self).data_ptr_mut()
+            }
+        }
+    };
+}
+impl_plain_storage_methods_mut_ptr!(&mut S);
+impl_plain_storage_methods_mut_ptr!(Box<S>);
 
 impl<S: PlainStorageMethods> Array<S> {
     /// A raw pointer to the first element, at index `[0, 0, ..., 0]`.
     ///
     /// Element `[i0, i1, ...]` is at byte offset `i0 * strides[0] + i1 * strides[1] + ...` (see
     /// [`strides`](Self::strides)). The pointer may not be aligned to the element type if the
-    /// array was made with [`Array::plain_ndarray_ptr`]. Don't write through it.
+    /// array was made with [`Array::plain_ndarray_ptr`].
     ///
     /// # Examples
     ///
@@ -169,6 +187,29 @@ impl<S: PlainStorageMethods> Array<S> {
     #[inline]
     pub fn data_ptr(&self) -> *const u8 {
         self.storage.data_ptr()
+    }
+
+    /// A raw mutable pointer to the first element, at index `[0, 0, ..., 0]`.
+    ///
+    /// Same as [`data_ptr`](Self::data_ptr), but the data may be written through it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use jix::Array;
+    /// use ndarray::array;
+    ///
+    /// let mut a = Array::plain_ndarray(array![[1u8, 2], [3, 4]])?;
+    /// unsafe { *a.data_ptr_mut() = 10 };
+    /// assert_eq!(a.to_ndarray()?, array![[10, 2], [3, 4]]);
+    /// # Ok::<(), jix::Error>(())
+    /// ```
+    #[inline]
+    pub fn data_ptr_mut(&mut self) -> *mut u8
+    where
+        S: PlainStorageMethodsMut,
+    {
+        self.storage.data_ptr_mut()
     }
 
     /// The stride of each dimension, **in bytes** (ndarray's strides are in elements).
@@ -297,6 +338,25 @@ impl<S: PlainStorageMethods> Array<S> {
         Some(unsafe { std::slice::from_raw_parts(self.data_ptr(), nbytes) })
     }
 
+    /// The raw bytes of the array in row-major order, mutably, or `None` if it is not in
+    /// [standard layout](Self::is_standard_layout).
+    ///
+    /// See [`as_data_bytes`](Self::as_data_bytes).
+    #[inline]
+    pub fn as_data_bytes_mut(&mut self) -> Option<&mut [u8]>
+    where
+        S: PlainStorageMethodsMut,
+    {
+        if !self.is_standard_layout() {
+            return None;
+        }
+        let nbytes = self.nitems() as usize * self.dtype().itemsize() as usize;
+        if nbytes == 0 {
+            return Some(&mut []);
+        }
+        Some(unsafe { std::slice::from_raw_parts_mut(self.data_ptr_mut(), nbytes) })
+    }
+
     /// The elements of the array in row-major order, or `None` if it is not in
     /// [standard layout](Self::is_standard_layout) or the data is not aligned to the element
     /// type.
@@ -333,6 +393,40 @@ impl<S: PlainStorageMethods> Array<S> {
         let ptr = self.data_ptr().cast::<S::Item>();
         ptr.is_aligned()
             .then(|| unsafe { std::slice::from_raw_parts(ptr, nitems) })
+    }
+
+    /// The elements of the array in row-major order, mutably, or `None` if it is not in
+    /// [standard layout](Self::is_standard_layout) or the data is not aligned to the element
+    /// type.
+    ///
+    /// See [`as_data_slice`](Self::as_data_slice).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use jix::Array;
+    /// use ndarray::array;
+    ///
+    /// let mut a = Array::plain_ndarray(array![[1.0f32, 2.0], [3.0, 4.0]])?;
+    /// a.as_data_slice_mut().unwrap()[1] = 20.0;
+    /// assert_eq!(a.to_ndarray()?, array![[1.0f32, 20.0], [3.0, 4.0]]);
+    /// # Ok::<(), jix::Error>(())
+    /// ```
+    #[inline]
+    pub fn as_data_slice_mut(&mut self) -> Option<&mut [S::Item]>
+    where
+        S: Storage + PlainStorageMethodsMut,
+    {
+        if !self.is_standard_layout() {
+            return None;
+        }
+        let nitems = self.nitems() as usize;
+        if nitems == 0 {
+            return Some(&mut []);
+        }
+        let ptr = self.data_ptr_mut().cast::<S::Item>();
+        ptr.is_aligned()
+            .then(|| unsafe { std::slice::from_raw_parts_mut(ptr, nitems) })
     }
 
     /// Borrow the data as an [`ndarray::ArrayView`], without a copy.
@@ -412,6 +506,65 @@ impl<S: PlainStorageMethods> Array<S> {
             };
         }
         Ok(unsafe { ndarray::ArrayView::from_shape_ptr(dim.strides(strides), ptr) })
+    }
+
+    /// Borrow the data as an [`ndarray::ArrayViewMut`], without a copy.
+    ///
+    /// See [`as_ndarray`](Self::as_ndarray).
+    ///
+    /// # Errors
+    ///
+    /// Same as [`as_ndarray`](Self::as_ndarray), and
+    /// [`InvalidArgument`](crate::error::ErrorKind::InvalidArgument) if elements may overlap in
+    /// memory, e.g. a broadcast dim. Only possible for arrays made with [`PlainBase::new`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use jix::Array;
+    /// use ndarray::{array, s, Ix2};
+    ///
+    /// let mut a = Array::plain_ndarray(array![[1i32, 2, 3], [4, 5, 6]])?;
+    /// a.as_ndarray_mut::<Ix2>()?.slice_mut(s![.., 1]).fill(0);
+    /// assert_eq!(a.to_ndarray()?, array![[1, 0, 3], [4, 0, 6]]);
+    /// # Ok::<(), jix::Error>(())
+    /// ```
+    pub fn as_ndarray_mut<D>(&mut self) -> Result<ndarray::ArrayViewMut<'_, S::Item, D>>
+    where
+        S: Storage + PlainStorageMethodsMut,
+        D: ndarray::Dimension,
+    {
+        use ndarray::ShapeBuilder;
+
+        let view = self.as_ndarray::<D>()?;
+        let dim = view.raw_dim();
+        if view.is_empty() {
+            let ptr = std::ptr::NonNull::<S::Item>::dangling().as_ptr();
+            return Ok(unsafe { ndarray::ArrayViewMut::from_shape_ptr(dim, ptr) });
+        }
+        let mut strides = D::zeros(dim.ndim());
+        for (stride, &s) in std::iter::zip(strides.slice_mut(), view.strides()) {
+            *stride = s as usize;
+        }
+
+        // Walk the stepped dims from the innermost (smallest stride) out: each must step over
+        // all the elements of the dims inside it.
+        let mut dims = (0..dim.ndim())
+            .filter(|&d| dim[d] > 1)
+            .collect::<DimArray<usize>>();
+        dims.sort_by_key(|&d| strides[d]);
+        let mut span = 1;
+        for d in dims {
+            ensure!(
+                strides[d] >= span,
+                InvalidArgument,
+                "Can't create mutable ndarray view: elements may overlap in memory"
+            );
+            span += (dim[d] - 1) * strides[d];
+        }
+
+        let ptr = self.data_ptr_mut().cast::<S::Item>();
+        Ok(unsafe { ndarray::ArrayViewMut::from_shape_ptr(dim.strides(strides), ptr) })
     }
 }
 
@@ -693,5 +846,60 @@ mod tests {
         let b_view = b.as_ndarray::<ndarray::Ix2>().unwrap();
         assert_eq!(b_view.as_ptr(), nd.as_ptr());
         assert_eq!(b_view.strides(), nd.strides());
+    }
+
+    #[test]
+    fn methods_mut() {
+        let mut a = Array::plain_ndarray(array![[1u16, 2, 3], [4, 5, 6]].reversed_axes()).unwrap();
+        assert_eq!(a.as_data_slice_mut(), None);
+        assert_eq!(a.as_data_bytes_mut(), None);
+        a.as_ndarray_mut::<ndarray::Ix2>().unwrap()[[2, 0]] = 30;
+        assert_eq!(a.to_ndarray().unwrap(), array![[1, 4], [2, 5], [30, 6]]);
+
+        let mut a = Array::plain_ndarray(array![[1u16, 2], [3, 4]]).unwrap();
+        a.as_data_bytes_mut().unwrap()[2] = 20;
+        assert_eq!(a.as_data_slice_mut().unwrap(), &mut [1, 20, 3, 4]);
+        unsafe { *a.data_ptr_mut().cast::<u16>() = 10 };
+        assert_eq!(a.to_ndarray().unwrap(), array![[10, 20], [3, 4]]);
+
+        let mut a = Array::plain_ndarray(ndarray::Array2::<f32>::zeros((0, 3))).unwrap();
+        assert_eq!(a.as_data_slice_mut(), Some(&mut [][..]));
+        assert_eq!(a.as_ndarray_mut::<ndarray::Ix2>().unwrap().shape(), &[0, 3]);
+    }
+
+    #[test]
+    fn as_ndarray_mut_rejects_overlapping_elements() {
+        use crate::TypeDyn;
+        use crate::dtype::Dtyped;
+        use crate::error::ErrorKind;
+        use crate::storage::{PlainBase, PlainDataViewMut};
+
+        let mut data = [1i32, 2, 3, 4, 5, 6];
+        let make = |data: &mut [i32; 6], shape: &[u64], strides: &[usize]| {
+            let ptr = data.as_mut_ptr().cast::<u8>();
+            let storage = unsafe {
+                PlainBase::<_, TypeDyn>::new(
+                    PlainDataViewMut::new(),
+                    ptr,
+                    shape,
+                    strides,
+                    i32::DTYPE,
+                )
+            }
+            .unwrap();
+            Array::from_storage(storage).into_typed::<i32>().unwrap()
+        };
+        // A broadcast dim, and rows that overlap by one element
+        for (shape, strides) in [([3, 2], [0, 4]), ([2, 3], [8, 4])] {
+            let mut a = make(&mut data, &shape, &strides);
+            let err = a.as_ndarray_mut::<ndarray::Ix2>().unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::InvalidArgument);
+        }
+        // Rows that touch but don't overlap, and a length-1 dim with a zero stride
+        for (shape, strides) in [([2, 2], [8, 4]), ([1, 4], [0, 4])] {
+            let mut a = make(&mut data, &shape, &strides);
+            a.as_ndarray_mut::<ndarray::Ix2>().unwrap().fill(7);
+        }
+        assert_eq!(data, [7, 7, 7, 7, 5, 6]);
     }
 }

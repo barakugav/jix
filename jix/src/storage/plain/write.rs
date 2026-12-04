@@ -79,29 +79,12 @@ mod tests {
 
     #[test]
     fn write_through_a_mut_view() {
-        use ndarray::array;
+        use ndarray::{array, s};
 
-        use crate::TypeDyn;
-        use crate::dtype::Dtyped;
-        use crate::storage::{PlainBase, PlainDataViewMut};
-
-        // A view of the middle two columns
         let mut nd = ndarray::Array2::<i32>::zeros((3, 4));
-        let data = unsafe { nd.as_mut_ptr().add(1) }.cast::<u8>();
-        let storage = unsafe {
-            PlainBase::<_, TypeDyn>::new(
-                PlainDataViewMut::new(),
-                data,
-                &[3, 2],
-                &[16, 4],
-                i32::DTYPE,
-            )
-        }
-        .unwrap();
-        let mut a = Array::from_storage(storage).into_typed::<i32>().unwrap();
+        let mut a = Array::plain_ndarray_view_mut(nd.slice_mut(s![.., 1..3])).unwrap();
         a.assign_ndarray(&[1, 0], &array![[1i32, 2], [3, 4]])
             .unwrap();
-        drop(a);
         assert_eq!(nd, array![[0, 0, 0, 0], [0, 1, 2, 0], [0, 3, 4, 0]]);
     }
 }
