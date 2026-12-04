@@ -3,10 +3,25 @@ use std::marker::PhantomData;
 use crate::error::{Result, bail, check_alloc_size, ensure};
 use crate::storage::plain::PlainDataOwned;
 use crate::storage::{
-    ElementType, Plain, PlainBase, PlainData, PlainDataMut, PlainDataView, PlainView,
+    ElementType, Plain, PlainBase, PlainData, PlainDataMut, PlainDataView, PlainDataViewMut,
+    PlainView, PlainViewMut,
 };
 use crate::util::{DimArray, NdCopier, PtrMutNoalias, PtrNoalias, SendSync, dim_arr};
 use crate::{Array, Storage, StorageBase};
+
+impl<A: PlainDataMut, ET> PlainBase<A, ET> {
+    fn as_view_mut(&mut self) -> PlainBase<PlainDataViewMut<'_>, ET> {
+        PlainBase {
+            allocation: PlainDataViewMut::new(),
+            data: self.data,
+            shape: self.shape.clone(),
+            strides: self.strides.clone(),
+            dtype: self.dtype.clone(),
+            element_type: PhantomData,
+            spec: self.spec.clone(),
+        }
+    }
+}
 
 impl<A: PlainData, ET> PlainBase<A, ET> {
     #[inline]
@@ -90,6 +105,11 @@ pub trait PlainStorageMethods: StorageBase + crate::util::Sealed {
 
     /// See [`Array::strides`].
     fn strides(&self) -> &[usize];
+
+    /// See [`Array::plain_view`].
+    fn plain_view(&self) -> PlainView<'_, Self::ElementType>
+    where
+        Self: Sized;
 }
 macro_rules! impl_plain_storage_methods {
     ([$($gen:tt)*] $S:ty $(, .$field:tt)?) => {
@@ -103,6 +123,11 @@ macro_rules! impl_plain_storage_methods {
             #[inline]
             fn strides(&self) -> &[usize] {
                 self $(.$field)? .strides()
+            }
+
+            #[inline]
+            fn plain_view(&self) -> crate::storage::PlainView<'_, Self::ElementType> {
+                self $(.$field)? .as_view()
             }
         }
 
@@ -127,6 +152,11 @@ macro_rules! impl_plain_storage_methods_ptr {
             fn strides(&self) -> &[usize] {
                 (**self).strides()
             }
+
+            #[inline]
+            fn plain_view(&self) -> PlainView<'_, Self::ElementType> {
+                (**self).plain_view()
+            }
         }
     };
 }
@@ -143,11 +173,21 @@ impl_plain_storage_methods_ptr!(std::sync::Arc<S>);
 pub trait PlainStorageMethodsMut: PlainStorageMethods {
     /// See [`Array::data_ptr_mut`].
     fn data_ptr_mut(&mut self) -> *mut u8;
+
+    /// See [`Array::plain_view_mut`].
+    fn plain_view_mut(&mut self) -> PlainViewMut<'_, Self::ElementType>
+    where
+        Self: Sized;
 }
 impl<A: PlainDataMut, ET: ElementType> PlainStorageMethodsMut for PlainBase<A, ET> {
     #[inline]
     fn data_ptr_mut(&mut self) -> *mut u8 {
         self.data.as_ptr()
+    }
+
+    #[inline]
+    fn plain_view_mut(&mut self) -> PlainViewMut<'_, ET> {
+        self.as_view_mut()
     }
 }
 macro_rules! impl_plain_storage_methods_mut_ptr {
@@ -156,6 +196,11 @@ macro_rules! impl_plain_storage_methods_mut_ptr {
             #[inline]
             fn data_ptr_mut(&mut self) -> *mut u8 {
                 (**self).data_ptr_mut()
+            }
+
+            #[inline]
+            fn plain_view_mut(&mut self) -> PlainViewMut<'_, Self::ElementType> {
+                (**self).plain_view_mut()
             }
         }
     };
@@ -566,6 +611,52 @@ impl<S: PlainStorageMethods> Array<S> {
         let ptr = self.data_ptr_mut().cast::<S::Item>();
         Ok(unsafe { ndarray::ArrayViewMut::from_shape_ptr(dim.strides(strides), ptr) })
     }
+
+    /// Borrow the array as a [`PlainView`] array, without a copy.
+    ///
+    /// The view has the same data, layout and read params. Unlike [`view`](Self::view), its type
+    /// does not depend on the storage, e.g. a [`Plain`] array and a [`PlainView`] array give the
+    /// same view type.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use jix::Array;
+    /// use ndarray::array;
+    ///
+    /// let a = Array::plain_ndarray(array![[1i32, 2], [3, 4]])?;
+    /// let v = a.plain_view();
+    /// assert_eq!(v.data_ptr(), a.data_ptr()); // no copy
+    /// assert_eq!(v.to_ndarray()?, array![[1, 2], [3, 4]]);
+    /// # Ok::<(), jix::Error>(())
+    /// ```
+    #[inline]
+    pub fn plain_view(&self) -> Array<PlainView<'_, S::ElementType>> {
+        Array::from_storage(self.storage.plain_view())
+    }
+
+    /// Borrow the array mutably as a [`PlainViewMut`] array, without a copy.
+    ///
+    /// Same as [`plain_view`](Self::plain_view), but supports mutable access to the array elements.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use jix::Array;
+    /// use ndarray::array;
+    ///
+    /// let mut a = Array::plain_ndarray(array![[1i32, 2], [3, 4]])?;
+    /// a.plain_view_mut().assign_ndarray(&[1, 0], &array![[30, 40]])?;
+    /// assert_eq!(a.to_ndarray()?, array![[1, 2], [30, 40]]);
+    /// # Ok::<(), jix::Error>(())
+    /// ```
+    #[inline]
+    pub fn plain_view_mut(&mut self) -> Array<PlainViewMut<'_, S::ElementType>>
+    where
+        S: PlainStorageMethodsMut,
+    {
+        Array::from_storage(self.storage.plain_view_mut())
+    }
 }
 
 impl<ET: ElementType> Clone for Plain<ET> {
@@ -865,6 +956,40 @@ mod tests {
         let mut a = Array::plain_ndarray(ndarray::Array2::<f32>::zeros((0, 3))).unwrap();
         assert_eq!(a.as_data_slice_mut(), Some(&mut [][..]));
         assert_eq!(a.as_ndarray_mut::<ndarray::Ix2>().unwrap().shape(), &[0, 3]);
+    }
+
+    #[test]
+    fn plain_view_shares_the_data() {
+        use std::sync::Arc;
+
+        let nd = array![[1i32, 2, 3], [4, 5, 6]];
+        let mut a = Array::plain_ndarray(nd.clone().reversed_axes()).unwrap();
+        a.read_params_mut().set_read_size((16, 32));
+        let ptr = a.data_ptr();
+
+        let v = a.plain_view();
+        assert_eq!(v.data_ptr(), ptr);
+        assert_eq!(v.strides(), a.strides());
+        assert_eq!(v.read_params().read_size(), (16, 32));
+        assert_eq!(v.to_ndarray().unwrap(), nd.t());
+        // A view of a view, and through a shared pointer
+        assert_eq!(v.plain_view().data_ptr(), ptr);
+        let arc = Array::from_storage(Arc::new(a.into_storage()));
+        assert_eq!(arc.plain_view().to_ndarray().unwrap(), nd.t());
+
+        // Writes through a mutable view, a mutable view of it, and a boxed storage
+        let mut a = Array::plain_ndarray(nd.clone()).unwrap();
+        let mut v = a.plain_view_mut();
+        v.assign_ndarray(&[0, 0], &array![[10]]).unwrap();
+        v.plain_view_mut()
+            .assign_ndarray(&[0, 1], &array![[20]])
+            .unwrap();
+        let mut boxed = Array::from_storage(Box::new(a.into_storage()));
+        boxed
+            .plain_view_mut()
+            .assign_ndarray(&[0, 2], &array![[30]])
+            .unwrap();
+        assert_eq!(boxed.to_ndarray().unwrap(), array![[10, 20, 30], [4, 5, 6]]);
     }
 
     #[test]
