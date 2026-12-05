@@ -530,19 +530,22 @@ pub(crate) fn scale_read_shape(
     }
 }
 
-#[derive(Clone)]
-pub(crate) struct SendSyncPtr<T>(*const T);
-unsafe impl<T> Send for SendSyncPtr<T> {}
-unsafe impl<T> Sync for SendSyncPtr<T> {}
-impl<T> SendSyncPtr<T> {
+#[derive(Clone, Copy)]
+#[repr(transparent)]
+pub(crate) struct SendSync<T>(T);
+unsafe impl<T> Send for SendSync<T> {}
+unsafe impl<T> Sync for SendSync<T> {}
+impl<T> SendSync<T> {
     #[inline]
-    pub unsafe fn new(ptr: *const T) -> Self {
-        Self(ptr)
+    pub unsafe fn new(value: T) -> Self {
+        Self(value)
     }
-
-    #[inline(always)]
-    pub fn as_ptr(&self) -> *const T {
-        self.0
+}
+impl<T> std::ops::Deref for SendSync<T> {
+    type Target = T;
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.0
     }
 }
 

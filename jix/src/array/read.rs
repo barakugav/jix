@@ -706,7 +706,7 @@ impl<S: StorageBase> Array<S> {
         }
         let nbytes = if is_empty { 0 } else { nbytes };
         let mut allocation =
-            crate::storage::plain::Owned::alloc(nbytes, dtype.alignment().as_usize())?;
+            crate::storage::plain::PlainDataOwned::alloc(nbytes, dtype.alignment().as_usize())?;
         let data_ptr = allocation.as_mut_ptr();
         advise_huge_pages(data_ptr, nbytes);
 
@@ -731,8 +731,9 @@ mod tests {
 
     use super::Array;
     use crate::array::tests::*;
+    use crate::dtype::Dtyped;
     use crate::error::ErrorKind;
-    use crate::storage::{CompactParams, StridedBuf};
+    use crate::storage::{CompactParams, PlainView, StridedBuf};
 
     // -----------------------------------------------------------------------
     // to_ndarray - 1D
@@ -1176,5 +1177,30 @@ mod tests {
         let plain = (a + 1).to_plain().unwrap();
         assert_eq!(plain.read_params().read_size(), (16, 32));
         assert_eq!(plain.to_ndarray().unwrap(), array![2, 3, 4]);
+    }
+
+    #[test]
+    fn to_plain_copies_in_the_same_memory_order() {
+        let nd = array![[1i32, 2, 3], [4, 5, 6]];
+        let a = Array::plain_ndarray(nd.clone().reversed_axes()).unwrap();
+
+        let copy = a.view().to_plain().unwrap();
+        assert_ne!(copy.data_ptr(), a.data_ptr());
+        assert_eq!(copy.strides(), a.strides());
+        assert_eq!(copy.to_ndarray().unwrap(), nd.t());
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn to_plain_of_a_view_too_big_to_copy_fails() {
+        let x = 7i32;
+        let ptr = (&raw const x).cast::<u8>();
+        let a = unsafe {
+            Array::<PlainView<i32>>::plain_ndarray_ptr(ptr, &[1 << 61], &[0], i32::DTYPE)
+        }
+        .unwrap();
+        assert_eq!(a.get(&[5]).unwrap(), 7);
+        let err = a.to_plain().err().unwrap();
+        assert_eq!(err.kind(), crate::error::ErrorKind::InvalidShapeOperation);
     }
 }

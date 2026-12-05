@@ -493,7 +493,7 @@ pub(crate) fn plain_from_numpy(
         let arr_ptr = unsafe { &*array.as_array_ptr() };
         arr_ptr.fields.data.cast_const().cast::<u8>()
     };
-    let array = array.unbind();
+    let array = PlainDataNumpy(array.unbind());
     let storage = unsafe {
         jix_core::storage::PlainBase::new(array, data_ptr, shape.as_slice(), &strides, dtype)
     };
@@ -503,6 +503,12 @@ pub(crate) fn plain_from_numpy(
     }
     Ok(array.into_any())
 }
+
+/// Keeps a NumPy array alive as the owner of its data in a `PlainBase` storage.
+struct PlainDataNumpy(#[allow(unused)] Py<PyUntypedArray>);
+// SAFETY: the data of a NumPy array lives outside the Python object, and stays alive while the
+// array is referenced.
+unsafe impl jix_core::storage::PlainData for PlainDataNumpy {}
 
 #[cfg(test)]
 mod tests {

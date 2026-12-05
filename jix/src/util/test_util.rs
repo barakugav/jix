@@ -1,5 +1,7 @@
+use std::alloc::Layout;
 use std::fmt::Debug;
 use std::ops::Range;
+use std::ptr::NonNull;
 
 use ndarray::IxDyn;
 
@@ -878,9 +880,15 @@ fn build_test_array<T: Dtyped>(
         // `Plain` keeps the buffer as its storage, so every read downstream sees these strides and
         // this alignment. `PlainBase::new` takes the allocation by value, so the buffer travels along.
         TestArrayKind::Plain => {
+            let data_allocation = {
+                let (ptr, align, _len, cap) = buf.into_raw_parts();
+                let ptr = NonNull::new(ptr).unwrap();
+                let layout = Layout::from_size_align(cap, align).unwrap();
+                unsafe { crate::storage::PlainDataOwned::from_raw_parts(ptr, layout) }
+            };
             let storage = unsafe {
-                crate::storage::PlainBase::<AlignedBytes, TypeDyn>::new(
-                    buf,
+                crate::storage::PlainBase::<_, TypeDyn>::new(
+                    data_allocation,
                     data,
                     &shape,
                     &strides,
