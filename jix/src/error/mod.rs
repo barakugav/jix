@@ -9,46 +9,119 @@ use crate::storage::Index;
 use crate::util::{Idx, IterExt};
 use crate::{Dimension, NDIM_MAX};
 
+mod repr;
+
+use repr::Repr;
+
 /// The single error type of all fallible operations in this crate.
 ///
 /// [`Error::kind`] gives the failure category, for programmatic matching; [`Error::message`] (or
 /// the [`Display`](fmt::Display) impl) gives a human-readable description.
-pub struct Error(Box<ErrorRepr>);
-struct ErrorRepr {
+///
+/// An `Error` is the size of a single pointer (so is a `Result<(), Error>`), and an error whose
+/// message is a fixed string known at compile time allocates nothing.
+pub struct Error {
+    repr: Repr,
+}
+
+/// The storage variants of an [`Error`], packed into a single pointer by [`Repr`].
+///
+/// `C` is how the [`Custom`] variant is held: `Box<Custom>` when owned, `&Custom` or `&mut Custom`
+/// when borrowed.
+enum ErrorData<C> {
+    /// A kind and a static message, both known at compile time: no allocation.
+    SimpleMessage(&'static SimpleMessage),
+    /// Everything else: a runtime message, or a source error.
+    Custom(C),
+}
+
+/// An error kind and a static message, stored as a `&'static SimpleMessage` in an [`Error`] so that
+/// creating the error allocates nothing. Built at compile time by [`error!`] from a plain literal
+/// message.
+///
+/// The alignment leaves room for the variant tag of [`Repr`] in the low bits of its address.
+#[repr(align(4))]
+pub(crate) struct SimpleMessage {
     kind: ErrorKind,
-    msg: Cow<'static, str>,
+    message: &'static str,
+}
+impl SimpleMessage {
+    #[inline]
+    pub(crate) const fn new(kind: ErrorKind, message: &'static str) -> Self {
+        Self { kind, message }
+    }
+}
+
+/// The heap-allocated variant of an [`Error`].
+struct Custom {
+    kind: ErrorKind,
+    message: Cow<'static, str>,
     source: Option<Box<dyn std::error::Error + Send + Sync>>,
 }
+
 impl Error {
     /// Create a new [`Error`] with the given [`ErrorKind`] and a human-readable `message`.
     pub fn new(kind: ErrorKind, message: impl Into<Cow<'static, str>>) -> Self {
-        let msg = message.into();
-        Self(Box::new(ErrorRepr {
+        Self::from_custom(Custom {
             kind,
-            msg,
+            message: message.into(),
             source: None,
-        }))
+        })
+    }
+
+    fn from_custom(custom: Custom) -> Self {
+        Self {
+            repr: Repr::new_custom(Box::new(custom)),
+        }
+    }
+
+    /// Create an [`Error`] from a static message, without allocating. Prefer [`error!`], which
+    /// calls this for a plain literal message.
+    #[inline]
+    pub(crate) const fn from_static_message(message: &'static SimpleMessage) -> Self {
+        Self {
+            repr: Repr::new_simple_message(message),
+        }
     }
 }
 impl Error {
     /// Get the error kind.
+    #[inline]
     pub fn kind(&self) -> ErrorKind {
-        self.0.kind
+        match self.repr.data() {
+            ErrorData::SimpleMessage(message) => message.kind,
+            ErrorData::Custom(custom) => custom.kind,
+        }
     }
 
     /// Get the error message.
+    #[inline]
     pub fn message(&self) -> &str {
-        &self.0.msg
+        match self.repr.data() {
+            ErrorData::SimpleMessage(message) => message.message,
+            ErrorData::Custom(custom) => &custom.message,
+        }
     }
 
+    /// Get the error message for editing, moving a static message to the heap first.
     pub(crate) fn message_mut(&mut self) -> &mut String {
-        self.0.msg.to_mut()
+        if let ErrorData::SimpleMessage(&SimpleMessage { kind, message }) = self.repr.data() {
+            *self = Self::new(kind, message);
+        }
+        match self.repr.data_mut() {
+            ErrorData::Custom(custom) => custom.message.to_mut(),
+            ErrorData::SimpleMessage(_) => {
+                unreachable!("static message was just moved to the heap")
+            }
+        }
     }
 
     pub(crate) fn io(err: std::io::Error) -> Self {
-        let mut e = Self::new(ErrorKind::Io, format!("IO error: {err}"));
-        e.0.source = Some(Box::new(err));
-        e
+        Self::from_custom(Custom {
+            kind: ErrorKind::Io,
+            message: format!("IO error: {err}").into(),
+            source: Some(Box::new(err)),
+        })
     }
 }
 
@@ -99,12 +172,30 @@ impl fmt::Display for Error {
 }
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        self.0.source.as_deref().map(|e| e as _)
+        match self.repr.data() {
+            ErrorData::SimpleMessage(_) => None,
+            ErrorData::Custom(custom) => custom.source.as_deref().map(|e| e as _),
+        }
     }
 }
 pub(crate) type Result<T, E = Error> = std::result::Result<T, E>;
 
+/// Create an [`Error`] of kind `$Kind` with a message formatted like [`format!`].
+///
+/// A plain literal message (no arguments, inline or not, and no braces at all) is a fixed string,
+/// so it gets a `&'static` [`SimpleMessage`] built at compile time instead, and the error
+/// allocates nothing. Literals with braces always go through [`format!`], which handles inline
+/// arguments and the `{{` / `}}` escapes.
 macro_rules! error {
+    ($Kind:ident, $msg:literal $(,)?) => {
+        if const { crate::error::is_plain_message($msg) } {
+            crate::Error::from_static_message(const {
+                &crate::error::SimpleMessage::new(crate::error::ErrorKind::$Kind, $msg)
+            })
+        } else {
+            crate::Error::new(crate::error::ErrorKind::$Kind, format!($msg))
+        }
+    };
     ($Kind:ident, $($arg:tt)*) => {
         crate::Error::new(crate::error::ErrorKind::$Kind, format!($($arg)*))
     };
@@ -122,6 +213,20 @@ macro_rules! ensure {
     };
 }
 pub(crate) use {bail, ensure, error};
+
+/// Whether `format!(message)` is `message` itself: it has no braces, so neither arguments nor
+/// escapes. Used by [`error!`] at compile time.
+pub(crate) const fn is_plain_message(message: &str) -> bool {
+    let bytes = message.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'{' || bytes[i] == b'}' {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
 
 /// Check that `ndim` does not exceed [`NDIM_MAX`].
 #[inline]
@@ -414,14 +519,16 @@ impl ArithmeticStatus {
         #[cold]
         #[inline(never)]
         fn fail(status: ArithmeticStatus) -> Result<()> {
-            let message = if status.contains(ArithmeticErrorKind::DivideByZero) {
-                "integer division or modulo by zero"
+            Err(if status.contains(ArithmeticErrorKind::DivideByZero) {
+                error!(Arithmetic, "integer division or modulo by zero")
             } else if status.contains(ArithmeticErrorKind::NegativePower) {
-                "integers to negative integer powers are not allowed"
+                error!(
+                    Arithmetic,
+                    "integers to negative integer powers are not allowed"
+                )
             } else {
-                "unknown arithmetic error"
-            };
-            Err(Error::new(ErrorKind::Arithmetic, message))
+                error!(Arithmetic, "unknown arithmetic error")
+            })
         }
         if !self.is_ok() {
             return fail(self);
@@ -448,6 +555,114 @@ mod tests {
     use super::*;
     use crate::dtype::Dtyped;
     use crate::{Dim, DimDyn};
+
+    fn is_static(err: &Error) -> bool {
+        matches!(err.repr.data(), ErrorData::SimpleMessage(_))
+    }
+
+    #[test]
+    fn error_is_one_pointer() {
+        assert_eq!(size_of::<Error>(), size_of::<usize>());
+        assert_eq!(size_of::<Result<(), Error>>(), size_of::<usize>());
+        fn assert_send_sync<T: Send + Sync + 'static>() {}
+        assert_send_sync::<Error>();
+    }
+
+    #[test]
+    fn plain_literal_message_is_static() {
+        let err = error!(InvalidArgument, "plain message");
+        assert!(is_static(&err));
+        assert_eq!(err.kind(), ErrorKind::InvalidArgument);
+        assert_eq!(err.message(), "plain message");
+        assert_eq!(err.to_string(), "plain message");
+        assert_eq!(
+            format!("{err:?}"),
+            r#"Error { kind: InvalidArgument, message: "plain message" }"#
+        );
+        assert!(std::error::Error::source(&err).is_none());
+
+        let ensured = || -> Result<()> {
+            ensure!(false, InvalidArchive, "ensured",);
+            Ok(())
+        };
+        let err = ensured().unwrap_err();
+        assert!(is_static(&err));
+        assert_eq!(err.kind(), ErrorKind::InvalidArchive);
+        assert_eq!(err.message(), "ensured");
+
+        let err = ArithmeticStatus::from(ArithmeticErrorKind::DivideByZero)
+            .into_result()
+            .unwrap_err();
+        assert!(is_static(&err));
+        assert_eq!(err.kind(), ErrorKind::Arithmetic);
+    }
+
+    #[test]
+    fn formatted_message_is_custom() {
+        let n = 3;
+        for (err, message) in [
+            (error!(InvalidIndex, "index {n}"), "index 3"),
+            (error!(InvalidIndex, "index {}", n), "index 3"),
+            (error!(InvalidIndex, "index {{n}}"), "index {n}"),
+            (Error::new(ErrorKind::InvalidIndex, "runtime"), "runtime"),
+            (Error::new(ErrorKind::InvalidIndex, n.to_string()), "3"),
+        ] {
+            assert!(!is_static(&err), "{message}");
+            assert_eq!(err.kind(), ErrorKind::InvalidIndex);
+            assert_eq!(err.message(), message);
+            assert_eq!(err.to_string(), message);
+            assert!(std::error::Error::source(&err).is_none());
+        }
+    }
+
+    #[test]
+    fn message_mut_moves_static_message_to_heap() {
+        let mut err = error!(InvalidArchive, "bad archive");
+        err.message_mut().push_str(" (context)");
+        assert!(!is_static(&err));
+        assert_eq!(err.kind(), ErrorKind::InvalidArchive);
+        assert_eq!(err.message(), "bad archive (context)");
+        err.message_mut().push('!');
+        assert_eq!(err.message(), "bad archive (context)!");
+    }
+
+    #[test]
+    fn io_error_keeps_source() {
+        let err = Error::io(std::io::Error::new(std::io::ErrorKind::NotFound, "missing"));
+        assert!(!is_static(&err));
+        assert_eq!(err.kind(), ErrorKind::Io);
+        assert_eq!(err.message(), "IO error: missing");
+        let source = std::error::Error::source(&err).unwrap();
+        let source = source.downcast_ref::<std::io::Error>().unwrap();
+        assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn errors_move_across_threads() {
+        let errs = [
+            error!(CodecError, "static"),
+            error!(CodecError, "custom {}", 1),
+            Error::io(std::io::Error::other("io")),
+        ];
+        let messages = std::thread::spawn(move || {
+            errs.iter()
+                .map(|e| e.message().to_owned())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            messages.join().unwrap(),
+            ["static", "custom 1", "IO error: io"]
+        );
+    }
+
+    #[test]
+    fn is_plain_message_rejects_any_brace() {
+        assert!(is_plain_message(""));
+        assert!(is_plain_message("no braces here"));
+        for message in ["{x}", "{}", "{{", "}}", "a { b", "a } b"] {
+            assert!(!is_plain_message(message), "{message}");
+        }
+    }
 
     #[test]
     fn check_ndim_rejects_too_many() {
