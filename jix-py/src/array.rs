@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
-use std::sync::Mutex;
+use std::sync::OnceLock;
 
 use jix_core::__private::ReadTiling;
 use jix_core::storage::{
@@ -9,7 +9,7 @@ use jix_core::storage::{
 use jix_core::{Array, ArrayAny, StorageBase};
 use numpy::{PyArrayDescr, PyArrayDescrMethods, PyUntypedArray, PyUntypedArrayMethods};
 use pyo3::exceptions::{
-    PyIndexError, PyNotImplementedError, PyOverflowError, PyRuntimeError, PyTypeError, PyValueError,
+    PyIndexError, PyNotImplementedError, PyOverflowError, PyTypeError, PyValueError,
 };
 use pyo3::prelude::*;
 use pyo3::types::{PyAnyMethods, PyComplex, PyDict, PyFloat, PyInt, PyString, PyTuple};
@@ -153,10 +153,7 @@ use crate::util::{
 #[pyclass(name = "Array", module = "jix", frozen)]
 pub struct PyArray {
     pub(crate) arr: ArrayAny,
-    cache: Mutex<ArrayCache>,
-}
-struct ArrayCache {
-    numpy_dtype: Option<Py<PyArrayDescr>>,
+    numpy_dtype: OnceLock<Py<PyArrayDescr>>,
 }
 impl PyArray {
     #[inline]
@@ -169,9 +166,13 @@ impl PyArray {
     }
     #[inline]
     fn from_core_impl(array: ArrayAny, numpy_dtype: Option<Py<PyArrayDescr>>) -> Self {
+        let numpy_dtype = match numpy_dtype {
+            Some(dtype) => OnceLock::from(dtype),
+            None => OnceLock::new(),
+        };
         Self {
             arr: array,
-            cache: Mutex::new(ArrayCache { numpy_dtype }),
+            numpy_dtype,
         }
     }
 
@@ -316,21 +317,12 @@ impl PyArray {
     }
 
     pub(crate) fn numpy_dtype<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArrayDescr>> {
-        let get_cache = || {
-            self.cache
-                .lock()
-                .map_err(|_| PyRuntimeError::new_err("Failed to acquire cache lock"))
-        };
-        if let Some(dtype) = &get_cache()?.numpy_dtype {
+        if let Some(dtype) = self.numpy_dtype.get() {
             return Ok(dtype.bind(py).clone());
         }
-
-        // call dtype_to_numpy while NOT holding the lock
+        // not get_or_init: calling into Python while blocking other threads on the lock can deadlock
         let dtype = dtype_to_numpy(py, self.arr.dtype())?;
-
-        get_cache()?
-            .numpy_dtype
-            .get_or_insert_with(|| dtype.clone().unbind());
+        let _ = self.numpy_dtype.set(dtype.clone().unbind());
         Ok(dtype)
     }
 }
