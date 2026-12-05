@@ -1,15 +1,14 @@
-use std::alloc::Layout;
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{Ordering, fence};
 
+use super::repr::{AnyHeader, alloc_storage_any, drop_storage_any};
 use crate::dtype::Dtype;
 use crate::element_type::check_element_type;
 use crate::error::Result;
-use crate::storage::params::ArraySpecOwned;
 use crate::storage::{ArraySpec, ArrayStorageInfo, Index, OutBuf};
-use crate::{Context, DimDyn, Dimension, ElementType, StorageBase, TypeDyn};
+use crate::{Context, Dimension, ElementType, StorageBase, TypeDyn};
 
 /// A type-erased storage: any storage behind a reference-counted pointer, with reads forwarded to
 /// it dynamically.
@@ -18,6 +17,9 @@ use crate::{Context, DimDyn, Dimension, ElementType, StorageBase, TypeDyn};
 /// like `Arc`. Use [`ArrayAny`](crate::ArrayAny) (the alias `Array<StorageAny<ET>>`) to hold
 /// arrays of different storage types in one collection, such as a `Vec<ArrayAny<f32>>`; convert
 /// an array with [`Array::into_any`](crate::Array::into_any).
+///
+/// It is read-only; see [`StorageAnyMut`](crate::storage::StorageAnyMut) for a storage that can be
+/// written in place.
 pub struct StorageAny<ET = TypeDyn> {
     // Points to the storage. The header is right before it, in the same allocation, see
     // `alloc_layout`.
@@ -25,15 +27,6 @@ pub struct StorageAny<ET = TypeDyn> {
     element_type: PhantomData<ET>,
 }
 
-struct AnyHeader {
-    refcount: AtomicUsize,
-    metadata: AnyMetadata,
-}
-struct AnyMetadata {
-    shape: DimDyn,
-    dtype: Dtype,
-    spec: ArraySpecOwned,
-}
 impl<ET> StorageAny<ET> {
     pub(crate) fn new<S>(storage: S) -> Self
     where
@@ -42,9 +35,8 @@ impl<ET> StorageAny<ET> {
         // Keep the code here minimal, as it is in a generic function with S, and it gets compiled
         // many many times. Most of the logic should be in alloc_storage_any
         let storage = ManuallyDrop::new(storage); // will be moved bytewise into the allocation
-        let ptr = alloc_storage_any(&*storage).cast::<S>() as *mut (dyn StorageBase + Send + Sync);
         Self {
-            storage: unsafe { NonNull::new_unchecked(ptr) },
+            storage: alloc_storage_any(&*storage).cast::<S>(),
             element_type: PhantomData,
         }
     }
@@ -59,63 +51,18 @@ impl<ET> StorageAny<ET> {
         unsafe { self.storage.as_ref() }
     }
 }
-/// The allocation behind a [`StorageAny`] is `{padding, header, storage}`: the padding goes before
-/// the header, so the header ends where the storage starts, at a constant offset from it whatever
-/// the storage's alignment.
-///
-/// Returns the allocation's layout and the storage's offset in it.
-fn alloc_layout(storage: Layout) -> (Layout, usize) {
-    Layout::new::<AnyHeader>().extend(storage).unwrap()
-}
-/// Copies `storage` into a new allocation, bytewise, writes the header before it, and returns
-/// a pointer to the storage. The caller should treat `storage` as moved.
-#[inline(never)]
-fn alloc_storage_any(storage: &(dyn StorageBase + Send + Sync)) -> *mut u8 {
-    let (layout, offset) = alloc_layout(Layout::for_value(storage));
-    let header = AnyHeader {
-        refcount: AtomicUsize::new(1),
-        metadata: AnyMetadata::new(storage),
-    };
-    unsafe {
-        let base = std::alloc::alloc(layout);
-        if base.is_null() {
-            std::alloc::handle_alloc_error(layout);
-        }
-        let dst = base.add(offset);
-        let src = (storage as *const dyn StorageBase).cast::<u8>();
-        std::ptr::copy_nonoverlapping(src, dst, size_of_val(storage));
-        AnyHeader::from_storage(dst).write(header);
-        dst
-    }
-}
+
 impl<ET> Drop for StorageAny<ET> {
     #[inline]
     fn drop(&mut self) {
         // As in Arc::drop: release our writes to the last owner, which acquires them all
         if self.header().refcount.fetch_sub(1, Ordering::Release) == 1 {
+            fence(Ordering::Acquire);
             unsafe { drop_storage_any(self.storage) };
         }
     }
 }
-/// Drops a `StorageAny` allocation, including its header and storage, and frees the memory.
-///
-/// Starts with the acquire fence that pairs with the release decrements of the other owners.
-///
-/// # Safety
-///
-/// `storage` points to a storage allocated by [`alloc_storage_any`], its refcount just dropped to
-/// zero, and no reference to it is left.
-#[inline(never)]
-unsafe fn drop_storage_any(storage: NonNull<dyn StorageBase + Send + Sync>) {
-    std::sync::atomic::fence(Ordering::Acquire);
-    unsafe {
-        let (layout, offset) = alloc_layout(Layout::for_value(storage.as_ref()));
-        let storage = storage.as_ptr();
-        std::ptr::drop_in_place(AnyHeader::from_storage(storage));
-        std::ptr::drop_in_place(storage);
-        std::alloc::dealloc(storage.cast::<u8>().sub(offset), layout);
-    }
-}
+
 impl<ET> Clone for StorageAny<ET> {
     #[inline]
     fn clone(&self) -> Self {
@@ -131,32 +78,10 @@ impl<ET> Clone for StorageAny<ET> {
     }
 }
 
-impl AnyHeader {
-    /// The header of the allocation `storage` is in.
-    ///
-    /// # Safety
-    ///
-    /// `storage` points to a storage allocated by [`alloc_storage_any`].
-    #[inline(always)]
-    unsafe fn from_storage<T: ?Sized>(storage: *mut T) -> *mut Self {
-        unsafe { storage.cast::<u8>().sub(size_of::<Self>()).cast() }
-    }
-}
-impl AnyMetadata {
-    fn new(storage: &dyn StorageBase) -> Self {
-        let mut spec = storage.spec().to_owned();
-
-        // A parent can't fuse through the erased storage, it reads it with `read_data`
-        let flags = &mut spec.dynamic_mut().flags;
-        *flags = flags.with_read_tiling(flags.read_tiling().forwarded());
-
-        Self {
-            shape: DimDyn::from_slice(storage.shape()),
-            dtype: storage.dtype().clone(),
-            spec,
-        }
-    }
-}
+// SAFETY: the header is shared like an `Arc` would share it: the count is atomic, and the metadata
+// and the storage are `Send + Sync`.
+unsafe impl<ET: Send> Send for StorageAny<ET> {}
+unsafe impl<ET: Sync> Sync for StorageAny<ET> {}
 
 impl<ET> crate::storage::ArrayStorageImpl for StorageAny<ET> {}
 impl<ET: ElementType> StorageBase for StorageAny<ET> {
@@ -208,15 +133,6 @@ impl<ET: ElementType> StorageBase for StorageAny<ET> {
     }
 }
 
-// SAFETY: the header is shared like an `Arc` would share it: the count is atomic, and the metadata and
-// the storage are `Send + Sync`.
-unsafe impl<ET: Send> Send for StorageAny<ET> {}
-unsafe impl<ET: Sync> Sync for StorageAny<ET> {}
-const _: () = {
-    const fn assert_send_sync<T: Send + Sync>() {}
-    assert_send_sync::<AnyMetadata>();
-};
-
 #[cfg(test)]
 mod tests {
     use std::alloc::Layout;
@@ -226,8 +142,9 @@ mod tests {
 
     use ndarray::{ArrayD, Axis, Ix1, Ix2, IxDyn, array, s};
 
-    use super::{AnyHeader, StorageAny, alloc_layout};
+    use super::StorageAny;
     use crate::dtype::Dtyped;
+    use crate::storage::any::repr::{AnyHeader, alloc_layout};
     use crate::storage::{ArchiveValidation, ArrayStorageExt, Compact, CompactParams};
     use crate::{Array, ArrayAny, StorageBase};
 

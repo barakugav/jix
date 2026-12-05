@@ -1,6 +1,6 @@
 use crate::dtype::Dtype;
-use crate::storage::{ReadParams, StorageAny, StorageReadParamsMut};
-use crate::{ArrayAny, ElementType, StorageBase};
+use crate::storage::{ReadParams, StorageAny, StorageAnyMut, StorageMut, StorageReadParamsMut};
+use crate::{ArrayAny, ArrayAnyMut, ElementType, StorageBase};
 
 mod construct;
 
@@ -279,11 +279,44 @@ impl<S: StorageBase> Array<S> {
     /// The storage is wrapped in an `Arc` and hidden behind [`StorageAny`], so the
     /// resulting array can be stored alongside arrays of other concrete storage types. The
     /// element type is kept; erase it with [`into_typed_dyn`](Array::into_typed_dyn).
+    ///
+    /// The result cannot be written in place, even if this array can; use
+    /// [`into_any_mut`](Array::into_any_mut) for that.
     pub fn into_any(self) -> ArrayAny<S::ElementType>
     where
         S: StorageBase + std::any::Any + Send + Sync + 'static,
     {
         Array::from_storage(StorageAny::new(self.into_storage()))
+    }
+
+    /// Convert this array into a type-erased [`ArrayAnyMut`](crate::ArrayAnyMut), which can be
+    /// written in place.
+    ///
+    /// Like [`into_any`](Array::into_any), but the storage is owned like a `Box` instead of shared
+    /// like an `Arc`, behind [`StorageAnyMut`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use jix::{Array, ArrayAnyMut};
+    /// use ndarray::array;
+    ///
+    /// let mut arrays: Vec<ArrayAnyMut<i32>> = vec![
+    ///     Array::compact_ndarray(&array![1, 2, 3])?.into_any_mut(),
+    ///     Array::plain_ndarray(array![4, 5, 6])?.into_any_mut(),
+    /// ];
+    /// for a in &mut arrays {
+    ///     a.set(&[0], 10)?;
+    /// }
+    /// assert_eq!(arrays[0].to_ndarray()?, array![10, 2, 3]);
+    /// assert_eq!(arrays[1].to_ndarray()?, array![10, 5, 6]);
+    /// # Ok::<(), jix::Error>(())
+    /// ```
+    pub fn into_any_mut(self) -> ArrayAnyMut<S::ElementType>
+    where
+        S: StorageMut + std::any::Any + Send + Sync + 'static,
+    {
+        Array::from_storage(StorageAnyMut::new(self.into_storage()))
     }
 
     /// Check if this array's storage is block-compressed: `true` for a compact array, also through

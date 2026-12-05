@@ -447,6 +447,14 @@ pub type PlainArrayView<'a, T> = Array<storage::PlainView<'a, T>>;
 /// Create one with [`Array::into_any`].
 pub type ArrayAny<ET = TypeDyn> = Array<storage::StorageAny<ET>>;
 
+/// An array whose storage backend is hidden behind a `Box<dyn StorageMut>`.
+///
+/// Like [`ArrayAny`], but the storage is owned instead of shared: it can't be cloned, and it can be
+/// written, e.g. with [`assign_array`](Array::assign_array) or [`set`](Array::set).
+///
+/// Create one with [`Array::into_any_mut`].
+pub type ArrayAnyMut<ET = TypeDyn> = Array<storage::StorageAnyMut<ET>>;
+
 const BLOCK_SIZE_BYTES_MAX: u64 = 1 << 30;
 
 #[doc(hidden)]
