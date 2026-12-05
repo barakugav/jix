@@ -26,13 +26,20 @@ pub struct Error {
 
 /// The storage variants of an [`Error`], packed into a single pointer by [`Repr`].
 ///
-/// `C` is how the [`Custom`] variant is held: `Box<Custom>` when owned, `&Custom` or `&mut Custom`
-/// when borrowed.
+/// `C` is how the [`Generic`] variant is held: `Box<Generic>` when owned, `&Generic` or
+/// `&mut Generic` when borrowed.
 enum ErrorData<C> {
+    /// The default: a runtime message, and maybe a source error.
+    Generic(C),
     /// A kind and a static message, both known at compile time: no allocation.
     SimpleMessage(&'static SimpleMessage),
-    /// Everything else: a runtime message, or a source error.
-    Custom(C),
+}
+
+/// The default, heap-allocated variant of an [`Error`].
+struct Generic {
+    kind: ErrorKind,
+    message: Cow<'static, str>,
+    source: Option<Box<dyn std::error::Error + Send + Sync>>,
 }
 
 /// An error kind and a static message, stored as a `&'static SimpleMessage` in an [`Error`] so that
@@ -52,26 +59,19 @@ impl SimpleMessage {
     }
 }
 
-/// The heap-allocated variant of an [`Error`].
-struct Custom {
-    kind: ErrorKind,
-    message: Cow<'static, str>,
-    source: Option<Box<dyn std::error::Error + Send + Sync>>,
-}
-
 impl Error {
     /// Create a new [`Error`] with the given [`ErrorKind`] and a human-readable `message`.
     pub fn new(kind: ErrorKind, message: impl Into<Cow<'static, str>>) -> Self {
-        Self::from_custom(Custom {
+        Self::from_generic(Generic {
             kind,
             message: message.into(),
             source: None,
         })
     }
 
-    fn from_custom(custom: Custom) -> Self {
+    fn from_generic(generic: Generic) -> Self {
         Self {
-            repr: Repr::new_custom(Box::new(custom)),
+            repr: Repr::new_generic(Box::new(generic)),
         }
     }
 
@@ -89,8 +89,8 @@ impl Error {
     #[inline]
     pub fn kind(&self) -> ErrorKind {
         match self.repr.data() {
+            ErrorData::Generic(generic) => generic.kind,
             ErrorData::SimpleMessage(message) => message.kind,
-            ErrorData::Custom(custom) => custom.kind,
         }
     }
 
@@ -98,18 +98,21 @@ impl Error {
     #[inline]
     pub fn message(&self) -> &str {
         match self.repr.data() {
+            ErrorData::Generic(generic) => &generic.message,
             ErrorData::SimpleMessage(message) => message.message,
-            ErrorData::Custom(custom) => &custom.message,
         }
     }
 
     /// Get the error message for editing, moving a static message to the heap first.
     pub(crate) fn message_mut(&mut self) -> &mut String {
-        if let ErrorData::SimpleMessage(&SimpleMessage { kind, message }) = self.repr.data() {
-            *self = Self::new(kind, message);
+        match self.repr.data() {
+            ErrorData::Generic(_) => {}
+            ErrorData::SimpleMessage(&SimpleMessage { kind, message }) => {
+                *self = Self::new(kind, message);
+            }
         }
         match self.repr.data_mut() {
-            ErrorData::Custom(custom) => custom.message.to_mut(),
+            ErrorData::Generic(generic) => generic.message.to_mut(),
             ErrorData::SimpleMessage(_) => {
                 unreachable!("static message was just moved to the heap")
             }
@@ -117,7 +120,7 @@ impl Error {
     }
 
     pub(crate) fn io(err: std::io::Error) -> Self {
-        Self::from_custom(Custom {
+        Self::from_generic(Generic {
             kind: ErrorKind::Io,
             message: format!("IO error: {err}").into(),
             source: Some(Box::new(err)),
@@ -173,8 +176,8 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self.repr.data() {
+            ErrorData::Generic(generic) => generic.source.as_deref().map(|e| e as _),
             ErrorData::SimpleMessage(_) => None,
-            ErrorData::Custom(custom) => custom.source.as_deref().map(|e| e as _),
         }
     }
 }
@@ -182,18 +185,18 @@ pub(crate) type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// Create an [`Error`] of kind `$Kind` with a message formatted like [`format!`].
 ///
-/// A plain literal message (no arguments, inline or not, and no braces at all) is a fixed string,
-/// so it gets a `&'static` [`SimpleMessage`] built at compile time instead, and the error
-/// allocates nothing. Literals with braces always go through [`format!`], which handles inline
-/// arguments and the `{{` / `}}` escapes.
+/// Literals with braces always go through [`format!`], which handles inline arguments and the
+/// `{{` / `}}` escapes. A plain literal message (no arguments, inline or not, and no braces at
+/// all) is a fixed string, so it gets a `&'static` [`SimpleMessage`] built at compile time
+/// instead, and the error allocates nothing.
 macro_rules! error {
     ($Kind:ident, $msg:literal $(,)?) => {
-        if const { crate::error::is_plain_message($msg) } {
+        if const { !crate::error::is_plain_message($msg) } {
+            crate::Error::new(crate::error::ErrorKind::$Kind, format!($msg))
+        } else {
             crate::Error::from_static_message(const {
                 &crate::error::SimpleMessage::new(crate::error::ErrorKind::$Kind, $msg)
             })
-        } else {
-            crate::Error::new(crate::error::ErrorKind::$Kind, format!($msg))
         }
     };
     ($Kind:ident, $($arg:tt)*) => {
@@ -569,6 +572,24 @@ mod tests {
     }
 
     #[test]
+    fn formatted_message_is_generic() {
+        let n = 3;
+        for (err, message) in [
+            (error!(InvalidIndex, "index {n}"), "index 3"),
+            (error!(InvalidIndex, "index {}", n), "index 3"),
+            (error!(InvalidIndex, "index {{n}}"), "index {n}"),
+            (Error::new(ErrorKind::InvalidIndex, "runtime"), "runtime"),
+            (Error::new(ErrorKind::InvalidIndex, n.to_string()), "3"),
+        ] {
+            assert!(!is_static(&err), "{message}");
+            assert_eq!(err.kind(), ErrorKind::InvalidIndex);
+            assert_eq!(err.message(), message);
+            assert_eq!(err.to_string(), message);
+            assert!(std::error::Error::source(&err).is_none());
+        }
+    }
+
+    #[test]
     fn plain_literal_message_is_static() {
         let err = error!(InvalidArgument, "plain message");
         assert!(is_static(&err));
@@ -598,24 +619,6 @@ mod tests {
     }
 
     #[test]
-    fn formatted_message_is_custom() {
-        let n = 3;
-        for (err, message) in [
-            (error!(InvalidIndex, "index {n}"), "index 3"),
-            (error!(InvalidIndex, "index {}", n), "index 3"),
-            (error!(InvalidIndex, "index {{n}}"), "index {n}"),
-            (Error::new(ErrorKind::InvalidIndex, "runtime"), "runtime"),
-            (Error::new(ErrorKind::InvalidIndex, n.to_string()), "3"),
-        ] {
-            assert!(!is_static(&err), "{message}");
-            assert_eq!(err.kind(), ErrorKind::InvalidIndex);
-            assert_eq!(err.message(), message);
-            assert_eq!(err.to_string(), message);
-            assert!(std::error::Error::source(&err).is_none());
-        }
-    }
-
-    #[test]
     fn message_mut_moves_static_message_to_heap() {
         let mut err = error!(InvalidArchive, "bad archive");
         err.message_mut().push_str(" (context)");
@@ -640,9 +643,9 @@ mod tests {
     #[test]
     fn errors_move_across_threads() {
         let errs = [
-            error!(CodecError, "static"),
-            error!(CodecError, "custom {}", 1),
+            error!(CodecError, "generic {}", 1),
             Error::io(std::io::Error::other("io")),
+            error!(CodecError, "static"),
         ];
         let messages = std::thread::spawn(move || {
             errs.iter()
@@ -651,7 +654,7 @@ mod tests {
         });
         assert_eq!(
             messages.join().unwrap(),
-            ["static", "custom 1", "IO error: io"]
+            ["generic 1", "IO error: io", "static"]
         );
     }
 
