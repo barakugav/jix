@@ -129,7 +129,9 @@ pub fn _unpickle_array(args: &Bound<'_, PyTuple>) -> PyResult<PyArray> {
             let read_size = known_params(&params, &["read_size"])?.read_size;
 
             let array = plain_from_numpy(np_arr, dtype_from_numpy(&np_dtype)?, read_size)?;
-            Ok(PyArray::from_core_with_np_dtype(array, np_dtype.unbind()))
+            let array = PyArray::from_core(array);
+            array.set_numpy_dtype_if_missing(np_dtype);
+            Ok(array)
         }
         _ => Err(PyValueError::new_err(format!(
             "unsupported jix pickle array kind {kind:?}"

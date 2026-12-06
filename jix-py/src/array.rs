@@ -158,21 +158,9 @@ pub struct PyArray {
 impl PyArray {
     #[inline]
     pub(crate) fn from_core(array: ArrayAny) -> Self {
-        Self::from_core_impl(array, None)
-    }
-    #[inline]
-    pub(crate) fn from_core_with_np_dtype(array: ArrayAny, numpy_dtype: Py<PyArrayDescr>) -> Self {
-        Self::from_core_impl(array, Some(numpy_dtype))
-    }
-    #[inline]
-    fn from_core_impl(array: ArrayAny, numpy_dtype: Option<Py<PyArrayDescr>>) -> Self {
-        let numpy_dtype = match numpy_dtype {
-            Some(dtype) => OnceLock::from(dtype),
-            None => OnceLock::new(),
-        };
         Self {
             arr: array,
-            numpy_dtype,
+            numpy_dtype: OnceLock::new(),
         }
     }
 
@@ -317,8 +305,12 @@ impl PyArray {
         }
         // not get_or_init: calling into Python while blocking other threads on the lock can deadlock
         let dtype = dtype_to_numpy(py, self.arr.dtype())?;
-        let _ = self.numpy_dtype.set(dtype.clone().unbind());
+        self.set_numpy_dtype_if_missing(dtype.clone());
         Ok(dtype)
+    }
+
+    pub(crate) fn set_numpy_dtype_if_missing(&self, dtype: Bound<'_, PyArrayDescr>) {
+        let _ = self.numpy_dtype.set(dtype.unbind());
     }
 }
 #[pymethods]
@@ -744,11 +736,9 @@ impl PyArray {
         index: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyArray>> {
         let np_arr = self.numpy(py, index, None)?.0;
-        let array = plain_from_numpy(np_arr, self.arr.dtype().clone(), None)?;
-        Bound::new(
-            py,
-            PyArray::from_core_with_np_dtype(array, self.numpy_dtype(py)?.unbind()),
-        )
+        let array = PyArray::from_core(plain_from_numpy(np_arr, self.arr.dtype().clone(), None)?);
+        array.set_numpy_dtype_if_missing(self.numpy_dtype(py)?);
+        Bound::new(py, array)
     }
 
     /// Read the array (or a sub-region of it) into a NumPy array: `a[index]` is `a.numpy(index)`.
@@ -872,8 +862,9 @@ impl PyArray {
                 )));
             }
         };
-        let np_dtype = self.numpy_dtype(py)?.unbind();
-        Bound::new(py, Self::from_core_with_np_dtype(copy, np_dtype))
+        let copy = Self::from_core(copy);
+        copy.set_numpy_dtype_if_missing(self.numpy_dtype(py)?);
+        Bound::new(py, copy)
     }
 
     /// Deepcopy the array. Supported for Compact and Plain arrays, otherwise raise `TypeError`.
