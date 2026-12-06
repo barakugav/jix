@@ -29,6 +29,9 @@ pub(crate) fn reduce_array<'py>(
     if read_size != ReadParams::default().read_size() {
         params.set_item("read_size", read_size)?;
     }
+    if array.mutable() {
+        params.set_item("mutable", true)?;
+    }
 
     // The variant may hold a lock, never wait for it with the GIL held. Drop it before reading the
     // array below, which takes the lock again
@@ -91,10 +94,16 @@ pub fn _unpickle_array(args: &Bound<'_, PyTuple>) -> PyResult<PyArray> {
         resolve_array_params(py, Some(known), keys)
     };
 
+    let mutable = |params: &Bound<'_, PyDict>| -> PyResult<bool> {
+        let mutable = params.get_item("mutable")?.map(|v| v.extract::<bool>());
+        Ok(mutable.transpose()?.unwrap_or(false))
+    };
+
     let (_, kind, kind_args) = args.extract::<(u32, String, Bound<'_, PyAny>)>()?;
     match kind.as_str() {
         "Compact" => {
             let (bytes, params) = kind_args.extract::<(Bound<'_, PyBytes>, Bound<'_, PyDict>)>()?;
+            let mutable = mutable(&params)?;
             let fixed_dims = params
                 .get_item("block_shape_fixed_dims")?
                 .map(|v| v.extract::<Vec<bool>>())
@@ -111,11 +120,12 @@ pub fn _unpickle_array(args: &Bound<'_, PyTuple>) -> PyResult<PyArray> {
                     .set_block_shape_fixed_dims(&fixed_dims)
                     .into_py_result()?;
             }
-            Ok(PyArray::new(array.into_any()))
+            Ok(PyArray::new_mut_maybe(array, mutable))
         }
         "Plain" => {
             let (np_arr, params) =
                 kind_args.extract::<(Bound<'_, PyUntypedArray>, Bound<'_, PyDict>)>()?;
+            let mutable = mutable(&params)?;
             let np_dtype = match params.get_item("dtype")? {
                 Some(dtype) => {
                     let dtype = dtype.cast_into::<PyArrayDescr>()?;
@@ -134,7 +144,13 @@ pub fn _unpickle_array(args: &Bound<'_, PyTuple>) -> PyResult<PyArray> {
             let read_size = known_params(&params, &["read_size"])?.read_size;
 
             let array = plain_from_numpy(np_arr, dtype_from_numpy(&np_dtype)?, read_size)?;
-            let array = PyArray::new(array);
+            let array = if mutable {
+                // Python code may still reach the NumPy array, so write a copy of it
+                let copy = py.detach(|| array.to_plain()).into_py_result()?;
+                PyArray::new_mut(copy.into_any_mut())
+            } else {
+                PyArray::new(array)
+            };
             array.set_numpy_dtype_if_missing(np_dtype);
             Ok(array)
         }

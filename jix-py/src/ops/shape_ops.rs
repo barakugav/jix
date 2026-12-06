@@ -88,16 +88,13 @@ pub fn broadcast<'py>(
         return Ok(py_arr);
     }
 
-    let array = broadcast_array_impl(array.clone(), new_shape.as_slice()).into_py_result()?;
+    let array = broadcast_array(array.clone(), new_shape.as_slice()).into_py_result()?;
 
     let ret = PyArray::new(array);
     ret.copy_numpy_dtype_from(py, py_arr.get());
     Bound::new(py, ret)
 }
-pub(crate) fn broadcast_array_impl(
-    array: ArrayAny,
-    shape: &[u64],
-) -> Result<ArrayAny, jix_core::Error> {
+pub(crate) fn broadcast_array(array: ArrayAny, shape: &[u64]) -> Result<ArrayAny, jix_core::Error> {
     pub(crate) enum Either<L, R> {
         Left(L),
         Right(R),

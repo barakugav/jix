@@ -201,6 +201,14 @@ strings without imports, so avoid them. The generated `jix-py/python/jix/jix.pyi
 (regenerate locally; it won't show up in `git status`). Python source (the thin `__init__.py`
 re-export, which also defines the function aliases such as `jix.pow`, + tests) is under `jix-py/python/`.
 
+**Never wait on a storage lock with the GIL held.** An array may sit on a `StorageRwLock`, and
+reading it (`read_data`, `to_buf_*`, `write_to`, ...), and even `info()` and
+`downcast_variant_ref()`, may take that lock. If the thread holding it waits for the GIL, the two
+deadlock. So run any such call inside `py.detach`, and keep the result (and any `StorageVariantRef`
+or `ArrayStorageInfo`, which hold the lock while alive) inside the closure. `spec()`, `shape()` and
+`dtype()` never lock. A storage tree with a lock has `spec().flags().may_lock()` set, which
+`numpy()` checks to skip its no-detach fast path for small reads.
+
 ## Adding an operation
 
 An op typically exists in two places that must stay in sync: the Rust implementation under

@@ -47,6 +47,9 @@ use crate::util::IntoPyResult;
 ///             O(data_size) scans would add measurable overhead.
 ///         - `strict`: all checks, including the O(data_size) scans. Use it whenever the
 ///             archive's origin is untrusted or unverified.
+///     mutable: If `True`, the result can be written with `a[index] = value`. Reads and writes
+///         of a mutable array take a lock, so they cost a little more. Not supported with
+///         `mmap=True`. Defaults to `False`.
 ///
 /// Returns:
 ///     A [`jix.Array`][jix.Array] loaded from the file.
@@ -85,8 +88,10 @@ use crate::util::IntoPyResult;
     offset=None,
     len=None,
     mmap=false,
+    mutable=false,
     validation=None,
 ))]
+#[allow(clippy::too_many_arguments)]
 pub fn read_array(
     py: Python,
     path_or_reader: &Bound<'_, PyAny>,
@@ -94,10 +99,16 @@ pub fn read_array(
     offset: Option<u64>,
     len: Option<u64>,
     mmap: bool,
+    mutable: bool,
     validation: Option<ArchiveValidation>,
 ) -> PyResult<PyArray> {
     let params = resolve_array_params(py, params, &["read_size"])?;
     let validation = validation.map(|v| v.0).unwrap_or_default();
+    if mmap && mutable {
+        return Err(PyValueError::new_err(
+            "mmap=True is not supported for mutable arrays",
+        ));
+    }
 
     if let Ok(path) = path_or_reader.extract::<PathBuf>() {
         py.detach(|| {
@@ -116,12 +127,13 @@ pub fn read_array(
                 let mut array =
                     Array::read_from_file_with(&path, offset, len, validation).into_py_result()?;
                 apply_read_params(&mut array, &params);
-                PyArray::new(array.into_any())
+                PyArray::new_mut_maybe(array, mutable)
             } else {
                 let mut array = unsafe {
                     Array::read_from_file_mmap(&path, offset, len, validation).into_py_result()?
                 };
                 apply_read_params(&mut array, &params);
+                debug_assert!(!mutable);
                 PyArray::new(array.into_any())
             })
         })
@@ -147,7 +159,7 @@ pub fn read_array(
             reader.into_inner().seek(SeekFrom::Current(-read_ahead))?;
         }
 
-        Ok(PyArray::new(array.into_any()))
+        Ok(PyArray::new_mut_maybe(array, mutable))
     } else {
         Err(PyTypeError::new_err(format!(
             "Expected a file path or a file-like object with a 'read' method, got {path_or_reader:?}"

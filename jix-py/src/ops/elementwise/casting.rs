@@ -4,6 +4,7 @@ use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 
 use crate::array::PyArray;
+use crate::ops::common::{CastKind, Operand};
 use crate::util::{IntoAnyDyn, IntoPyResult};
 #[pyfunction]
 /// Casts each element of `array` to a new dtype.
@@ -141,4 +142,28 @@ pub(crate) fn cast_impl(array: ArrayAny, dtype: &Dtype) -> PyResult<ArrayAny> {
         ScalarKind::Bool8 => cast_num!(bool8),
     };
     arr.into_py_result()
+}
+
+/// Casts `value` to `dtype` under the safe casting rules, see [`CastKind::Safe`]
+pub(crate) fn cast_safe(value: Operand, dtype: &Dtype) -> PyResult<ArrayAny> {
+    let scalar_dtype = dtype.try_to_scalar();
+    let allowed = match (scalar_dtype, &value) {
+        (Some(scalar_dtype), _) => value
+            .rank_precision()
+            .is_some_and(|src| CastKind::Safe.is_cast_allowed(src, scalar_dtype)),
+        (None, Operand::PyArray(array)) => array.get().arr.dtype() == dtype,
+        (None, Operand::Array(array)) => array.dtype() == dtype,
+        (None, Operand::Scalar { .. }) => false,
+    };
+    if !allowed {
+        return Err(PyTypeError::new_err(format!(
+            "Cannot safely cast {} to {}",
+            value.dtype_name(),
+            dtype
+        )));
+    }
+    match scalar_dtype {
+        Some(scalar_dtype) => value.cast(scalar_dtype)?.into_array(),
+        None => value.into_array(),
+    }
 }
