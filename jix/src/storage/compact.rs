@@ -22,14 +22,14 @@ use crate::storage::block::{BlockLocation, BlockSize, BlockTable, BlockTableStor
 use crate::storage::cache_id::ArrayCacheId;
 use crate::storage::params::{ArraySpecFlags, ArraySpecOwned, ReadTiling};
 use crate::storage::{
-    ArraySpec, CompactParams, ElementType, Index, OutBuf, StorageMut, StridedBuf, check_out_buf,
+    ArraySpec, CompactParams, Index, OutBuf, StorageMut, StridedBuf, check_out_buf,
 };
 use crate::util::iter::NdIter;
 use crate::util::{
     Func, NdCopier, PtrMutNoalias, PtrNoalias, SliceExt, calc_block_end, cast_slice_mut,
     default_strides, scale_read_shape,
 };
-use crate::{Array, Context, Dim, DimDyn, DimVec, Dimension, StorageBase};
+use crate::{Array, Context, Dim, DimDyn, DimVec, Dimension, ElementType, StorageBase};
 
 /// Heap-allocated, block-compressed nd-array storage.
 ///

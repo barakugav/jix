@@ -2,11 +2,11 @@ use std::marker::PhantomData;
 
 use crate::error::{Result, bail, ensure};
 use crate::storage::{
-    ElementType, Plain, PlainBase, PlainData, PlainDataMut, PlainDataView, PlainDataViewMut,
-    PlainView, PlainViewMut,
+    Plain, PlainBase, PlainData, PlainDataMut, PlainDataView, PlainDataViewMut, PlainView,
+    PlainViewMut,
 };
 use crate::util::DimArray;
-use crate::{Array, Storage, StorageBase};
+use crate::{Array, ElementType, Storage, StorageBase};
 
 /// Methods of the plain (uncompressed) storage [`PlainBase`] (e.g. [`Plain`], [`PlainView`] and
 /// [`PlainViewMut`]), and of pointers to it.
