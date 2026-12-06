@@ -90,5 +90,5 @@ pub(crate) fn asarray_simple<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'
 
 #[inline]
 pub(crate) fn any_to_core_array<'py>(value: &Bound<'py, PyAny>) -> PyResult<ArrayAny> {
-    Ok(asarray_simple(value)?.get().to_core())
+    Ok(asarray_simple(value)?.get().arr.clone())
 }

@@ -87,7 +87,7 @@ pub fn r#where<'py>(
     }
     let x_py = x.into_py_array(py)?;
     let np_dtype = x_py.get().numpy_dtype(py)?;
-    let x = x_py.get().to_core();
+    let x = x_py.get().arr.clone();
     let y = y.into_array()?;
 
     let ret = jix_core::ops::Select::new_array(condition, x, y).into_py_result()?;

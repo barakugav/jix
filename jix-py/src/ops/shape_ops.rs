@@ -195,11 +195,11 @@ pub fn slice<'py>(
 ) -> PyResult<Bound<'py, PyArray>> {
     let py_arr = asarray_simple(array)?;
     let py = py_arr.py();
-    let arr = py_arr.get().to_core();
+    let arr = &py_arr.get().arr;
     let parsed = parse_basic_index(arr.shape(), Some(index))?;
 
     let spec = SliceSpec::new(parsed.items.as_slice()).into_py_result()?;
-    let sliced = jix_core::ops::Slice::new_array(arr, spec)
+    let sliced = jix_core::ops::Slice::new_array(arr.clone(), spec)
         .into_py_result()?
         .into_any();
     let drop_dims = parsed
@@ -433,7 +433,7 @@ pub fn insert_dim<'py>(
 ) -> PyResult<Bound<'py, PyArray>> {
     let py_arr = asarray_simple(array)?;
     let py = py_arr.py();
-    let array = py_arr.get().to_core();
+    let array = &py_arr.get().arr;
     if dim.is_empty() {
         return Ok(py_arr); // no-op if no dims to insert
     }
@@ -446,8 +446,8 @@ pub fn insert_dim<'py>(
     }
     let dim = dim.into_dim_array().unwrap();
     let out_positions = normalize_dims(&dim, out_ndim)?;
-    let ret =
-        jix_core::ops::InsertDim::new_array(array, out_positions.as_slice()).into_py_result()?;
+    let ret = jix_core::ops::InsertDim::new_array(array.clone(), out_positions.as_slice())
+        .into_py_result()?;
     let np_dtype = py_arr.get().numpy_dtype(py)?;
     Bound::new(
         py,
@@ -513,12 +513,13 @@ pub fn remove_dim<'py>(
 ) -> PyResult<Bound<'py, PyArray>> {
     let py_arr = asarray_simple(array)?;
     let py = py_arr.py();
-    let array = py_arr.get().to_core();
+    let array = &py_arr.get().arr;
     let dims = normalize_dims(&dim.into_dim_array()?, array.ndim())?;
     if dims.is_empty() {
         return Ok(py_arr); // no-op if no dims to remove
     }
-    let ret = jix_core::ops::RemoveDim::new_array(array, dims.as_slice()).into_py_result()?;
+    let ret =
+        jix_core::ops::RemoveDim::new_array(array.clone(), dims.as_slice()).into_py_result()?;
     let np_dtype = py_arr.get().numpy_dtype(py)?;
     Bound::new(
         py,
@@ -615,7 +616,7 @@ pub fn permute_dims<'py>(
 ) -> PyResult<Bound<'py, PyArray>> {
     let py_arr = asarray_simple(array)?;
     let py = py_arr.py();
-    let array = py_arr.get().to_core();
+    let array = &py_arr.get().arr;
     let ndim = array.ndim();
     let dims = match dims {
         Some(dims) => normalize_dims(&dims, ndim)?,
@@ -624,7 +625,7 @@ pub fn permute_dims<'py>(
     if dims.len() == ndim && dims.iter().enumerate().all(|(i, &d)| i == d) {
         return Ok(py_arr); // no-op permutation
     }
-    let ret = jix_core::ops::PermuteDims::new_array(array, &dims).into_py_result()?;
+    let ret = jix_core::ops::PermuteDims::new_array(array.clone(), &dims).into_py_result()?;
     let np_dtype = py_arr.get().numpy_dtype(py)?;
     Bound::new(
         py,
@@ -1030,12 +1031,12 @@ pub fn repeat<'py>(
 ) -> PyResult<Bound<'py, PyArray>> {
     let py_arr = asarray_simple(array)?;
     let py = py_arr.py();
-    let array = py_arr.get().to_core();
+    let array = &py_arr.get().arr;
     let dim = normalize_dim_optional(dim, array.ndim())?;
     if repeats == 1 {
         return Ok(py_arr); // no-op
     }
-    let ret = jix_core::ops::Repeat::new_array(array, repeats, dim).into_py_result()?;
+    let ret = jix_core::ops::Repeat::new_array(array.clone(), repeats, dim).into_py_result()?;
     let np_dtype = py_arr.get().numpy_dtype(py)?;
     Bound::new(
         py,
@@ -1090,7 +1091,7 @@ pub fn flip<'py>(
 ) -> PyResult<Bound<'py, PyArray>> {
     let py_arr = asarray_simple(array)?;
     let py = py_arr.py();
-    let array = py_arr.get().to_core();
+    let array = &py_arr.get().arr;
     let ndim = array.ndim();
     let dim = dim.map(|a| a.into_dim_array()).transpose()?;
     let dim = dim.as_ref().map(|a| a.as_slice());
@@ -1098,7 +1099,7 @@ pub fn flip<'py>(
     if dims.is_empty() {
         return Ok(py_arr); // no-op if no dims to flip
     }
-    let ret = jix_core::ops::Flip::new_array(array, dims.as_slice()).into_py_result()?;
+    let ret = jix_core::ops::Flip::new_array(array.clone(), dims.as_slice()).into_py_result()?;
     let np_dtype = py_arr.get().numpy_dtype(py)?;
     Bound::new(
         py,
@@ -1151,12 +1152,12 @@ pub fn roll<'py>(
 ) -> PyResult<Bound<'py, PyArray>> {
     let py_arr = asarray_simple(array)?;
     let py = py_arr.py();
-    let core = py_arr.get().to_core();
+    let core = &py_arr.get().arr;
     let dim = normalize_dim_optional(dim, core.ndim())?;
     if shift == 0 {
         return Ok(py_arr); // no-op if no shift
     }
-    let ret = jix_core::ops::Roll::new_array(core, shift, dim).into_py_result()?;
+    let ret = jix_core::ops::Roll::new_array(core.clone(), shift, dim).into_py_result()?;
     let np_dtype = py_arr.get().numpy_dtype(py)?;
     Bound::new(
         py,
@@ -1218,12 +1219,12 @@ pub fn tile<'py>(
 ) -> PyResult<Bound<'py, PyArray>> {
     let py_arr = asarray_simple(array)?;
     let py = py_arr.py();
-    let core = py_arr.get().to_core();
+    let core = &py_arr.get().arr;
     let dim = normalize_dim_optional(dim, core.ndim())?;
     if repeats == 1 {
         return Ok(py_arr); // no-op
     }
-    let ret = jix_core::ops::Tile::new_array(core, repeats, dim).into_py_result()?;
+    let ret = jix_core::ops::Tile::new_array(core.clone(), repeats, dim).into_py_result()?;
     let np_dtype = py_arr.get().numpy_dtype(py)?;
     Bound::new(
         py,

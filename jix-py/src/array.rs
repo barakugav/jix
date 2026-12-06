@@ -176,11 +176,6 @@ impl PyArray {
         }
     }
 
-    #[inline(always)]
-    pub(crate) fn to_core(&self) -> ArrayAny {
-        Array::from_storage(self.arr.storage().clone())
-    }
-
     #[allow(clippy::type_complexity)]
     fn parse_index<'py>(
         &self,
