@@ -4,8 +4,11 @@ use std::sync::Arc;
 use crate::dtype::{Dtype, Dtyped};
 use crate::error::Result;
 use crate::ops::ElementwisePipeline;
-use crate::storage::{ArraySpec, ArrayStorageInfo, Index, OutBuf, StorageBase};
-use crate::{Context, ElementType};
+use crate::storage::{
+    ArraySpec, ArrayStorageImpl, ArrayStorageInfo, Index, OutBuf, StorageBase, StorageMut,
+    StorageVariantRef,
+};
+use crate::{Context, ElementType, TypeDyn};
 
 macro_rules! impl_array_storage_smart_ptr {
     (<$($gen:tt),*>, $Ptr:ty) => {
@@ -14,17 +17,17 @@ macro_rules! impl_array_storage_smart_ptr {
         });
     };
     (<$($gen:tt),*>, $Ptr:ty, { $($change_items:tt)* }) => {
-        impl<$($gen),*> crate::storage::ArrayStorageImpl for $Ptr where S: StorageBase {}
+        impl<$($gen),*> ArrayStorageImpl for $Ptr where S: StorageBase {}
         impl<$($gen),*> StorageBase for $Ptr where S: StorageBase {
             type ElementType = S::ElementType;
 
             #[inline(always)]
             fn read_data<'a>(
                 &'a self,
-                index: &crate::storage::Index<'_>,
-                context: &crate::Context,
+                index: &Index<'_>,
+                context: &Context,
                 out: OutBuf<'_, 'a>,
-            ) -> crate::error::Result<()> {
+            ) -> Result<()> {
                 (**self).read_data(index, context, out)
             }
 
@@ -32,9 +35,9 @@ macro_rules! impl_array_storage_smart_ptr {
             #[inline(always)]
             fn read_as_elementwise_pipeline<'a, T>(
                 &'a self,
-                index: &crate::storage::Index<'_>,
-                context: &crate::Context,
-            ) -> crate::error::Result<impl ElementwisePipeline<T> + use<'a, T, S>>
+                index: &Index<'_>,
+                context: &Context,
+            ) -> Result<impl ElementwisePipeline<T> + use<'a, T, S>>
             where
                 T: Dtyped,
             {
@@ -47,7 +50,7 @@ macro_rules! impl_array_storage_smart_ptr {
             }
 
             #[inline(always)]
-            fn dtype(&self) -> &crate::dtype::Dtype {
+            fn dtype(&self) -> &Dtype {
                 (**self).dtype()
             }
 
@@ -61,7 +64,7 @@ macro_rules! impl_array_storage_smart_ptr {
             }
 
             #[inline]
-            fn downcast_variant_ref(&self) -> Option<crate::storage::StorageVariantRef<'_>> {
+            fn downcast_variant_ref(&self) -> Option<StorageVariantRef<'_>> {
                 (**self).downcast_variant_ref()
             }
 
@@ -77,16 +80,16 @@ impl_array_storage_smart_ptr!(<S>, Box<S>, {
     #[inline]
     fn element_type_change<NewET: ElementType>(
         self,
-    ) -> crate::error::Result<Self::ElementTypeChange<NewET>> {
+    ) -> Result<Self::ElementTypeChange<NewET>> {
         (*self).element_type_change().map(Box::new)
     }
 });
 impl_array_storage_smart_ptr!(<S>, Rc<S>);
 impl_array_storage_smart_ptr!(<S>, Arc<S>);
 
-impl crate::storage::ArrayStorageImpl for &dyn StorageBase {}
+impl ArrayStorageImpl for &dyn StorageBase {}
 impl StorageBase for &dyn StorageBase {
-    type ElementType = crate::TypeDyn;
+    type ElementType = TypeDyn;
 
     #[inline(always)]
     fn read_data<'a>(
@@ -118,9 +121,48 @@ impl StorageBase for &dyn StorageBase {
     }
 
     #[inline]
-    fn downcast_variant_ref(&self) -> Option<crate::storage::StorageVariantRef<'_>> {
+    fn downcast_variant_ref(&self) -> Option<StorageVariantRef<'_>> {
         (**self).downcast_variant_ref()
     }
 
     crate::ops::impl_element_type_change_default!();
 }
+
+macro_rules! impl_storage_mut_shared_ptr {
+    ($Ptr:ident) => {
+        impl<S> StorageMut for $Ptr<S>
+        where
+            S: StorageBase,
+            for<'s> &'s S: StorageMut,
+        {
+            #[inline]
+            unsafe fn write_data_fn<'a>(
+                &mut self,
+                index: &Index<'_>,
+                context: &Context,
+                spec: Option<&ArraySpec<'_>>,
+                data: impl FnMut(&Index<'_>, &Context, OutBuf<'_, 'a>) -> Result<()>,
+            ) -> Result<()>
+            where
+                Self: Sized,
+            {
+                let mut storage: &S = self;
+                unsafe { storage.write_data_fn(index, context, spec, data) }
+            }
+
+            #[inline]
+            unsafe fn write_data_fn_dyn<'a>(
+                &mut self,
+                index: &Index<'_>,
+                context: &Context,
+                spec: Option<&ArraySpec<'_>>,
+                data: &mut dyn FnMut(&Index<'_>, &Context, OutBuf<'_, 'a>) -> Result<()>,
+            ) -> Result<()> {
+                let mut storage: &S = self;
+                unsafe { storage.write_data_fn_dyn(index, context, spec, data) }
+            }
+        }
+    };
+}
+impl_storage_mut_shared_ptr!(Rc);
+impl_storage_mut_shared_ptr!(Arc);
