@@ -2,6 +2,8 @@ use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
 
+use super::StorageAny;
+use super::immutable::StorageStatic;
 use super::repr::{AnyHeader, alloc_storage_any, drop_storage_any};
 use crate::dtype::Dtype;
 use crate::element_type::check_element_type;
@@ -18,9 +20,13 @@ use crate::{Context, Dimension, ElementType, StorageBase, TypeDyn};
 /// with [`Array::into_any_mut`](crate::Array::into_any_mut).
 pub struct StorageAnyMut<ET = TypeDyn> {
     // Points to the storage, in an allocation laid out as for `StorageAny`
-    storage: NonNull<dyn StorageMut + Send + Sync>,
+    storage: NonNull<dyn StorageMutStatic>,
     element_type: PhantomData<ET>,
 }
+
+// type alias for `StorageMut + std::any::Any`
+trait StorageMutStatic: StorageStatic + StorageMut {}
+impl<S: StorageMut + std::any::Any + Send + Sync> StorageMutStatic for S {}
 
 impl<ET> StorageAnyMut<ET> {
     pub(crate) fn new<S>(storage: S) -> Self
@@ -48,6 +54,41 @@ impl<ET> StorageAnyMut<ET> {
     #[inline(always)]
     fn storage_mut(&mut self) -> &mut (dyn StorageMut + Send + Sync) {
         unsafe { self.storage.as_mut() }
+    }
+
+    /// The erased storage as [`Any`](std::any::Any), which allows downcasing to concrete types.
+    ///
+    /// ```
+    /// use jix::Array;
+    /// use jix::storage::{Compact, Plain};
+    ///
+    /// let a = Array::compact_ndarray(&ndarray::array![1i32, 2, 3])?.into_any_mut();
+    /// assert!(a.storage().as_std_any().downcast_ref::<Compact<i32>>().is_some());
+    /// assert!(a.storage().as_std_any().downcast_ref::<Plain<i32>>().is_none());
+    /// # Ok::<(), jix::Error>(())
+    /// ```
+    pub fn as_std_any(&self) -> &dyn std::any::Any {
+        unsafe { self.storage.as_ref() }
+    }
+
+    /// Converts into a [`StorageAny`], which can be cloned but not written, keeping the same
+    /// allocation.
+    ///
+    /// ```
+    /// use jix::{Array, ArrayAny};
+    /// use ndarray::array;
+    ///
+    /// let mut a = Array::compact_ndarray(&array![1i32, 2, 3])?.into_any_mut();
+    /// a.set(&[0], 10)?;
+    /// let b: ArrayAny<i32> = Array::from_storage(a.into_storage().into_immutable());
+    /// assert_eq!(b.clone().to_ndarray()?, array![10, 2, 3]);
+    /// # Ok::<(), jix::Error>(())
+    /// ```
+    pub fn into_immutable(self) -> StorageAny<ET> {
+        let this = ManuallyDrop::new(self);
+        // SAFETY: owned by `this` alone, so the refcount is still 1 as written by
+        // `alloc_storage_any`
+        unsafe { StorageAny::from_storage_ptr(this.storage) }
     }
 }
 
@@ -151,7 +192,7 @@ mod tests {
     use ndarray::{Ix2, array};
 
     use super::StorageAnyMut;
-    use crate::storage::ArrayStorageExt;
+    use crate::storage::{ArrayStorageExt, Compact, Plain};
     use crate::{Array, StorageBase};
 
     #[test]
@@ -161,6 +202,50 @@ mod tests {
             size_of::<Option<StorageAnyMut>>(),
             size_of::<StorageAnyMut>()
         );
+    }
+
+    #[test]
+    fn any_mut_into_immutable_keeps_the_allocation() {
+        let mut a = Array::compact_ndarray(&array![1i32, 2, 3])
+            .unwrap()
+            .into_any_mut();
+        a.set(&[0], 10).unwrap();
+        let ptr = std::ptr::from_ref(a.storage().as_std_any()).cast::<u8>();
+        let b = Array::from_storage(a.into_storage().into_immutable());
+        assert_eq!(
+            std::ptr::from_ref(b.storage().as_std_any()).cast::<u8>(),
+            ptr
+        );
+        assert!(
+            b.storage()
+                .as_std_any()
+                .downcast_ref::<Compact<i32>>()
+                .is_some()
+        );
+        assert_eq!(b.storage().info().name(), "Any");
+        assert_eq!(b.shape(), [3]);
+
+        // shared by clones, dropped by the last one
+        let c = b.clone();
+        drop(b);
+        assert_eq!(c.to_ndarray().unwrap(), array![10i32, 2, 3]);
+        let c = c.into_typed_dyn().into_typed::<i32>().unwrap();
+        std::thread::spawn(move || drop(c)).join().unwrap();
+
+        // through an erased element type
+        let a = Array::plain_ndarray(array![1.0f32, 2.0])
+            .unwrap()
+            .into_any_mut()
+            .into_typed_dyn();
+        let b = Array::from_storage(a.into_storage().into_immutable());
+        assert!(
+            b.storage()
+                .as_std_any()
+                .downcast_ref::<Plain<f32>>()
+                .is_some()
+        );
+        let b = b.into_typed::<f32>().unwrap();
+        assert_eq!(b.to_ndarray().unwrap(), array![1.0f32, 2.0]);
     }
 
     #[test]

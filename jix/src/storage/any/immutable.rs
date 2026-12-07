@@ -23,9 +23,13 @@ use crate::{Context, Dimension, ElementType, StorageBase, TypeDyn};
 pub struct StorageAny<ET = TypeDyn> {
     // Points to the storage. The header is right before it, in the same allocation, see
     // `alloc_layout`.
-    storage: NonNull<dyn StorageBase + Send + Sync>,
+    storage: NonNull<dyn StorageStatic>,
     element_type: PhantomData<ET>,
 }
+
+// type alias for `StorageBase + std::any::Any`
+pub(super) trait StorageStatic: StorageBase + std::any::Any + Send + Sync {}
+impl<S: StorageBase + std::any::Any + Send + Sync> StorageStatic for S {}
 
 impl<ET> StorageAny<ET> {
     pub(crate) fn new<S>(storage: S) -> Self
@@ -41,6 +45,13 @@ impl<ET> StorageAny<ET> {
         }
     }
 
+    pub(super) unsafe fn from_storage_ptr(storage: NonNull<dyn StorageStatic>) -> Self {
+        Self {
+            storage,
+            element_type: PhantomData,
+        }
+    }
+
     #[inline(always)]
     fn header(&self) -> &AnyHeader {
         unsafe { &*AnyHeader::from_storage(self.storage.as_ptr()) }
@@ -48,6 +59,23 @@ impl<ET> StorageAny<ET> {
 
     #[inline(always)]
     fn storage(&self) -> &(dyn StorageBase + Send + Sync) {
+        unsafe { self.storage.as_ref() }
+    }
+
+    /// The erased storage as [`Any`](std::any::Any), which allows downcasing to concrete types.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use jix::Array;
+    /// use jix::storage::Compact;
+    ///
+    /// let a = Array::compact_ndarray(&ndarray::array![1i32, 2, 3])?.into_any();
+    /// assert!(a.storage().as_std_any().downcast_ref::<Compact<i32>>().is_some());
+    /// assert!(a.storage().as_std_any().downcast_ref::<Arc<Compact<i32>>>().is_none());
+    /// # Ok::<(), jix::Error>(())
+    /// ```
+    pub fn as_std_any(&self) -> &dyn std::any::Any {
         unsafe { self.storage.as_ref() }
     }
 }
