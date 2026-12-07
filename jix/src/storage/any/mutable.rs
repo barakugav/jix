@@ -1,44 +1,16 @@
 use std::any::TypeId;
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
-use std::ptr::NonNull;
 
 use super::StorageAny;
-use super::repr::{AnyHeader, alloc_storage_any, drop_storage_any};
+use super::repr::{AnyHeader, drop_storage_any};
 use crate::dtype::Dtype;
 use crate::element_type::check_element_type;
 use crate::error::Result;
-use crate::storage::{ArraySpec, ArrayStorageInfo, Index, OutBuf, StorageMut};
-use crate::{Context, Dimension, ElementType, StorageBase, TypeDyn};
-
-/// A type-erased storage that can be written in place: any [`StorageMut`] behind an owning
-/// pointer, with reads and writes forwarded to it dynamically.
-///
-/// Like [`StorageAny`], but owned like a `Box` instead of shared like
-/// an `Arc`: it can't be cloned, so it can always be written. Use
-/// [`ArrayAnyMut`](crate::ArrayAnyMut) (the alias `Array<StorageAnyMut<ET>>`); convert an array
-/// with [`Array::into_any_mut`](crate::Array::into_any_mut).
-pub struct StorageAnyMut<ET = TypeDyn> {
-    // Points to the storage, in an allocation laid out as for `StorageAny`
-    storage: NonNull<dyn StorageMut + Send + Sync>,
-    element_type: PhantomData<ET>,
-}
+use crate::storage::{ArraySpec, ArrayStorageInfo, Index, OutBuf, StorageAnyMut, StorageMut};
+use crate::{Context, Dimension, ElementType, StorageBase};
 
 impl<ET> StorageAnyMut<ET> {
-    pub(crate) fn new<S>(storage: S) -> Self
-    where
-        S: StorageMut<ElementType = ET> + Send + Sync + 'static,
-    {
-        // As in StorageAny::new, keep the code here minimal
-        let storage = ManuallyDrop::new(storage); // will be moved bytewise into the allocation
-        // Upcast from `dyn StorageMut`, so `S` gets no separate `dyn StorageBase` vtable
-        let storage_mut: &(dyn StorageMut + Send + Sync) = &*storage;
-        Self {
-            storage: alloc_storage_any(storage_mut, TypeId::of::<S>()).cast::<S>(),
-            element_type: PhantomData,
-        }
-    }
-
     #[inline(always)]
     fn header(&self) -> &AnyHeader {
         unsafe { &*AnyHeader::from_storage(self.storage.as_ptr()) }

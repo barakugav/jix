@@ -4,44 +4,14 @@ use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
 use std::sync::atomic::{Ordering, fence};
 
-use super::repr::{AnyHeader, alloc_storage_any, drop_storage_any};
+use super::repr::{AnyHeader, drop_storage_any};
 use crate::dtype::Dtype;
 use crate::element_type::check_element_type;
 use crate::error::Result;
-use crate::storage::{ArraySpec, ArrayStorageInfo, Index, OutBuf};
-use crate::{Context, Dimension, ElementType, StorageBase, TypeDyn};
-
-/// A type-erased storage: any storage behind a reference-counted pointer, with reads forwarded to
-/// it dynamically.
-///
-/// Only the storage type is erased, the element type `ET` is kept. Cloning shares the storage,
-/// like `Arc`. Use [`ArrayAny`](crate::ArrayAny) (the alias `Array<StorageAny<ET>>`) to hold
-/// arrays of different storage types in one collection, such as a `Vec<ArrayAny<f32>>`; convert
-/// an array with [`Array::into_any`](crate::Array::into_any).
-///
-/// It is read-only; see [`StorageAnyMut`](crate::storage::StorageAnyMut) for a storage that can be
-/// written in place.
-pub struct StorageAny<ET = TypeDyn> {
-    // Points to the storage. The header is right before it, in the same allocation, see
-    // `alloc_layout`.
-    storage: NonNull<dyn StorageBase + Send + Sync>,
-    element_type: PhantomData<ET>,
-}
+use crate::storage::{ArraySpec, ArrayStorageInfo, Index, OutBuf, StorageAny};
+use crate::{Context, Dimension, ElementType, StorageBase};
 
 impl<ET> StorageAny<ET> {
-    pub(crate) fn new<S>(storage: S) -> Self
-    where
-        S: StorageBase<ElementType = ET> + Send + Sync + 'static,
-    {
-        // Keep the code here minimal, as it is in a generic function with S, and it gets compiled
-        // many many times. Most of the logic should be in alloc_storage_any
-        let storage = ManuallyDrop::new(storage); // will be moved bytewise into the allocation
-        Self {
-            storage: alloc_storage_any(&*storage, TypeId::of::<S>()).cast::<S>(),
-            element_type: PhantomData,
-        }
-    }
-
     pub(super) unsafe fn from_storage_ptr(storage: NonNull<dyn StorageBase + Send + Sync>) -> Self {
         Self {
             storage,
