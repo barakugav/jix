@@ -59,8 +59,9 @@ where
         );
         let inner_spec = array.spec().dynamic();
         let mut spec = inner_spec.clone();
-        spec.flags =
-            ArraySpecFlags::new().with_read_tiling(inner_spec.flags.read_tiling().forwarded());
+        spec.flags = ArraySpecFlags::new()
+            .with_read_tiling(inner_spec.flags.read_tiling().forwarded())
+            .with_may_lock(inner_spec.flags.may_lock());
         Ok(Self {
             array,
             dtype,

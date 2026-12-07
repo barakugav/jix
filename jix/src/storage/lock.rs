@@ -40,6 +40,7 @@ impl<S: StorageBase> StorageRwLock<S> {
 
         let flags = &mut spec.dynamic_mut().flags;
         *flags = flags
+            .with_may_lock(true)
             // Nothing is borrowed through the lock, a pull copies the region into a new buffer
             .with_read_tiling(flags.read_tiling().forwarded().max(ReadTiling::SinglePass));
 
@@ -425,6 +426,24 @@ mod tests {
         assert!(m2.storage().downcast_variant_ref().is_none());
         m.set(&[0], 7).unwrap();
         assert_eq!(m.to_ndarray().unwrap(), array![7u16, 2, 3]);
+    }
+
+    #[test]
+    fn rw_lock_may_lock_flag() {
+        fn may_lock<S: StorageBase>(a: Array<S>) -> bool {
+            a.storage().spec().flags().may_lock()
+        }
+        let nd = array![[1i32, 2, 3], [4, 5, 6]];
+        let plain = || Array::plain_ndarray(nd.clone()).unwrap();
+        let a = Array::from_storage(Arc::new(StorageRwLock::new(plain().into_storage())));
+        assert!(!may_lock(plain()));
+        assert!(!may_lock(plain() + 1));
+        assert!(may_lock(a.clone()));
+        assert!(may_lock(a.clone().into_any()));
+        assert!(may_lock(plain() + a.clone()));
+        assert!(may_lock(a.clone().sum(0)));
+        assert!(may_lock(a.clone().slice((..1, 1..3))));
+        assert!(may_lock(a.flip(0)));
     }
 
     #[test]

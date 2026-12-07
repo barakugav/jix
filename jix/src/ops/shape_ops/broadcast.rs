@@ -100,7 +100,8 @@ where
         );
         spec.flags = spec
             .flags
-            .with_read_tiling(inner_spec.read_tiling().pulled_view());
+            .with_read_tiling(inner_spec.read_tiling().pulled_view())
+            .with_may_lock(inner_spec.may_lock());
         spec.add_cache_ids_from([&inner_spec]);
 
         Ok(Self {

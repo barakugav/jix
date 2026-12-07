@@ -70,7 +70,9 @@ where
         check_element_type::<ET>(dtype)?;
         let inner_spec = array.spec();
         let mut spec = inner_spec.dynamic().clone();
-        spec.flags = ArraySpecFlags::new().with_read_tiling(inner_spec.read_tiling().pulled_view());
+        spec.flags = ArraySpecFlags::new()
+            .with_read_tiling(inner_spec.read_tiling().pulled_view())
+            .with_may_lock(inner_spec.may_lock());
         Ok(Self {
             dtype: dtype.clone(),
             element_type: PhantomData,

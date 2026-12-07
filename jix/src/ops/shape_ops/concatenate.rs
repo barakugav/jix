@@ -156,7 +156,8 @@ where
         );
         spec.flags = spec
             .flags
-            .with_read_tiling(ReadTiling::pushed_pieces_specs(&specs));
+            .with_read_tiling(ReadTiling::pushed_pieces_specs(&specs))
+            .with_may_locks_any_specs(&specs);
         spec.add_cache_ids_from_impl(
             specs.iter().map(|sp| sp.dynamic()),
             // The inputs are read at different regions, so an array reachable from several inputs

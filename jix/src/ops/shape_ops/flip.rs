@@ -62,7 +62,9 @@ impl<S: StorageBase> Flip<S> {
         }
         let inner_spec = array.spec();
         let mut spec = inner_spec.dynamic().clone();
-        spec.flags = ArraySpecFlags::new().with_read_tiling(inner_spec.read_tiling().pulled_copy());
+        spec.flags = ArraySpecFlags::new()
+            .with_read_tiling(inner_spec.read_tiling().pulled_copy())
+            .with_may_lock(inner_spec.may_lock());
         let cache_scope = spec.with_cache_scope();
         Ok(Self {
             array,
