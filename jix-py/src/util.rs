@@ -68,7 +68,7 @@ pub(crate) trait IntoAnyDyn {
 }
 impl<S> IntoAnyDyn for Array<S>
 where
-    S: StorageBase + std::any::Any + Send + Sync + 'static,
+    S: StorageBase + Send + Sync + 'static,
 {
     #[inline]
     fn into_any_dyn(self) -> ArrayAny {

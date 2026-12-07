@@ -284,7 +284,7 @@ impl<S: StorageBase> Array<S> {
     /// [`into_any_mut`](Array::into_any_mut) for that.
     pub fn into_any(self) -> ArrayAny<S::ElementType>
     where
-        S: StorageBase + std::any::Any + Send + Sync + 'static,
+        S: StorageBase + Send + Sync + 'static,
     {
         Array::from_storage(StorageAny::new(self.into_storage()))
     }
@@ -314,7 +314,7 @@ impl<S: StorageBase> Array<S> {
     /// ```
     pub fn into_any_mut(self) -> ArrayAnyMut<S::ElementType>
     where
-        S: StorageMut + std::any::Any + Send + Sync + 'static,
+        S: StorageMut + Send + Sync + 'static,
     {
         Array::from_storage(StorageAnyMut::new(self.into_storage()))
     }

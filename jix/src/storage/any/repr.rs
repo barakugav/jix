@@ -1,4 +1,5 @@
 use std::alloc::Layout;
+use std::any::TypeId;
 use std::ptr::NonNull;
 use std::sync::atomic::AtomicUsize;
 
@@ -9,6 +10,7 @@ use crate::{DimDyn, Dimension, StorageBase};
 pub(super) struct AnyHeader {
     // Unused by `StorageAnyMut`, where it stays 1
     pub(super) refcount: AtomicUsize,
+    pub(super) type_id: TypeId,
     pub(super) metadata: AnyMetadata,
 }
 pub(super) struct AnyMetadata {
@@ -62,12 +64,16 @@ pub(super) fn alloc_layout(storage: Layout) -> (Layout, usize) {
 }
 
 /// Copies `storage` into a new allocation, bytewise, writes the header before it with a refcount
-/// of 1, and returns a pointer to the storage. The caller should treat `storage` as moved.
+/// of 1 and the storage's `type_id`, and returns a pointer to the storage. The caller should treat `storage` as moved.
 #[inline(never)]
-pub(super) fn alloc_storage_any(storage: &(dyn StorageBase + Send + Sync)) -> NonNull<u8> {
+pub(super) fn alloc_storage_any(
+    storage: &(dyn StorageBase + Send + Sync),
+    type_id: TypeId,
+) -> NonNull<u8> {
     let (layout, offset) = alloc_layout(Layout::for_value(storage));
     let header = AnyHeader {
         refcount: AtomicUsize::new(1),
+        type_id,
         metadata: AnyMetadata::new(storage),
     };
     unsafe {

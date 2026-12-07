@@ -1,3 +1,4 @@
+use std::any::TypeId;
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
@@ -23,29 +24,25 @@ use crate::{Context, Dimension, ElementType, StorageBase, TypeDyn};
 pub struct StorageAny<ET = TypeDyn> {
     // Points to the storage. The header is right before it, in the same allocation, see
     // `alloc_layout`.
-    storage: NonNull<dyn StorageStatic>,
+    storage: NonNull<dyn StorageBase + Send + Sync>,
     element_type: PhantomData<ET>,
 }
-
-// type alias for `StorageBase + std::any::Any`
-pub(super) trait StorageStatic: StorageBase + std::any::Any + Send + Sync {}
-impl<S: StorageBase + std::any::Any + Send + Sync> StorageStatic for S {}
 
 impl<ET> StorageAny<ET> {
     pub(crate) fn new<S>(storage: S) -> Self
     where
-        S: StorageBase<ElementType = ET> + std::any::Any + Send + Sync + 'static,
+        S: StorageBase<ElementType = ET> + Send + Sync + 'static,
     {
         // Keep the code here minimal, as it is in a generic function with S, and it gets compiled
         // many many times. Most of the logic should be in alloc_storage_any
         let storage = ManuallyDrop::new(storage); // will be moved bytewise into the allocation
         Self {
-            storage: alloc_storage_any(&*storage).cast::<S>(),
+            storage: alloc_storage_any(&*storage, TypeId::of::<S>()).cast::<S>(),
             element_type: PhantomData,
         }
     }
 
-    pub(super) unsafe fn from_storage_ptr(storage: NonNull<dyn StorageStatic>) -> Self {
+    pub(super) unsafe fn from_storage_ptr(storage: NonNull<dyn StorageBase + Send + Sync>) -> Self {
         Self {
             storage,
             element_type: PhantomData,
@@ -62,7 +59,7 @@ impl<ET> StorageAny<ET> {
         unsafe { self.storage.as_ref() }
     }
 
-    /// The erased storage as [`Any`](std::any::Any), which allows downcasing to concrete types.
+    /// The erased storage if it is of type `S`, like [`Any::downcast_ref`](std::any::Any).
     ///
     /// ```
     /// use std::sync::Arc;
@@ -71,12 +68,13 @@ impl<ET> StorageAny<ET> {
     /// use jix::storage::Compact;
     ///
     /// let a = Array::compact_ndarray(&ndarray::array![1i32, 2, 3])?.into_any();
-    /// assert!(a.storage().as_std_any().downcast_ref::<Compact<i32>>().is_some());
-    /// assert!(a.storage().as_std_any().downcast_ref::<Arc<Compact<i32>>>().is_none());
+    /// assert!(a.storage().downcast_ref::<Compact<i32>>().is_some());
+    /// assert!(a.storage().downcast_ref::<Arc<Compact<i32>>>().is_none());
     /// # Ok::<(), jix::Error>(())
     /// ```
-    pub fn as_std_any(&self) -> &dyn std::any::Any {
-        unsafe { self.storage.as_ref() }
+    pub fn downcast_ref<S: 'static>(&self) -> Option<&S> {
+        (self.header().type_id == TypeId::of::<S>())
+            .then(|| unsafe { self.storage.cast::<S>().as_ref() })
     }
 }
 
