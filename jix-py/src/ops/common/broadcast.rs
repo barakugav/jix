@@ -52,7 +52,7 @@ fn broadcast_operand(operand: Operand, shape: &[u64]) -> PyResult<Operand> {
             let array = broadcast_array_impl(arr.get().arr.clone(), shape).into_py_result()?;
             return Python::attach(|py| {
                 let array = PyArray::new(array);
-                array.set_numpy_dtype_if_missing(arr.get().numpy_dtype(py)?);
+                array.copy_numpy_dtype_from(py, arr.get());
                 Ok(Operand::PyArray(Py::new(py, array)?))
             });
         }

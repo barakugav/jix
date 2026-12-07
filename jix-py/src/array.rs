@@ -310,6 +310,13 @@ impl PyArray {
         let _ = self.numpy_dtype.set(dtype.unbind());
     }
 
+    /// Give this array the NumPy dtype of `other`, if `other` already has one.
+    pub(crate) fn copy_numpy_dtype_from(&self, py: Python<'_>, other: &PyArray) {
+        if let Some(dtype) = other.numpy_dtype.get() {
+            let _ = self.numpy_dtype.set(dtype.clone_ref(py));
+        }
+    }
+
     pub(crate) fn storage_str(&self, py: Python<'_>) -> String {
         // `info()` may hold a lock, never wait for it with the GIL held
         let arr = &self.arr;
@@ -743,7 +750,7 @@ impl PyArray {
     ) -> PyResult<Bound<'py, PyArray>> {
         let np_arr = self.numpy(py, index, None)?.0;
         let array = PyArray::new(plain_from_numpy(np_arr, self.arr.dtype().clone(), None)?);
-        array.set_numpy_dtype_if_missing(self.numpy_dtype(py)?);
+        array.copy_numpy_dtype_from(py, self);
         Bound::new(py, array)
     }
 
@@ -872,7 +879,7 @@ impl PyArray {
             )));
         };
         let copy = Self::new(copy);
-        copy.set_numpy_dtype_if_missing(self.numpy_dtype(py)?);
+        copy.copy_numpy_dtype_from(py, self);
         Bound::new(py, copy)
     }
 

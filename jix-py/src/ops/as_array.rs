@@ -71,10 +71,10 @@ pub fn asarray<'py>(
     };
     let mut py_arr = Operand::from_any_with_params(&value, read_size, false)?.into_py_array(py)?;
 
-    if let Some(np_dtype) = &np_dtype {
-        let dtype = dtype_from_numpy(np_dtype)?;
+    if let Some(np_dtype) = np_dtype {
+        let dtype = dtype_from_numpy(&np_dtype)?;
         let array = PyArray::new(cast_impl(py_arr.get().arr.clone(), &dtype)?);
-        array.set_numpy_dtype_if_missing(np_dtype.clone());
+        array.set_numpy_dtype_if_missing(np_dtype);
         py_arr = Bound::new(py, array)?;
     }
 

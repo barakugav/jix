@@ -91,7 +91,7 @@ pub fn broadcast<'py>(
     let array = broadcast_array_impl(array.clone(), new_shape.as_slice()).into_py_result()?;
 
     let ret = PyArray::new(array);
-    ret.set_numpy_dtype_if_missing(py_arr.get().numpy_dtype(py)?);
+    ret.copy_numpy_dtype_from(py, py_arr.get());
     Bound::new(py, ret)
 }
 pub(crate) fn broadcast_array_impl(
@@ -214,7 +214,7 @@ pub fn slice<'py>(
             .into_any()
     };
     let ret = PyArray::new(result);
-    ret.set_numpy_dtype_if_missing(py_arr.get().numpy_dtype(py)?);
+    ret.copy_numpy_dtype_from(py, py_arr.get());
     Bound::new(py, ret)
 }
 
@@ -445,7 +445,7 @@ pub fn insert_dim<'py>(
     let ret = jix_core::ops::InsertDim::new_array(array.clone(), out_positions.as_slice())
         .into_py_result()?;
     let ret = PyArray::new(ret.into_any());
-    ret.set_numpy_dtype_if_missing(py_arr.get().numpy_dtype(py)?);
+    ret.copy_numpy_dtype_from(py, py_arr.get());
     Bound::new(py, ret)
 }
 /// Inserts new length-1 dimensions at specified positions in an array's shape. Alias for
@@ -515,7 +515,7 @@ pub fn remove_dim<'py>(
     let ret =
         jix_core::ops::RemoveDim::new_array(array.clone(), dims.as_slice()).into_py_result()?;
     let ret = PyArray::new(ret.into_any());
-    ret.set_numpy_dtype_if_missing(py_arr.get().numpy_dtype(py)?);
+    ret.copy_numpy_dtype_from(py, py_arr.get());
     Bound::new(py, ret)
 }
 
@@ -619,7 +619,7 @@ pub fn permute_dims<'py>(
     }
     let ret = jix_core::ops::PermuteDims::new_array(array.clone(), &dims).into_py_result()?;
     let ret = PyArray::new(ret.into_any());
-    ret.set_numpy_dtype_if_missing(py_arr.get().numpy_dtype(py)?);
+    ret.copy_numpy_dtype_from(py, py_arr.get());
     Bound::new(py, ret)
 }
 
@@ -763,7 +763,7 @@ pub fn reshape<'py>(
         .into_py_result()?
         .into_any();
     let ret = PyArray::new(array);
-    ret.set_numpy_dtype_if_missing(py_arr.get().numpy_dtype(py)?);
+    ret.copy_numpy_dtype_from(py, py_arr.get());
     Bound::new(py, ret)
 }
 
@@ -876,7 +876,7 @@ pub fn concatenate<'py>(arrays: Vec<Bound<'py, PyAny>>, dim: Dim) -> PyResult<Bo
     }
     let ret = jix_core::ops::Concatenate::new_array(arrays, dim).into_py_result()?;
     let ret = PyArray::new(ret.into_any());
-    ret.set_numpy_dtype_if_missing(py_arrays.first().unwrap().get().numpy_dtype(py)?);
+    ret.copy_numpy_dtype_from(py, py_arrays.first().unwrap().get());
     Bound::new(py, ret)
 }
 
@@ -959,7 +959,7 @@ pub fn stack<'py>(arrays: Vec<Bound<'py, PyAny>>, dim: Dim) -> PyResult<PyArray>
         ret.into_any()
     };
     let res = PyArray::new(res);
-    res.set_numpy_dtype_if_missing(py_arrays.first().unwrap().get().numpy_dtype(py)?);
+    res.copy_numpy_dtype_from(py, py_arrays.first().unwrap().get());
     Ok(res)
 }
 
@@ -1025,7 +1025,7 @@ pub fn repeat<'py>(
     }
     let ret = jix_core::ops::Repeat::new_array(array.clone(), repeats, dim).into_py_result()?;
     let ret = PyArray::new(ret.into_any());
-    ret.set_numpy_dtype_if_missing(py_arr.get().numpy_dtype(py)?);
+    ret.copy_numpy_dtype_from(py, py_arr.get());
     Bound::new(py, ret)
 }
 
@@ -1086,7 +1086,7 @@ pub fn flip<'py>(
     }
     let ret = jix_core::ops::Flip::new_array(array.clone(), dims.as_slice()).into_py_result()?;
     let ret = PyArray::new(ret.into_any());
-    ret.set_numpy_dtype_if_missing(py_arr.get().numpy_dtype(py)?);
+    ret.copy_numpy_dtype_from(py, py_arr.get());
     Bound::new(py, ret)
 }
 
@@ -1142,7 +1142,7 @@ pub fn roll<'py>(
     }
     let ret = jix_core::ops::Roll::new_array(core.clone(), shift, dim).into_py_result()?;
     let ret = PyArray::new(ret.into_any());
-    ret.set_numpy_dtype_if_missing(py_arr.get().numpy_dtype(py)?);
+    ret.copy_numpy_dtype_from(py, py_arr.get());
     Bound::new(py, ret)
 }
 
@@ -1207,6 +1207,6 @@ pub fn tile<'py>(
     }
     let ret = jix_core::ops::Tile::new_array(core.clone(), repeats, dim).into_py_result()?;
     let ret = PyArray::new(ret.into_any());
-    ret.set_numpy_dtype_if_missing(py_arr.get().numpy_dtype(py)?);
+    ret.copy_numpy_dtype_from(py, py_arr.get());
     Bound::new(py, ret)
 }
