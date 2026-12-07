@@ -73,7 +73,7 @@ pub fn negative<'py>(array: &Bound<'py, PyAny>) -> PyResult<PyArray> {
         ],
     );
     let array = Operand::from_any(array)?;
-    Ok(PyArray::from_core(DISPATCH_TABLE.dispatch1(array)?))
+    Ok(PyArray::new(DISPATCH_TABLE.dispatch1(array)?))
 }
 
 /// Computes the absolute value of each element.
@@ -147,7 +147,7 @@ pub fn absolute<'py>(array: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyArray>>
         dispatch = { [i8, i16, i32, i64, f16, f32, f64, Complex<f32>, Complex<f64>], None }
     );
     let res = dispatch_table.dispatch1(operand)?;
-    Bound::new(py, PyArray::from_core(res))
+    Bound::new(py, PyArray::new(res))
 }
 
 define_op1!(
@@ -417,7 +417,7 @@ pub fn multiply<'py>(a: &Bound<'py, PyAny>, b: &Bound<'py, PyAny>) -> PyResult<P
     );
     let res = dispatch_table.dispatch2(a, b)?;
 
-    Ok(PyArray::from_core(res))
+    Ok(PyArray::new(res))
 }
 
 /// Element-wise exponentiation (`a` raised to the power `b`).
@@ -561,5 +561,5 @@ pub fn power<'py>(a: &Bound<'py, PyAny>, b: &Bound<'py, PyAny>) -> PyResult<PyAr
 
     let [a, b] = broadcast_operands([a, b])?;
     let res = table.dispatch2(a, b)?;
-    Ok(PyArray::from_core(res))
+    Ok(PyArray::new(res))
 }

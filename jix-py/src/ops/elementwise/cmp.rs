@@ -443,5 +443,5 @@ pub fn isclose<'py>(
             atol: atol_scalar,
         },
     )?;
-    Bound::new(py, PyArray::from_core(res))
+    Bound::new(py, PyArray::new(res))
 }

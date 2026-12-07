@@ -91,7 +91,7 @@ pub fn r#where<'py>(
     let y = y.into_array()?;
 
     let ret = jix_core::ops::Select::new_array(condition, x, y).into_py_result()?;
-    let ret = PyArray::from_core(ret.into_any());
+    let ret = PyArray::new(ret.into_any());
     ret.set_numpy_dtype_if_missing(np_dtype);
     Bound::new(py, ret)
 }

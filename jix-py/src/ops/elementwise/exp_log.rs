@@ -166,5 +166,5 @@ pub fn log<'py>(array: &Bound<'py, PyAny>, base: Option<f64>) -> PyResult<PyArra
     let array = Operand::from_any(array)?;
     let args = LogArgs { base };
     let res = DISPATCH_TABLE.dispatch_args([array], args)?;
-    Ok(PyArray::from_core(res))
+    Ok(PyArray::new(res))
 }

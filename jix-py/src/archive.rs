@@ -116,13 +116,13 @@ pub fn read_array(
                 let mut array =
                     Array::read_from_file_with(&path, offset, len, validation).into_py_result()?;
                 apply_read_params(&mut array, &params);
-                PyArray::from_core(array.into_any())
+                PyArray::new(array.into_any())
             } else {
                 let mut array = unsafe {
                     Array::read_from_file_mmap(&path, offset, len, validation).into_py_result()?
                 };
                 apply_read_params(&mut array, &params);
-                PyArray::from_core(array.into_any())
+                PyArray::new(array.into_any())
             })
         })
     } else if path_or_reader.hasattr("read")? {
@@ -147,7 +147,7 @@ pub fn read_array(
             reader.into_inner().seek(SeekFrom::Current(-read_ahead))?;
         }
 
-        Ok(PyArray::from_core(array.into_any()))
+        Ok(PyArray::new(array.into_any()))
     } else {
         Err(PyTypeError::new_err(format!(
             "Expected a file path or a file-like object with a 'read' method, got {path_or_reader:?}"

@@ -39,7 +39,7 @@ pub fn real<'py>(array: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyArray>> {
 
     let dispatch_table =
         define_op1_table!(real, Real, dispatch = { [Complex<f32>, Complex<f64>], None });
-    Bound::new(py, PyArray::from_core(dispatch_table.dispatch1(array)?))
+    Bound::new(py, PyArray::new(dispatch_table.dispatch1(array)?))
 }
 
 define_op1!(

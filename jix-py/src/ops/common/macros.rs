@@ -82,7 +82,7 @@ macro_rules! define_op1 {
             );
             let res = dispatch_table.dispatch1(array)?;
 
-            Ok(crate::PyArray::from_core(res))
+            Ok(crate::PyArray::new(res))
         }
     };
 }
@@ -184,7 +184,7 @@ macro_rules! define_op2 {
             );
             let res = dispatch_table.dispatch2(a, b)?;
 
-            Ok(crate::PyArray::from_core(res))
+            Ok(crate::PyArray::new(res))
         }
     };
 }

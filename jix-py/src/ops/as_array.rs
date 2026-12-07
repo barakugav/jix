@@ -73,7 +73,7 @@ pub fn asarray<'py>(
 
     if let Some(np_dtype) = &np_dtype {
         let dtype = dtype_from_numpy(np_dtype)?;
-        let array = PyArray::from_core(cast_impl(py_arr.get().arr.clone(), &dtype)?);
+        let array = PyArray::new(cast_impl(py_arr.get().arr.clone(), &dtype)?);
         array.set_numpy_dtype_if_missing(np_dtype.clone());
         py_arr = Bound::new(py, array)?;
     }

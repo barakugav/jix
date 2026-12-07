@@ -155,7 +155,7 @@ pub struct PyArray {
 }
 impl PyArray {
     #[inline]
-    pub(crate) fn from_core(array: ArrayAny) -> Self {
+    pub(crate) fn new(array: ArrayAny) -> Self {
         Self {
             arr: array,
             numpy_dtype: OnceLock::new(),
@@ -742,7 +742,7 @@ impl PyArray {
         index: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyArray>> {
         let np_arr = self.numpy(py, index, None)?.0;
-        let array = PyArray::from_core(plain_from_numpy(np_arr, self.arr.dtype().clone(), None)?);
+        let array = PyArray::new(plain_from_numpy(np_arr, self.arr.dtype().clone(), None)?);
         array.set_numpy_dtype_if_missing(self.numpy_dtype(py)?);
         Bound::new(py, array)
     }
@@ -871,7 +871,7 @@ impl PyArray {
                 self.storage_str(py),
             )));
         };
-        let copy = Self::from_core(copy);
+        let copy = Self::new(copy);
         copy.set_numpy_dtype_if_missing(self.numpy_dtype(py)?);
         Bound::new(py, copy)
     }
@@ -1803,7 +1803,7 @@ pub fn compact<'py>(
         compacted.read_params_mut().set_read_size(read_size);
     }
 
-    Bound::new(py, PyArray::from_core(compacted.into_any()))
+    Bound::new(py, PyArray::new(compacted.into_any()))
 }
 
 /// The `params` dict of a Python function, parsed.

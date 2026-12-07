@@ -35,7 +35,7 @@ pub fn floor<'py>(array: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyArray>> {
     }
 
     let dispatch_table = define_op1_table!(floor, Floor, dispatch = { [f16, f32, f64], None });
-    Bound::new(py, PyArray::from_core(dispatch_table.dispatch1(array)?))
+    Bound::new(py, PyArray::new(dispatch_table.dispatch1(array)?))
 }
 
 /// Rounds each element up to the nearest integer (towards +inf).
@@ -69,7 +69,7 @@ pub fn ceil<'py>(array: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyArray>> {
     }
 
     let dispatch_table = define_op1_table!(ceil, Ceil, dispatch = { [f16, f32, f64], None });
-    Bound::new(py, PyArray::from_core(dispatch_table.dispatch1(array)?))
+    Bound::new(py, PyArray::new(dispatch_table.dispatch1(array)?))
 }
 
 /// Rounds each element to the nearest integer.
@@ -106,5 +106,5 @@ pub fn round<'py>(array: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyArray>> {
     }
 
     let dispatch_table = define_op1_table!(round, Round, dispatch = { [f16, f32, f64], None });
-    Bound::new(py, PyArray::from_core(dispatch_table.dispatch1(array)?))
+    Bound::new(py, PyArray::new(dispatch_table.dispatch1(array)?))
 }

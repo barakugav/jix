@@ -244,7 +244,7 @@ impl Operand {
     pub(crate) fn into_py_array<'py>(self, py: Python<'py>) -> PyResult<Bound<'py, PyArray>> {
         match self {
             Operand::PyArray(array) => Ok(array.into_bound(py)),
-            _ => Bound::new(py, PyArray::from_core(self.into_array()?)),
+            _ => Bound::new(py, PyArray::new(self.into_array()?)),
         }
     }
 

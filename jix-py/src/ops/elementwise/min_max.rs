@@ -188,5 +188,5 @@ pub fn clamp<'py>(
         Operand::from_any(max)?,
     ])?;
     let res = DISPATCH_TABLE.dispatch3(array, min, max)?;
-    Bound::new(py, PyArray::from_core(res))
+    Bound::new(py, PyArray::new(res))
 }

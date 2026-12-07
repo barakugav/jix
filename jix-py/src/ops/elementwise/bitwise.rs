@@ -421,7 +421,7 @@ pub fn bitwise_rotate_left<'py>(a: &Bound<'py, PyAny>, b: &Bound<'py, PyAny>) ->
             (None, Safe)
         }
     );
-    Ok(PyArray::from_core(dispatch_table.dispatch2(a, b)?))
+    Ok(PyArray::new(dispatch_table.dispatch2(a, b)?))
 }
 
 /// Element-wise bitwise right rotation.
@@ -478,7 +478,7 @@ pub fn bitwise_rotate_right<'py>(
             (None, Safe)
         }
     );
-    Ok(PyArray::from_core(dispatch_table.dispatch2(a, b)?))
+    Ok(PyArray::new(dispatch_table.dispatch2(a, b)?))
 }
 
 fn rotate_amount(b: &Bound<'_, PyAny>) -> PyResult<Operand> {
