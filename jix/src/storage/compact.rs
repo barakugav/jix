@@ -159,7 +159,7 @@ macro_rules! impl_array_storage {
 
             fn downcast_variant_ref(&self) -> Option<crate::storage::StorageVariantRef<'_>> {
                 let view = self.0.as_view().element_type_change().unwrap();
-                Some(crate::storage::StorageVariantRef::Compact(CompactView(view)))
+                Some(crate::storage::StorageVariantRef::compact(CompactView(view)))
             }
 
             type ElementTypeChange<NewET: ElementType> = $Storage<$($lt,)? NewET>;
@@ -568,7 +568,7 @@ where
         Ok(())
     }
 
-    fn as_view(&self) -> ArrayBlockTableStorageBase<View<'_>, ET>
+    pub(crate) fn as_view(&self) -> ArrayBlockTableStorageBase<View<'_>, ET>
     where
         ET: ElementType,
     {
@@ -2028,7 +2028,8 @@ mod tests {
             .unwrap();
         let a = Array::compact_ndarray_with(&nd, params).unwrap();
 
-        let view = a.storage().as_compact().unwrap();
+        let variant = a.storage().downcast_variant_ref().unwrap();
+        let view = variant.as_compact().unwrap();
         assert_eq!(view.block_shape(), &[4, 2]);
         assert!(matches!(view.compression_filters(), [Filter::BitShuffle]));
 
@@ -2097,7 +2098,8 @@ mod tests {
         let nd = ndarray::Array2::from_shape_fn((7, 9), |(i, j)| (i * 9 + j) as i32);
         let params = CompactParams::new().block_shape(&[3, 4]).unwrap();
         let a = Array::compact_ndarray_with(&nd, params).unwrap();
-        let view = Array::from_storage(a.storage.as_compact().unwrap());
+        let variant = a.storage.downcast_variant_ref().unwrap();
+        let view = Array::from_storage(variant.as_compact().unwrap());
         let b = view.clone();
         let (v_data, b_data) = (
             &view.storage.0.blocks.block_data,

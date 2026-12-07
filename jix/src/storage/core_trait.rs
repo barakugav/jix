@@ -2,7 +2,8 @@ use crate::dtype::{Dtype, Dtyped};
 use crate::error::{Result, check_dtype};
 use crate::ops::{ElementwisePipeline, OperandTyped};
 use crate::storage::{
-    ArraySpec, ArrayStorageInfo, CompactView, Index, OutBuf, PlainView, StridedBuf,
+    ArraySpec, ArrayStorageInfo, CompactView, Index, OutBuf, PlainStorageMethods, PlainView,
+    StorageGuard, StridedBuf,
 };
 use crate::{Context, ElementType, TypeDyn};
 
@@ -134,7 +135,8 @@ pub trait StorageBase: crate::util::Sealed {
     fn info(&self) -> ArrayStorageInfo<'_>;
 
     /// If this storage is one of the storages of [`StorageVariantRef`], or forwards to one
-    /// unchanged, return a borrowed view of it.
+    /// unchanged, return a borrowed view of it, which may hold a guard (e.g. a read lock) while
+    /// alive.
     #[doc(hidden)]
     #[inline(always)]
     fn downcast_variant_ref(&self) -> Option<StorageVariantRef<'_>> {
@@ -158,16 +160,6 @@ pub trait StorageBase: crate::util::Sealed {
         Self: Sized;
 }
 
-/// A borrowed view of a storage of a specific kind, see [`StorageBase::downcast_variant_ref`].
-#[doc(hidden)]
-#[non_exhaustive]
-pub enum StorageVariantRef<'a> {
-    /// A block-compressed storage.
-    Compact(CompactView<'a, TypeDyn>),
-    /// A plain (uncompressed) storage.
-    Plain(PlainView<'a, TypeDyn>),
-}
-
 /// A [`StorageBase`] whose element type is statically known.
 ///
 /// Shorthand for `StorageBase<ElementType = T>`, with `T` as the associated type `Item`.
@@ -188,62 +180,6 @@ where
 {
     type Item = T;
 }
-
-pub(crate) trait StorageExt: StorageBase {
-    #[inline(always)]
-    fn read_data_pull<'a>(
-        &'a self,
-        index: &Index<'_>,
-        context: &Context,
-    ) -> Result<StridedBuf<'a>> {
-        let mut slot = None;
-        self.read_data_pull_in(index, context, &mut slot)?;
-        Ok(slot.unwrap())
-    }
-
-    #[inline(always)]
-    fn read_data_pull_in<'s, 'a>(
-        &'a self,
-        index: &Index<'_>,
-        context: &Context,
-        slot: &'s mut Option<StridedBuf<'a>>,
-    ) -> Result<&'s mut StridedBuf<'a>> {
-        self.read_data(index, context, OutBuf::pull(slot))?;
-        Ok(slot
-            .as_mut()
-            .expect("a pull read puts its buffer in the slot"))
-    }
-
-    #[inline(always)]
-    fn read_data_push<'a>(
-        &'a self,
-        index: &Index<'_>,
-        context: &Context,
-        out: &mut StridedBuf<'a>,
-    ) -> Result<()> {
-        self.read_data(index, context, OutBuf::push(out))
-    }
-
-    /// If this storage is a compact block-compressed backend, return a borrowed view of itself.
-    #[inline]
-    fn as_compact(&self) -> Option<CompactView<'_, TypeDyn>> {
-        match self.downcast_variant_ref()? {
-            StorageVariantRef::Compact(view) => Some(view),
-            _ => None,
-        }
-    }
-
-    /// If this storage is a plain (uncompressed) backend, return a borrowed view of itself.
-    #[allow(dead_code)] // no caller outside the tests yet
-    #[inline]
-    fn as_plain(&self) -> Option<PlainView<'_, TypeDyn>> {
-        match self.downcast_variant_ref()? {
-            StorageVariantRef::Plain(view) => Some(view),
-            _ => None,
-        }
-    }
-}
-impl<S: StorageBase + ?Sized> StorageExt for S {}
 
 /// A storage whose data can be written in place.
 ///
@@ -292,4 +228,94 @@ pub trait StorageMut: StorageBase {
         spec: Option<&ArraySpec<'_>>,
         data: &mut dyn FnMut(&Index<'_>, &Context, OutBuf<'_, 'a>) -> Result<()>,
     ) -> Result<()>;
+}
+
+pub(crate) trait StorageExt: StorageBase {
+    #[inline(always)]
+    fn read_data_pull<'a>(
+        &'a self,
+        index: &Index<'_>,
+        context: &Context,
+    ) -> Result<StridedBuf<'a>> {
+        let mut slot = None;
+        self.read_data_pull_in(index, context, &mut slot)?;
+        Ok(slot.unwrap())
+    }
+
+    #[inline(always)]
+    fn read_data_pull_in<'s, 'a>(
+        &'a self,
+        index: &Index<'_>,
+        context: &Context,
+        slot: &'s mut Option<StridedBuf<'a>>,
+    ) -> Result<&'s mut StridedBuf<'a>> {
+        self.read_data(index, context, OutBuf::pull(slot))?;
+        Ok(slot
+            .as_mut()
+            .expect("a pull read puts its buffer in the slot"))
+    }
+
+    #[inline(always)]
+    fn read_data_push<'a>(
+        &'a self,
+        index: &Index<'_>,
+        context: &Context,
+        out: &mut StridedBuf<'a>,
+    ) -> Result<()> {
+        self.read_data(index, context, OutBuf::push(out))
+    }
+}
+impl<S: StorageBase + ?Sized> StorageExt for S {}
+
+/// A borrowed view of a storage of a specific kind, see [`StorageBase::downcast_variant_ref`].
+///
+/// It may hold a guard, e.g. the read lock of a
+/// [`StorageRwLock`](crate::storage::StorageRwLock) the storage is behind, so the views it lends
+/// are borrowed from it, and can't outlive it. While it is alive, don't write the array, nor read
+/// it again, on the same thread: either may deadlock.
+#[doc(hidden)]
+pub struct StorageVariantRef<'a> {
+    inner: StorageVariantRefInner<'a>,
+    // Keeps `inner` valid. Declared last, so it is dropped last
+    guard: Option<StorageGuard<'a>>,
+}
+enum StorageVariantRefInner<'a> {
+    Compact(CompactView<'a, TypeDyn>),
+    Plain(PlainView<'a, TypeDyn>),
+}
+impl<'a> StorageVariantRef<'a> {
+    pub(crate) fn plain(view: PlainView<'a, TypeDyn>) -> Self {
+        Self {
+            inner: StorageVariantRefInner::Plain(view),
+            guard: None,
+        }
+    }
+
+    pub(crate) fn compact(view: CompactView<'a, TypeDyn>) -> Self {
+        Self {
+            inner: StorageVariantRefInner::Compact(view),
+            guard: None,
+        }
+    }
+
+    pub(crate) fn with_guard(mut self, guard: StorageGuard<'a>) -> Self {
+        self.guard = Some(StorageGuard::chain(self.guard.take(), guard));
+        self
+    }
+
+    /// The view of the storage, if it is block-compressed.
+    pub fn as_compact(&self) -> Option<CompactView<'_, TypeDyn>> {
+        match &self.inner {
+            StorageVariantRefInner::Compact(view) => Some(CompactView(view.0.as_view())),
+            _ => None,
+        }
+    }
+
+    /// The view of the storage, if it is plain (uncompressed).
+    pub fn as_plain(&self) -> Option<PlainView<'_, TypeDyn>> {
+        match &self.inner {
+            StorageVariantRefInner::Plain(view) => Some(view.plain_view()),
+            _ => None,
+        }
+    }
 }

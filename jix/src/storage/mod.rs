@@ -79,6 +79,10 @@ pub use info::*;
 
 mod ptr;
 
+mod lock;
+pub(crate) use lock::StorageGuard;
+pub use lock::StorageRwLock;
+
 macro_rules! impl_array_storage_forward {
     (<$($generics:tt),* $(,)?>) => {
         crate::storage::impl_array_storage_forward!('a, T, <$($generics),*>);

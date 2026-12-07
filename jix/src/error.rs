@@ -81,6 +81,8 @@ pub enum ErrorKind {
     /// An integer element-wise operation hit a result it can't represent (e.g. division by zero,
     /// or an integer raised to a negative integer power).
     Arithmetic,
+    /// An internal failure that is not caused by the arguments (e.g. a lock poisoned by a panic).
+    InternalError,
 }
 
 impl fmt::Debug for Error {

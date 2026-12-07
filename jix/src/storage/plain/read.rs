@@ -74,7 +74,7 @@ where
     fn downcast_variant_ref(&self) -> Option<crate::storage::StorageVariantRef<'_>> {
         // Re-tagging to `TypeDyn` never fails
         let view = self.plain_view().element_type_change().unwrap();
-        Some(crate::storage::StorageVariantRef::Plain(view))
+        Some(crate::storage::StorageVariantRef::plain(view))
     }
 
     type ElementTypeChange<NewET: ElementType> = PlainBase<A, NewET>;

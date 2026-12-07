@@ -228,7 +228,7 @@ impl<S: StorageBase> Array<S> {
 mod tests {
     use ndarray::{Ix2, array};
 
-    use crate::storage::StorageExt;
+    use crate::util::StorageExtTests;
     use crate::{Array, CompactArray, IntoDimension};
 
     // -----------------------------------------------------------------------
@@ -362,13 +362,12 @@ mod tests {
     fn identity_as_compact() {
         let a = make(arange(4), [1u64, 4]).flip([0]);
         assert!(!a.is_compact());
-        assert!(a.storage().as_compact().is_some());
+        assert!(a.storage().is_compact_variant());
         assert!(
-            make(arange(4), [1u64, 4])
+            !make(arange(4), [1u64, 4])
                 .flip([1])
                 .storage()
-                .as_compact()
-                .is_none()
+                .is_compact_variant()
         );
     }
 

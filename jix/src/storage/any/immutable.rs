@@ -141,7 +141,8 @@ mod tests {
     use super::StorageAny;
     use crate::dtype::Dtyped;
     use crate::storage::any::repr::{AnyHeader, alloc_layout};
-    use crate::storage::{ArchiveValidation, Compact, CompactParams, StorageExt};
+    use crate::storage::{ArchiveValidation, Compact, CompactParams};
+    use crate::util::StorageExtTests;
     use crate::{Array, ArrayAny, StorageBase};
 
     fn small() -> Array<Compact<f32>> {
@@ -448,10 +449,11 @@ mod tests {
             a.clone().slice((.., 1..2)).to_ndarray::<Ix2>().unwrap(),
             nd.slice(s![.., 1..2])
         );
-        assert!(a.storage().as_compact().is_none());
+        assert!(!a.storage().is_compact_variant());
 
         // `as_plain` sees through the erasure and an identity slice, not through a real slice
-        let view = Array::from_storage(a.storage().as_plain().unwrap());
+        let variant = a.storage().downcast_variant_ref().unwrap();
+        let view = Array::from_storage(variant.as_plain().unwrap());
         assert_eq!(view.data_ptr(), ptr);
         assert_eq!(
             view.into_typed::<u16>()
@@ -460,23 +462,24 @@ mod tests {
                 .unwrap(),
             nd
         );
+        drop(variant);
         let full = a.clone().slice((.., 0..2));
-        assert!(full.storage().as_plain().is_some());
-        assert!(a.slice((.., 1..2)).storage().as_plain().is_none());
+        assert!(full.storage().is_plain_variant());
+        assert!(!a.slice((.., 1..2)).storage().is_plain_variant());
     }
 
     #[test]
     fn any_forwards_as_compact_and_info() {
         let a = small().into_any();
-        assert!(a.storage().as_compact().is_some());
-        assert!(a.storage().as_plain().is_none());
+        assert!(a.storage().is_compact_variant());
+        assert!(!a.storage().is_plain_variant());
         assert!(a.is_compact());
         let info = a.storage().info();
         assert_eq!(info.name(), "Any");
         assert_eq!(info.dependencies().len(), 1);
 
         let m = small().map(|x: f32| x).into_any();
-        assert!(m.storage().as_compact().is_none());
+        assert!(!m.storage().is_compact_variant());
         assert!(!m.is_compact());
     }
 

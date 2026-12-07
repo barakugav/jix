@@ -1,7 +1,7 @@
 use std::io::Cursor;
 
 use jix_core::__private::BlockShapeFixedDims;
-use jix_core::storage::{ArchiveValidation, CompactParams, ReadParams, StorageVariantRef};
+use jix_core::storage::{ArchiveValidation, CompactParams, ReadParams};
 use jix_core::{Array, StorageBase};
 use numpy::{PyArrayDescr, PyArrayDescrMethods, PyUntypedArray, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyTypeError, PyValueError};
@@ -30,31 +30,34 @@ pub(crate) fn reduce_array<'py>(
         params.set_item("read_size", read_size)?;
     }
 
-    let (kind, data) = match arr.storage().downcast_variant_ref() {
-        Some(StorageVariantRef::Compact(compact)) => {
-            params.set_item("block_shape_fixed_dims", compact.block_shape_fixed_dims())?;
+    let (fixed_dims, is_plain) = {
+        let variant = arr.storage().downcast_variant_ref();
+        let variant = variant.as_ref();
+        let compact = variant.and_then(|v| v.as_compact());
+        let fixed_dims = compact.map(|c| c.block_shape_fixed_dims().to_vec());
+        (fixed_dims, variant.is_some_and(|v| v.as_plain().is_some()))
+    };
+    let (kind, data) = if let Some(fixed_dims) = fixed_dims {
+        params.set_item("block_shape_fixed_dims", fixed_dims)?;
 
-            let mut bytes = Cursor::new(Vec::new());
-            py.detach(|| arr.write_to(&mut bytes, CompactParams::default()))
-                .into_py_result()?;
-            ("Compact", PyBytes::new(py, bytes.get_ref()).into_any())
+        let mut bytes = Cursor::new(Vec::new());
+        py.detach(|| arr.write_to(&mut bytes, CompactParams::default()))
+            .into_py_result()?;
+        ("Compact", PyBytes::new(py, bytes.get_ref()).into_any())
+    } else if is_plain {
+        // `numpy()` expands an inner shape of the dtype into trailing dims, so keep the dtype
+        let np_dtype = array.numpy_dtype(py)?;
+        if np_dtype.has_subarray() {
+            params.set_item("dtype", np_dtype)?;
         }
-        Some(StorageVariantRef::Plain(_)) => {
-            // `numpy()` expands an inner shape of the dtype into trailing dims, so keep the dtype
-            let np_dtype = array.numpy_dtype(py)?;
-            if np_dtype.has_subarray() {
-                params.set_item("dtype", np_dtype)?;
-            }
-            // TODO: `array.numpy` allocate a new numpy array, we can avoid this copy by creating
-            // a numpy array which directly views the underlying storage
-            ("Plain", array.numpy(py, None, None)?.0.into_any())
-        }
-        _ => {
-            return Err(PyTypeError::new_err(format!(
-                "Can't pickle jix array with storage `{}`, consider calling .compact() or .plain() first",
-                StorageFormatter(arr.storage()),
-            )));
-        }
+        // TODO: `array.numpy` allocate a new numpy array, we can avoid this copy by creating
+        // a numpy array which directly views the underlying storage
+        ("Plain", array.numpy(py, None, None)?.0.into_any())
+    } else {
+        return Err(PyTypeError::new_err(format!(
+            "Can't pickle jix array with storage `{}`, consider calling .compact() or .plain() first",
+            StorageFormatter(arr.storage()),
+        )));
     };
 
     let unpickle = py.import("jix")?.getattr("_unpickle_array")?;

@@ -3,9 +3,7 @@ use std::ops::Range;
 use std::sync::OnceLock;
 
 use jix_core::__private::ReadTiling;
-use jix_core::storage::{
-    Codec, CompactParams, CompactStorageMethods, Filter, StorageVariantRef, StridedBuf,
-};
+use jix_core::storage::{Codec, CompactParams, CompactStorageMethods, Filter, StridedBuf};
 use jix_core::{Array, ArrayAny, StorageBase};
 use numpy::{PyArrayDescr, PyArrayDescrMethods, PyUntypedArray, PyUntypedArrayMethods};
 use pyo3::exceptions::{
@@ -421,8 +419,8 @@ impl PyArray {
     /// ```
     #[getter]
     pub fn block_shape<'py>(&self, py: Python<'py>) -> PyResult<Option<Shape<'py>>> {
-        let Some(StorageVariantRef::Compact(storage)) = self.arr.storage().downcast_variant_ref()
-        else {
+        let variant = self.arr.storage().downcast_variant_ref();
+        let Some(storage) = variant.as_ref().and_then(|v| v.as_compact()) else {
             return Ok(None);
         };
         let block_shape = PyTuple::new(py, storage.block_shape().iter().copied())?;
@@ -845,21 +843,21 @@ impl PyArray {
     /// Copy the array. Supported for Compact and Plain arrays, otherwise raise `TypeError`.
     pub fn __copy__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, Self>> {
         let arr = &self.arr;
-        let copy = match arr.storage().downcast_variant_ref() {
-            Some(StorageVariantRef::Compact(view)) => py
-                .detach(|| Array::from_storage(view).clone_compact())
+        let variant = arr.storage().downcast_variant_ref();
+        let variant = variant.as_ref();
+        let copy = if let Some(view) = variant.and_then(|v| v.as_compact()) {
+            py.detach(|| Array::from_storage(view).clone_compact())
                 .into_py_result()?
-                .into_any(),
-            Some(StorageVariantRef::Plain(view)) => py
-                .detach(|| Array::from_storage(view).to_plain())
+                .into_any()
+        } else if let Some(view) = variant.and_then(|v| v.as_plain()) {
+            py.detach(|| Array::from_storage(view).to_plain())
                 .into_py_result()?
-                .into_any(),
-            _ => {
-                return Err(PyTypeError::new_err(format!(
-                    "Can't copy jix array with storage `{}`, consider calling .compact() or .plain() first",
-                    StorageFormatter(arr.storage()),
-                )));
-            }
+                .into_any()
+        } else {
+            return Err(PyTypeError::new_err(format!(
+                "Can't copy jix array with storage `{}`, consider calling .compact() or .plain() first",
+                StorageFormatter(arr.storage()),
+            )));
         };
         let copy = Self::from_core(copy);
         copy.set_numpy_dtype_if_missing(self.numpy_dtype(py)?);

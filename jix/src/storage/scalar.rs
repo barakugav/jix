@@ -182,7 +182,7 @@ where
             )
         };
         // Fails only for a shape with too many elements for a plain array
-        Some(StorageVariantRef::Plain(view.ok()?.into_storage()))
+        Some(StorageVariantRef::plain(view.ok()?.into_storage()))
     }
 
     crate::ops::impl_element_type_change_default!();
@@ -193,10 +193,12 @@ mod tests {
     use ndarray::array;
 
     use crate::__private::Scalar;
+    use crate::StorageBase;
     use crate::dtype::Dtyped;
     use crate::error::Result;
     use crate::storage::{Index, StorageExt};
     use crate::util::DimArray;
+    use crate::util::StorageExtTests;
     use crate::{Array, Context};
 
     pub fn plain_scalar<T>(value: T, shape: &[u64]) -> Result<Array<Scalar<T>>>
@@ -329,19 +331,21 @@ mod tests {
     #[test]
     fn scalar_is_a_broadcast_plain_view() {
         let a = Array::from_storage(Scalar::new(5i32, &[2, 3]).unwrap());
-        let view = Array::from_storage(a.storage().as_plain().unwrap());
+        let variant = a.storage().downcast_variant_ref().unwrap();
+        let view = Array::from_storage(variant.as_plain().unwrap());
         assert_eq!(view.strides(), &[0, 0]);
         let view = view.into_typed::<i32>().unwrap();
         assert_eq!(view.to_ndarray().unwrap(), array![[5, 5, 5], [5, 5, 5]]);
-        assert!(a.storage().as_compact().is_none());
+        assert!(!a.storage().is_compact_variant());
 
         let a = Array::from_storage(Scalar::new(2.5f64, &[]).unwrap());
-        let view = Array::from_storage(a.storage().as_plain().unwrap());
+        let variant = a.storage().downcast_variant_ref().unwrap();
+        let view = Array::from_storage(variant.as_plain().unwrap());
         let view = view.into_typed::<f64>().unwrap();
         assert_eq!(view.to_ndarray().unwrap(), ndarray::arr0(2.5));
 
         // Too many elements for a plain array
         let a = Array::from_storage(Scalar::new(1u8, &[1 << 40, 1 << 23]).unwrap());
-        assert!(a.storage().as_plain().is_none());
+        assert!(!a.storage().is_plain_variant());
     }
 }

@@ -163,7 +163,8 @@ mod tests {
     use ndarray::{Ix2, array};
 
     use super::StorageAnyMut;
-    use crate::storage::{Compact, Plain, StorageExt};
+    use crate::storage::{Compact, Plain};
+    use crate::util::StorageExtTests;
     use crate::{Array, StorageBase};
 
     #[test]
@@ -218,7 +219,7 @@ mod tests {
         assert_eq!(a.to_ndarray::<Ix2>().unwrap(), expected);
         a.set(&[1, 0], 7).unwrap();
         a.assign_ndarray(&[0, 0], &array![[8i32]]).unwrap();
-        assert!(a.storage().as_compact().is_some());
+        assert!(a.storage().is_compact_variant());
         assert_eq!(a.storage().info().name(), "AnyMut");
         assert_eq!(a.to_ndarray().unwrap(), array![[8i32, 10, 20], [7, 30, 40]]);
 
@@ -227,7 +228,8 @@ mod tests {
         let ptr = a.data_ptr();
         let mut a = a.into_any_mut();
         a.assign_array(&[0, 1], &src, None).unwrap();
-        let view = Array::from_storage(a.storage().as_plain().unwrap());
+        let variant = a.storage().downcast_variant_ref().unwrap();
+        let view = Array::from_storage(variant.as_plain().unwrap());
         assert_eq!(view.data_ptr(), ptr);
         assert_eq!(a.to_ndarray::<Ix2>().unwrap(), expected);
 

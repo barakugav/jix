@@ -1080,6 +1080,21 @@ where
     view.to_owned().into_dimensionality().unwrap()
 }
 
+pub(crate) trait StorageExtTests: StorageBase {
+    /// Whether [`downcast_variant_ref`](StorageBase::downcast_variant_ref) sees a compact storage.
+    fn is_compact_variant(&self) -> bool {
+        self.downcast_variant_ref()
+            .is_some_and(|v| v.as_compact().is_some())
+    }
+
+    /// Whether [`downcast_variant_ref`](StorageBase::downcast_variant_ref) sees a plain storage.
+    fn is_plain_variant(&self) -> bool {
+        self.downcast_variant_ref()
+            .is_some_and(|v| v.as_plain().is_some())
+    }
+}
+impl<S: StorageBase + ?Sized> StorageExtTests for S {}
+
 #[cfg(test)]
 mod tests {
     use proptest::strategy::ValueTree;
