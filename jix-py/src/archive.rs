@@ -47,9 +47,9 @@ use crate::util::IntoPyResult;
 ///             O(data_size) scans would add measurable overhead.
 ///         - `strict`: all checks, including the O(data_size) scans. Use it whenever the
 ///             archive's origin is untrusted or unverified.
-///     mutable: If `True`, the result can be written with `a[index] = value`. Reads and writes
-///         of a mutable array take a lock, so they cost a little more. Not supported with
-///         `mmap=True`. Defaults to `False`.
+///     mutable: If `True`, the result can be mutated with `a[index] = value`. Reads and
+///         writes of a mutable array take a lock, so they cost a little more. Not supported
+///         with `mmap=True`. Defaults to `False`.
 ///
 /// Returns:
 ///     A [`jix.Array`][jix.Array] loaded from the file.

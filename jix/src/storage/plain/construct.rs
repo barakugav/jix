@@ -376,7 +376,7 @@ impl<ET> Array<PlainViewMut<'_, ET>> {
     /// Create a [`PlainViewMut`] array from a raw pointer, shape, and byte strides, borrowing
     /// mutably from an external allocation.
     ///
-    /// Same as [`Array::plain_ndarray_ptr`], but the array can be written in place.
+    /// Same as [`Array::plain_ndarray_ptr`], but the array can be mutated in place.
     ///
     /// # Safety
     ///

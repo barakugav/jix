@@ -89,10 +89,10 @@ use crate::{Array, Context, Dim, DimDyn, DimVec, Dimension, ElementType, Storage
 /// one to the `to_buf_*` reads (e.g. [`Array::to_buf_slice`](crate::Array::to_buf_slice)) to also
 /// reuse the scratch buffers across many block reads.
 ///
-/// # Writing
+/// # Mutation
 ///
-/// A `Compact` array can be written in place, e.g. by
-/// [`Array::assign_array`](crate::Array::assign_array): each block the write touches is encoded
+/// A `Compact` array can be mutated in place, e.g. by
+/// [`Array::assign_array`](crate::Array::assign_array): each block the mutation touches is encoded
 /// again with the codec and filters of the array.
 pub struct Compact<ET>(pub(crate) ArrayBlockTableStorageBase<crate::storage::block::Owned, ET>);
 

@@ -133,7 +133,7 @@ impl PlainDataView<'_> {
 unsafe impl PlainData for PlainDataView<'_> {}
 
 /// A marker for data borrowed mutably for the lifetime `'a`: a
-/// [`PlainBase`](crate::storage::PlainBase) storage holding it can be written in place.
+/// [`PlainBase`](crate::storage::PlainBase) storage holding it can be mutated in place.
 pub struct PlainDataViewMut<'a>(PhantomData<&'a mut ()>);
 impl PlainDataViewMut<'_> {
     /// Create the marker. It keeps nothing alive: the caller of

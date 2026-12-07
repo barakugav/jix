@@ -181,10 +181,10 @@ where
     type Item = T;
 }
 
-/// A storage whose data can be written in place.
+/// A storage whose data can be mutated in place.
 ///
-/// The write methods of [`Array`](crate::Array) (e.g. [`assign_array`](crate::Array::assign_array))
-/// are implemented using this trait.
+/// The mutation methods of [`Array`](crate::Array) (e.g.
+/// [`assign_array`](crate::Array::assign_array)) are implemented using this trait.
 pub trait StorageMut: StorageBase {
     /// Write to the region `index` of the array from the source `data`.
     ///

@@ -16,10 +16,20 @@
 //! views into a contiguous or strided in-memory buffer, so uncompressed data can be combined with
 //! compact arrays.
 //!
+//! [`StorageAny`] and [`StorageAnyMut`] erase the type of the storage they hold, so arrays of
+//! different storages can share one type.
+//!
 //! Operations on `Array` produce lazy views whose storage wraps the original and applies
 //! the transformation at read time. These are defined in [`jix::ops`](crate::ops) and include shape
 //! operations (`Reshape`, `Slice`, `PermuteDims`, `Broadcast`, ...), element-wise operations
 //! (`Neg`, `Add`, `Exp`, `Cast`, ...), reductions (`Sum`, `Mean`, ...), etc.
+//!
+//! # Mutable storages
+//!
+//! A storage that implements [`StorageMut`] can be mutated in place, through the mutation methods
+//! of [`Array`](crate::Array) such as [`assign_array`](crate::Array::assign_array): [`Compact`],
+//! [`Plain`], [`PlainViewMut`] and [`StorageAnyMut`]. [`StorageRwLock`] puts a mutable storage
+//! behind a read-write lock, so it can be shared, e.g. in an `Arc`, and still be mutated.
 //!
 //! # Element types
 //!

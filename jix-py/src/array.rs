@@ -71,6 +71,24 @@ use crate::util::{
 /// a[..., -1]          # last column of any-rank array
 /// ```
 ///
+/// # Mutating arrays
+///
+/// Arrays are immutable by default. Pass `mutable=True` to [`jix.compact()`][jix.compact],
+/// [`.plain()`][jix.Array.plain] or [`jix.read_array()`][jix.read_array] to create one that can
+/// be mutated in place with `a[index] = value`:
+///
+/// ```python
+/// a = jix.compact(np.zeros((4, 4), dtype=np.float32), mutable=True)
+/// a[0] = 1.0                                   # a row, from a scalar
+/// a[1:3, 2:] = np.ones((2, 2), dtype=np.float32)
+/// a[3] = jix.compact(np.arange(4, dtype=np.float32)) * 2  # a lazy view, computed while written
+/// ```
+///
+/// Mutating a compact array decompresses and re-compresses only the blocks the region touches.
+/// Lazy views of a mutable array, such as `a + 1`, read its current data, so they see later
+/// mutations. A mutable array uses a lock internally to sync reads and writes, so it has some
+/// additional overhead.
+///
 /// # Operations
 ///
 /// Operations return a new `Array` that wraps the input and records the transformation.
@@ -151,7 +169,9 @@ use crate::util::{
 /// byte buffer. The primary concrete storage is a heap-allocated block-compressed backend; a
 /// memory-mapped variant is also available. Every operation constructs a new storage that wraps the
 /// input(s) and applies its transformation on each read request. Reads release the GIL while
-/// decompressing, so Python threads can run concurrently.
+/// decompressing, so Python threads can run concurrently. A mutable array keeps its storage
+/// behind a read-write lock, and this capability must be opt in explicitly during construction,
+/// as it adds an additional overhead for every data access.
 #[pyclass(name = "Array", module = "jix", frozen)]
 pub struct PyArray {
     /// The array.
@@ -754,7 +774,7 @@ impl PyArray {
     /// [`compact()`][jix.Array.compact] instead to compress the intermediate (e.g. it is large).
     ///
     /// Args:
-    ///     mutable: If `True`, the result can be written with `a[index] = value`. Reads and
+    ///     mutable: If `True`, the result can be mutated with `a[index] = value`. Reads and
     ///         writes of a mutable array take a lock, so they cost a little more. Defaults to
     ///         `False`.
     ///
@@ -859,13 +879,13 @@ impl PyArray {
         })
     }
 
-    /// Whether the array can be written with `a[index] = value`.
+    /// Whether the array can be mutated with `a[index] = value`.
     ///
-    /// Arrays that can be written guard their data behind a lock, which adds overhead to
-    /// every read and write operation. This capability must be opt in explicitly during
-    /// construction (see [`jix.compact()`][jix.compact] for example).
-    /// Lazy views of a mutable array, such as `a + 1`, are not mutable, but see the views are live
-    /// so they see writes to the underlying array.
+    /// Mutable arrays guard their data behind a lock, which adds overhead to every read and
+    /// write. This capability must be opted in explicitly during construction (see
+    /// [`jix.compact()`][jix.compact] for example).
+    /// Lazy views of a mutable array, such as `a + 1`, are not mutable, but they are live, so they
+    /// see mutations of the underlying array.
     #[getter]
     pub fn mutable(&self) -> bool {
         self.as_mutable().is_some()
@@ -1861,8 +1881,9 @@ impl PyArray {
 ///             Filters improve the compression ratio for typed numeric data: `"byte-shuffle"`
 ///             groups bytes by significance (e.g. all high bytes together, then all low bytes);
 ///             `"bit-shuffle"` groups bits across elements. Defaults to `["byte-shuffle"]`.
-///     mutable: If `True`, the result can be written with `a[index] = value`. Reads and writes
-///         of a mutable array take a lock, so they cost a little more. Defaults to `False`.
+///     mutable: If `True`, the result can be mutated with `a[index] = value`. Reads and
+///         writes of a mutable array take a lock, so they cost a little more. Defaults to
+///         `False`.
 ///
 /// Returns:
 ///     A new compact [`jix.Array`][jix.Array] with all data compressed into blocks.
