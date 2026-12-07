@@ -57,7 +57,7 @@ pub(crate) fn shares_storage_impl(a: &dyn StorageBase, b: &dyn StorageBase) -> b
     .is_some()
 }
 
-/// Visits `storage` and the storages it depends on, until `f` returns true
+/// Visits `storage` and the storages it depends on
 fn visit_storages<T>(
     storage: &dyn StorageBase,
     f: &mut dyn FnMut(&dyn StorageBase) -> ControlFlow<T>,
@@ -68,6 +68,7 @@ fn visit_storages_impl<T>(
     storage: &dyn StorageBase,
     f: &mut dyn FnMut(&dyn StorageBase) -> ControlFlow<T>,
 ) -> ControlFlow<T> {
+    #[allow(clippy::collapsible_if)]
     if std::mem::size_of_val(storage) != 0 {
         if let ControlFlow::Break(val) = f(storage) {
             return ControlFlow::Break(val);

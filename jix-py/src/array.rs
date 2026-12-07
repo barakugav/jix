@@ -303,7 +303,6 @@ impl PyArray {
         if let Some(dtype) = self.numpy_dtype.get() {
             return Ok(dtype.bind(py).clone());
         }
-        // not get_or_init: calling into Python while blocking other threads on the lock can deadlock
         let dtype = dtype_to_numpy(py, self.arr.dtype())?;
         self.set_numpy_dtype_if_missing(dtype.clone());
         Ok(dtype)
