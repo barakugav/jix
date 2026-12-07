@@ -370,7 +370,7 @@ macro_rules! define_swapped_cmp {
             }
         }
 
-        impl<S1, S2> crate::storage::ArrayStorageImpl for $Op<S1, S2> {}
+        impl<S1, S2> crate::util::Sealed for $Op<S1, S2> {}
         impl<S1, S2> StorageBase for $Op<S1, S2>
         where
             S1: Storage,
@@ -665,7 +665,7 @@ where
         Self::new(a.into_storage(), b.into_storage(), rtol, atol).map(Array::from_storage)
     }
 }
-impl<S1, S2> crate::storage::ArrayStorageImpl for ApproxEq<S1, S2>
+impl<S1, S2> crate::util::Sealed for ApproxEq<S1, S2>
 where
     S1: Storage<Item: crate::scalar::ApproxEq>,
     S2: Storage<Item = S1::Item>,

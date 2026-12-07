@@ -67,7 +67,7 @@ impl<T> Scalar<T> {
     }
 }
 
-impl<T> crate::storage::ArrayStorageImpl for Scalar<T> {}
+impl<T> crate::util::Sealed for Scalar<T> {}
 impl<T> StorageBase for Scalar<T>
 where
     T: Dtyped,

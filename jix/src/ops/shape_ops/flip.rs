@@ -83,7 +83,7 @@ impl<S: StorageBase> Flip<S> {
     }
 }
 
-impl<S: StorageBase> crate::storage::ArrayStorageImpl for Flip<S> {}
+impl<S: StorageBase> crate::util::Sealed for Flip<S> {}
 impl<S: StorageBase> StorageBase for Flip<S> {
     type ElementType = S::ElementType;
 

@@ -117,7 +117,7 @@ where
     const PREFER_TREE_MERGE: bool = true;
     const NEEDS_INDICES: bool = false;
 }
-impl<S, F> crate::storage::ArrayStorageImpl for Reduce<S, F>
+impl<S, F> crate::util::Sealed for Reduce<S, F>
 where
     S: Storage,
     F: Fn(S::Item, S::Item) -> S::Item,
@@ -279,7 +279,7 @@ where
     const PREFER_TREE_MERGE: bool = true;
     const NEEDS_INDICES: bool = false;
 }
-impl<S, B, F> crate::storage::ArrayStorageImpl for Fold<S, B, F> {}
+impl<S, B, F> crate::util::Sealed for Fold<S, B, F> {}
 impl<S, B, F> StorageBase for Fold<S, B, F>
 where
     S: Storage,

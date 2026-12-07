@@ -111,7 +111,7 @@ impl<ET> Clone for StorageAny<ET> {
 unsafe impl<ET: Send> Send for StorageAny<ET> {}
 unsafe impl<ET: Sync> Sync for StorageAny<ET> {}
 
-impl<ET> crate::storage::ArrayStorageImpl for StorageAny<ET> {}
+impl<ET> crate::util::Sealed for StorageAny<ET> {}
 impl<ET: ElementType> StorageBase for StorageAny<ET> {
     type ElementType = ET;
 

@@ -332,7 +332,7 @@ where
         Ok(())
     }
 }
-impl<SC, SX, SY> crate::storage::ArrayStorageImpl for Select<SC, SX, SY> {}
+impl<SC, SX, SY> crate::util::Sealed for Select<SC, SX, SY> {}
 impl<SC, SX, SY> StorageBase for Select<SC, SX, SY>
 where
     SC: Storage<Item = bool8>,

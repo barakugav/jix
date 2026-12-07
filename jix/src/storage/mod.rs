@@ -38,8 +38,8 @@
 //! type and regain compile-time tracking.
 
 mod core_trait;
+pub(crate) use core_trait::ArrayStorageExt;
 pub use core_trait::StorageVariantRef; // StorageVariantRef is doc(hidden), keep in a separate `pub use`
-pub(crate) use core_trait::{ArrayStorageExt, ArrayStorageImpl};
 pub use core_trait::{Storage, StorageBase, StorageMut};
 
 mod compact;

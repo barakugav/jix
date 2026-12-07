@@ -26,7 +26,6 @@ pub trait PlainStorageMethods: StorageBase + crate::util::Sealed {
     where
         Self: Sized;
 }
-impl<A: PlainData, ET: ElementType> crate::util::Sealed for PlainBase<A, ET> {}
 impl<A: PlainData, ET: ElementType> PlainStorageMethods for PlainBase<A, ET> {
     #[inline]
     fn data_ptr(&self) -> *const u8 {

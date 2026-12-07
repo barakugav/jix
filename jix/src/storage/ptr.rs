@@ -5,8 +5,7 @@ use crate::dtype::{Dtype, Dtyped};
 use crate::error::Result;
 use crate::ops::ElementwisePipeline;
 use crate::storage::{
-    ArraySpec, ArrayStorageImpl, ArrayStorageInfo, Index, OutBuf, StorageBase, StorageMut,
-    StorageVariantRef,
+    ArraySpec, ArrayStorageInfo, Index, OutBuf, StorageBase, StorageMut, StorageVariantRef,
 };
 use crate::{Context, ElementType, TypeDyn};
 
@@ -17,7 +16,6 @@ macro_rules! impl_array_storage_smart_ptr {
         });
     };
     (<$($gen:tt),*>, $Ptr:ty, { $($change_items:tt)* }) => {
-        impl<$($gen),*> ArrayStorageImpl for $Ptr where S: StorageBase {}
         impl<$($gen),*> StorageBase for $Ptr where S: StorageBase {
             type ElementType = S::ElementType;
 
@@ -87,7 +85,6 @@ impl_array_storage_smart_ptr!(<S>, Box<S>, {
 impl_array_storage_smart_ptr!(<S>, Rc<S>);
 impl_array_storage_smart_ptr!(<S>, Arc<S>);
 
-impl ArrayStorageImpl for &dyn StorageBase {}
 impl StorageBase for &dyn StorageBase {
     type ElementType = TypeDyn;
 

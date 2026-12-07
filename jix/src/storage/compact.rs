@@ -122,7 +122,7 @@ pub struct CompactView<'a, ET>(
 pub struct CompactMmap<ET>(pub(crate) ArrayBlockTableStorageBase<crate::storage::block::Mmap, ET>);
 macro_rules! impl_array_storage {
     ($Storage:ident < $($lt:lifetime,)? ET >) => {
-        impl<$($lt,)? ET> crate::storage::ArrayStorageImpl for $Storage<$($lt,)? ET> {}
+        impl<$($lt,)? ET> crate::util::Sealed for $Storage<$($lt,)? ET> {}
         impl<$($lt,)? ET> StorageBase for $Storage<$($lt,)? ET>
         where
             ET: crate::ElementType,
@@ -658,7 +658,6 @@ pub trait CompactStorageMethods: StorageBase + crate::util::Sealed {
 }
 macro_rules! impl_compact_storage_methods {
     ([$($gen:tt)*] $S:ty) => {
-        impl<$($gen)*> crate::util::Sealed for $S {}
         impl<$($gen)*> crate::storage::CompactStorageMethods for $S {
             #[inline]
             fn block_shape(&self) -> &[crate::storage::BlockSize] {

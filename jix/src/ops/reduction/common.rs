@@ -251,7 +251,7 @@ impl<S: StorageBase, K> ReductionOp<S, K> {
     }
 }
 
-impl<S, K> crate::storage::ArrayStorageImpl for ReductionOp<S, K>
+impl<S, K> crate::util::Sealed for ReductionOp<S, K>
 where
     S: Storage,
     K: ReductionOpKernel<S::Item, Output: Dtyped>,
@@ -1354,7 +1354,7 @@ macro_rules! define_reduction_op {
             }
         }
 
-        impl<S> crate::storage::ArrayStorageImpl for $Op<S>
+        impl<S> crate::util::Sealed for $Op<S>
         where
             $($where_)+
         {
@@ -1402,7 +1402,7 @@ macro_rules! define_reduction_op {
             }
         }
 
-        impl<S> crate::storage::ArrayStorageImpl for $Op<S>
+        impl<S> crate::util::Sealed for $Op<S>
         where
             $($where_)+
         {

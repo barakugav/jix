@@ -9,7 +9,7 @@ use crate::storage::{
 };
 use crate::{Context, ElementType, StorageBase};
 
-impl<A: PlainData, ET> crate::storage::ArrayStorageImpl for PlainBase<A, ET> {}
+impl<A: PlainData, ET> crate::util::Sealed for PlainBase<A, ET> {}
 impl<A, ET> StorageBase for PlainBase<A, ET>
 where
     A: PlainData,

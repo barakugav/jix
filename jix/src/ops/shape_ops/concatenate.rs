@@ -184,7 +184,7 @@ where
         Self::new(arrays, dim).map(Array::from_storage)
     }
 }
-impl<ArraysT> crate::storage::ArrayStorageImpl for Concatenate<ArraysT> where
+impl<ArraysT> crate::util::Sealed for Concatenate<ArraysT> where
     ArraysT: ArraySequence + ArraySequenceElementType
 {
 }

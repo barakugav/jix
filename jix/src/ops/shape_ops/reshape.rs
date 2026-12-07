@@ -156,7 +156,7 @@ impl<S> Reshape<S> {
         Self::new(array.into_storage(), shape).map(Array::from_storage)
     }
 }
-impl<S> crate::storage::ArrayStorageImpl for Reshape<S> {}
+impl<S> crate::util::Sealed for Reshape<S> {}
 impl<S> StorageBase for Reshape<S>
 where
     S: StorageBase,

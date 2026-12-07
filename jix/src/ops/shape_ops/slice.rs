@@ -127,7 +127,7 @@ impl<S: StorageBase> Slice<S> {
     }
 }
 
-impl<S: StorageBase> crate::storage::ArrayStorageImpl for Slice<S> {}
+impl<S: StorageBase> crate::util::Sealed for Slice<S> {}
 impl<S: StorageBase> StorageBase for Slice<S> {
     type ElementType = S::ElementType;
 

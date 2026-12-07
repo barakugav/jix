@@ -121,7 +121,7 @@ impl<S: StorageBase> Tile<S> {
     }
 }
 
-impl<S: StorageBase> crate::storage::ArrayStorageImpl for Tile<S> {}
+impl<S: StorageBase> crate::util::Sealed for Tile<S> {}
 impl<S: StorageBase> StorageBase for Tile<S> {
     type ElementType = S::ElementType;
 

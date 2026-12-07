@@ -56,7 +56,7 @@ where
         Self::new(array.into_storage()).map(Array::from_storage)
     }
 }
-impl<S, T> crate::storage::ArrayStorageImpl for Real<S, T> {}
+impl<S, T> crate::util::Sealed for Real<S, T> {}
 impl<S, T> StorageBase for Real<S, T>
 where
     S: Storage<Item = Complex<T>>,
@@ -128,7 +128,7 @@ where
         Self::new(array.into_storage()).map(Array::from_storage)
     }
 }
-impl<S, T> crate::storage::ArrayStorageImpl for Imaginary<S, T> {}
+impl<S, T> crate::util::Sealed for Imaginary<S, T> {}
 impl<S, T> StorageBase for Imaginary<S, T>
 where
     S: Storage<Item = Complex<T>>,

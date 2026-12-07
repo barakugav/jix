@@ -159,7 +159,7 @@ where
         Self::new(arrays, dim).map(Array::from_storage)
     }
 }
-impl<ArraysT> crate::storage::ArrayStorageImpl for Stack<ArraysT> where
+impl<ArraysT> crate::util::Sealed for Stack<ArraysT> where
     ArraysT: ArraySequence + ArraySequenceElementType
 {
 }

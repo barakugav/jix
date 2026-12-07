@@ -75,7 +75,7 @@ where
         Self::new(array.into_storage(), dtype).map(Array::from_storage)
     }
 }
-impl<S, ET> crate::storage::ArrayStorageImpl for Transmute<S, ET> {}
+impl<S, ET> crate::util::Sealed for Transmute<S, ET> {}
 impl<S, ET> StorageBase for Transmute<S, ET>
 where
     S: StorageBase,

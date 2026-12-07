@@ -103,7 +103,7 @@ impl<ET> Drop for StorageAnyMut<ET> {
 unsafe impl<ET: Send> Send for StorageAnyMut<ET> {}
 unsafe impl<ET: Sync> Sync for StorageAnyMut<ET> {}
 
-impl<ET> crate::storage::ArrayStorageImpl for StorageAnyMut<ET> {}
+impl<ET> crate::util::Sealed for StorageAnyMut<ET> {}
 impl<ET: ElementType> StorageBase for StorageAnyMut<ET> {
     type ElementType = ET;
 

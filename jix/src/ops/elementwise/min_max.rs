@@ -253,7 +253,7 @@ where
         Self::new(a.into_storage(), min.into_storage(), max.into_storage()).map(Array::from_storage)
     }
 }
-impl<S, SMin, SMax> crate::storage::ArrayStorageImpl for Clamp<S, SMin, SMax> {}
+impl<S, SMin, SMax> crate::util::Sealed for Clamp<S, SMin, SMax> {}
 impl<S, SMin, SMax> StorageBase for Clamp<S, SMin, SMax>
 where
     S: Storage,

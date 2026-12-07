@@ -87,7 +87,7 @@ uv pip install -r scripts/dev_requirements.txt   # maturin, pytest, pytest-xdist
 ### `Array<S: StorageBase>` - the generic core
 
 `StorageBase` (`jix/src/storage/core_trait.rs`, sealed: every impl also needs an empty
-`impl crate::storage::ArrayStorageImpl for X {}` marker) exposes exactly three things: `shape()`, `dtype()`,
+`impl crate::util::Sealed for X {}` marker) exposes exactly three things: `shape()`, `dtype()`,
 and `read_data(index, ctx, out)` which reads a rectangular sub-region (an `Index`: a start and a
 size per dimension) as a `StridedBuf` - a block of bytes plus one byte stride per dimension
 (`jix/src/storage/buf.rs`). **Everything** - arithmetic, slicing, reductions, serialization - is

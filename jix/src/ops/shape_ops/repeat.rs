@@ -104,7 +104,7 @@ impl<S: StorageBase> Repeat<S> {
     }
 }
 
-impl<S: StorageBase> crate::storage::ArrayStorageImpl for Repeat<S> {}
+impl<S: StorageBase> crate::util::Sealed for Repeat<S> {}
 impl<S: StorageBase> StorageBase for Repeat<S> {
     type ElementType = S::ElementType;
 

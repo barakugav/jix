@@ -79,7 +79,7 @@ impl<S: StorageBase> Roll<S> {
     }
 }
 
-impl<S: StorageBase> crate::storage::ArrayStorageImpl for Roll<S> {}
+impl<S: StorageBase> crate::util::Sealed for Roll<S> {}
 impl<S: StorageBase> StorageBase for Roll<S> {
     type ElementType = S::ElementType;
 

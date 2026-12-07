@@ -118,7 +118,7 @@ where
     }
 }
 
-impl<S: StorageBase> crate::storage::ArrayStorageImpl for Broadcast<S> {}
+impl<S: StorageBase> crate::util::Sealed for Broadcast<S> {}
 impl<S: StorageBase> StorageBase for Broadcast<S> {
     type ElementType = S::ElementType;
 
