@@ -13,7 +13,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyAnyMethods, PyComplex, PyDict, PyFloat, PyInt, PyString, PyTuple};
 
 use crate::dtype::dtype_to_numpy;
-use crate::ops::{RoundingMode, plain_from_numpy};
+use crate::ops::RoundingMode;
 use crate::type_hint::{
     Dim, ItemOrTuple, NumpyArray, NumpyDtype, Shape, ShapeLen, ValueOrUnimplemented,
 };
@@ -707,11 +707,7 @@ impl PyArray {
         self.numpy(py, None, None)?.call_method0("item")
     }
 
-    /// Read the array (or a sub-region of it) into a new plain (uncompressed) jix array.
-    ///
-    /// Equivalent to `jix.asarray(self.numpy(index))`, a view over a freshly allocated buffer,
-    /// except that a dtype with an inner shape stays the dtype, while NumPy expands it into
-    /// trailing dims.
+    /// Read the array into a new plain (uncompressed) jix array.
     ///
     /// Like [`compact()`][jix.Array.compact], `plain()` breaks the lazy operation chain - or a
     /// shape view such as the output of [`reshape()`][jix.Array.reshape] - so that later reads use
@@ -724,13 +720,8 @@ impl PyArray {
     /// `a / a.std(dim=1, keepdim=True).plain()` computes it once. Use
     /// [`compact()`][jix.Array.compact] instead to compress the intermediate (e.g. it is large).
     ///
-    /// Args:
-    ///     index: See `numpy()` for accepted index types and behavior.
-    ///
     /// Returns:
-    ///     A plain [`jix.Array`][jix.Array] with the same dtype as `self` and shape determined by
-    ///         the `index` argument (or `self.shape` when no index is supplied). See `numpy()` for
-    ///         details.
+    ///     A plain [`jix.Array`][jix.Array] with the same shape and dtype as `self`.
     ///
     /// ```python
     /// import jix
@@ -741,15 +732,10 @@ impl PyArray {
     /// normalized = a / a.std(dim=1, keepdim=True).plain()
     /// # normalized == [[1.0, 3.0], [2.0, 4.0]]
     /// ```
-    #[pyo3(signature = (index=None))]
-    #[inline]
-    pub fn plain<'py>(
-        &self,
-        py: Python<'py>,
-        index: Option<&Bound<'py, PyAny>>,
-    ) -> PyResult<Bound<'py, PyArray>> {
-        let np_arr = self.numpy(py, index, None)?.0;
-        let array = PyArray::new(plain_from_numpy(np_arr, self.arr.dtype().clone(), None)?);
+    pub fn plain<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray>> {
+        let arr = &self.arr;
+        let plain = py.detach(|| arr.to_plain()).into_py_result()?;
+        let array = Self::new(plain.into_any());
         array.copy_numpy_dtype_from(py, self);
         Bound::new(py, array)
     }

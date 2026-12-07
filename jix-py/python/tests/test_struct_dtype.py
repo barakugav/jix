@@ -194,7 +194,7 @@ def test_sub_array_field_plain_keeps_the_dtype():
     p = f.plain()
     assert (p.shape, p.dtype) == (f.shape, f.dtype)
     np.testing.assert_array_equal(p.numpy(), a["a"])
-    p = f.plain(1)
+    p = f.slice(1).plain()
     assert (p.shape, p.dtype) == ((2,), f.dtype)
     np.testing.assert_array_equal(p.numpy(), a["a"][1])
     # 8 array dims, the most jix supports, plus the inner dim.
@@ -213,7 +213,7 @@ def test_sub_array_field_plain_of_non_c_order_read():
     p = f.plain()
     assert (p.shape, p.dtype) == (f.shape, f.dtype)
     np.testing.assert_array_equal(p.numpy(), a["a"].transpose(1, 0, 2, 3))
-    np.testing.assert_array_equal(f.plain((slice(1, 3), 2)).numpy(), a["a"][2, 1:3])
+    np.testing.assert_array_equal(f.slice((slice(1, 3), 2)).plain().numpy(), a["a"][2, 1:3])
 
 
 def test_numpy_dtype_import_hook_can_use_the_array():
