@@ -177,7 +177,7 @@ macro_rules! define_op2_scalar {
                 crate::ops::elementwise::op2_scalar::ScalarKernel<$Kernel, T, Side>,
             >,
         );
-        impl<S, T, Side> crate::storage::ArrayStorageImpl for $ScalarOp<S, T, Side> {}
+        impl<S, T, Side> crate::util::Sealed for $ScalarOp<S, T, Side> {}
         impl<S, T> $ScalarOp<S, T, crate::ops::Rhs>
         where
             S: crate::Storage,

@@ -86,10 +86,9 @@ impl<S1, S2, K> Op2<S1, S2, K> {
                 read_layout_order,
                 encoder_params,
             );
-            spec.flags = spec.flags.with_read_tiling(ReadTiling::fused([
-                a_spec.read_tiling(),
-                b_spec.read_tiling(),
-            ]));
+            spec.flags = spec
+                .flags
+                .with_read_tiling(ReadTiling::fused_specs(&[&a_spec, &b_spec]));
             spec.add_cache_ids_from([&a_spec, &b_spec]);
             spec.add_cache_id(cache_id);
             Ok((cache_id, spec))
@@ -116,7 +115,7 @@ impl<S1, S2, K> Op2<S1, S2, K> {
     }
 }
 
-impl<S1, S2, K> crate::storage::ArrayStorageImpl for Op2<S1, S2, K> {}
+impl<S1, S2, K> crate::util::Sealed for Op2<S1, S2, K> {}
 impl<S1, S2, K> StorageBase for Op2<S1, S2, K>
 where
     S1: Storage,
@@ -294,7 +293,7 @@ macro_rules! define_op2 {
                 Self::new(a.into_storage(), b.into_storage()).map(crate::Array::from_storage)
             }
         }
-        impl<S1, S2> crate::storage::ArrayStorageImpl for $Op<S1, S2> {}
+        impl<S1, S2> crate::util::Sealed for $Op<S1, S2> {}
         impl<S1, S2> StorageBase for $Op<S1, S2>
         where
             S1: crate::Storage,

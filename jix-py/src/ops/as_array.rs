@@ -73,11 +73,9 @@ pub fn asarray<'py>(
 
     if let Some(np_dtype) = &np_dtype {
         let dtype = dtype_from_numpy(np_dtype)?;
-        let array = cast_impl(py_arr.get().arr.clone(), &dtype)?;
-        py_arr = Bound::new(
-            py,
-            PyArray::from_core_with_np_dtype(array, np_dtype.clone().unbind()),
-        )?;
+        let array = PyArray::from_core(cast_impl(py_arr.get().arr.clone(), &dtype)?);
+        array.set_numpy_dtype_if_missing(np_dtype.clone());
+        py_arr = Bound::new(py, array)?;
     }
 
     Ok(py_arr)
@@ -90,5 +88,5 @@ pub(crate) fn asarray_simple<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'
 
 #[inline]
 pub(crate) fn any_to_core_array<'py>(value: &Bound<'py, PyAny>) -> PyResult<ArrayAny> {
-    Ok(asarray_simple(value)?.get().to_core())
+    Ok(asarray_simple(value)?.get().arr.clone())
 }

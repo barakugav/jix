@@ -4,12 +4,12 @@ use crate::dtype::Dtype;
 use crate::element_type::check_element_type;
 use crate::error::Result;
 use crate::storage::{
-    ArraySpec, ArrayStorageInfo, ElementType, Index, OutBuf, OutBufInner, PlainBase, PlainData,
+    ArraySpec, ArrayStorageInfo, Index, OutBuf, OutBufInner, PlainBase, PlainData,
     PlainStorageMethods, StridedBuf, check_out_buf, write_out_buf_slot,
 };
-use crate::{Context, StorageBase};
+use crate::{Context, ElementType, StorageBase};
 
-impl<A: PlainData, ET> crate::storage::ArrayStorageImpl for PlainBase<A, ET> {}
+impl<A: PlainData, ET> crate::util::Sealed for PlainBase<A, ET> {}
 impl<A, ET> StorageBase for PlainBase<A, ET>
 where
     A: PlainData,
@@ -98,8 +98,8 @@ mod tests {
     use ndarray::{ArrayD, Ix3, array, s};
 
     use crate::scalar::bool8;
-    use crate::storage::{Plain, TypeDyn};
-    use crate::{Array, Context};
+    use crate::storage::Plain;
+    use crate::{Array, Context, TypeDyn};
 
     /// Reading an empty region whose start sits at the end of a dim must not compute an
     /// out-of-bounds pointer, even though the resulting slice is empty.

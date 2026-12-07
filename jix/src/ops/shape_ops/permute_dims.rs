@@ -116,7 +116,7 @@ impl<S: StorageBase> PermuteDims<S> {
     }
 }
 
-impl<S: StorageBase> crate::storage::ArrayStorageImpl for PermuteDims<S> {}
+impl<S: StorageBase> crate::util::Sealed for PermuteDims<S> {}
 impl<S: StorageBase> StorageBase for PermuteDims<S> {
     type ElementType = S::ElementType;
 

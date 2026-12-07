@@ -138,9 +138,9 @@ where
             read_layout_order,
             encoder_params,
         );
-        spec.flags = spec.flags.with_read_tiling(ReadTiling::pushed_pieces(
-            specs.iter().map(|sp| sp.read_tiling()),
-        ));
+        spec.flags = spec
+            .flags
+            .with_read_tiling(ReadTiling::pushed_pieces_specs(&specs));
         spec.add_cache_ids_from(specs.as_slice());
         let cache_scope = spec.with_cache_scope();
 
@@ -159,7 +159,7 @@ where
         Self::new(arrays, dim).map(Array::from_storage)
     }
 }
-impl<ArraysT> crate::storage::ArrayStorageImpl for Stack<ArraysT> where
+impl<ArraysT> crate::util::Sealed for Stack<ArraysT> where
     ArraysT: ArraySequence + ArraySequenceElementType
 {
 }
@@ -223,12 +223,7 @@ where
         }
 
         let output_shape = index.size();
-        let out = out.materialize(
-            context,
-            output_shape,
-            dtype,
-            self.spec().read_layout_order(),
-        );
+        let out = out.materialize(context, output_shape, dtype, &self.spec.read_layout_order);
         debug_assert!(!output_shape.contains(&0));
         let itemsize = dtype.itemsize() as usize;
         let arr_size_bytes = arr_size.as_ref().iter().product::<usize>() * itemsize;

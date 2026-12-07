@@ -155,7 +155,7 @@ where
     }
 }
 
-impl<S> crate::storage::ArrayStorageImpl for RemoveDim<S> {}
+impl<S> crate::util::Sealed for RemoveDim<S> {}
 impl<S> StorageBase for RemoveDim<S>
 where
     S: StorageBase,

@@ -66,7 +66,7 @@ where
         Self::new(array.into_storage()).map(Array::from_storage)
     }
 }
-impl<S, ET> crate::storage::ArrayStorageImpl for IntoType<S, ET>
+impl<S, ET> crate::util::Sealed for IntoType<S, ET>
 where
     S: StorageBase,
     ET: ElementType,

@@ -33,11 +33,11 @@ pub(crate) use bitmap::*;
 mod sealed {
     pub trait Sealed {}
 
-    impl<S: Sealed> Sealed for &S {}
-    impl<S: Sealed> Sealed for &mut S {}
-    impl<S: Sealed> Sealed for Box<S> {}
-    impl<S: Sealed> Sealed for std::rc::Rc<S> {}
-    impl<S: Sealed> Sealed for std::sync::Arc<S> {}
+    impl<S: Sealed + ?Sized> Sealed for &S {}
+    impl<S: Sealed + ?Sized> Sealed for &mut S {}
+    impl<S: Sealed + ?Sized> Sealed for Box<S> {}
+    impl<S: Sealed + ?Sized> Sealed for std::rc::Rc<S> {}
+    impl<S: Sealed + ?Sized> Sealed for std::sync::Arc<S> {}
 }
 pub(crate) use sealed::Sealed;
 

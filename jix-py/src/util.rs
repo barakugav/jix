@@ -68,7 +68,7 @@ pub(crate) trait IntoAnyDyn {
 }
 impl<S> IntoAnyDyn for Array<S>
 where
-    S: StorageBase + std::any::Any + Send + Sync + 'static,
+    S: StorageBase + Send + Sync + 'static,
 {
     #[inline]
     fn into_any_dyn(self) -> ArrayAny {
@@ -445,7 +445,7 @@ impl StorageFormatter<'_> {
     ) -> std::fmt::Result {
         let info = storage.info();
         let deps = info.dependencies();
-        if ["Any", "IntoType", "IntoDim"].contains(&info.name()) && deps.len() == 1 {
+        if ["Any", "AnyMut", "IntoType", "IntoDim"].contains(&info.name()) && deps.len() == 1 {
             return Self::format_storage(deps[0], f, n_printed);
         }
         f.write_str(info.name())?;

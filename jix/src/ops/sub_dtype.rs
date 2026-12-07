@@ -68,9 +68,9 @@ where
         check_dtype_size_nonzero(dtype)?;
 
         check_element_type::<ET>(dtype)?;
-        let mut spec = array.spec().dynamic().clone();
-        spec.flags =
-            ArraySpecFlags::new().with_read_tiling(array.spec().read_tiling().pulled_view());
+        let inner_spec = array.spec();
+        let mut spec = inner_spec.dynamic().clone();
+        spec.flags = ArraySpecFlags::new().with_read_tiling(inner_spec.read_tiling().pulled_view());
         Ok(Self {
             dtype: dtype.clone(),
             element_type: PhantomData,
@@ -86,7 +86,7 @@ where
         Self::new(array.into_storage(), sub_field).map(Array::from_storage)
     }
 }
-impl<S, ET> crate::storage::ArrayStorageImpl for SubDtype<S, ET> {}
+impl<S, ET> crate::util::Sealed for SubDtype<S, ET> {}
 impl<S, ET> StorageBase for SubDtype<S, ET>
 where
     S: StorageBase,

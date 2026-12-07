@@ -52,7 +52,7 @@ impl<S, F> Map<S, F> {
         Self::new(array.into_storage(), map_fn).map(Array::from_storage)
     }
 }
-impl<S, O, F> crate::storage::ArrayStorageImpl for Map<S, F>
+impl<S, O, F> crate::util::Sealed for Map<S, F>
 where
     S: Storage,
     O: Dtyped,
@@ -121,7 +121,7 @@ impl<S1, S2, F> Map2<S1, S2, F> {
         Self::new(a.into_storage(), b.into_storage(), map_fn).map(Array::from_storage)
     }
 }
-impl<S1, S2, O, F> crate::storage::ArrayStorageImpl for Map2<S1, S2, F>
+impl<S1, S2, O, F> crate::util::Sealed for Map2<S1, S2, F>
 where
     S1: Storage,
     S2: Storage,
@@ -279,9 +279,7 @@ impl<ArraysT, F> MapMultiple<ArraysT, F> {
             read_layout_order,
             encoder_params,
         );
-        spec.flags = spec
-            .flags
-            .with_read_tiling(ReadTiling::fused(specs.iter().map(|sp| sp.read_tiling())));
+        spec.flags = spec.flags.with_read_tiling(ReadTiling::fused_specs(&specs));
         spec.add_cache_ids_from(specs.as_slice());
         spec.add_cache_id(cache_id);
         Ok(Self {
@@ -292,7 +290,7 @@ impl<ArraysT, F> MapMultiple<ArraysT, F> {
         })
     }
 }
-impl<ArraysT, O, F> crate::storage::ArrayStorageImpl for MapMultiple<ArraysT, F>
+impl<ArraysT, O, F> crate::util::Sealed for MapMultiple<ArraysT, F>
 where
     ArraysT: ArraySequence + ArraySequenceTyped,
     F: Fn(ArraysT::ItemSequence<'_>) -> O,

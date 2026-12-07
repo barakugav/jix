@@ -44,8 +44,8 @@ impl<S, K> Op1<S, K> {
             let cache_id = ArrayCacheId::new();
             let mut spec = inner_spec.dynamic().clone();
             spec.add_elementwise_cost(1.0);
-            spec.flags = ArraySpecFlags::new()
-                .with_read_tiling(ReadTiling::fused([inner_spec.read_tiling()]));
+            spec.flags =
+                ArraySpecFlags::new().with_read_tiling(ReadTiling::fused_specs(&[&inner_spec]));
             spec.add_cache_id(cache_id);
             Ok((cache_id, spec))
         }
@@ -61,7 +61,7 @@ impl<S, K> Op1<S, K> {
     }
 }
 
-impl<S, K> crate::storage::ArrayStorageImpl for Op1<S, K> {}
+impl<S, K> crate::util::Sealed for Op1<S, K> {}
 impl<S, K> StorageBase for Op1<S, K>
 where
     S: Storage,
@@ -223,7 +223,7 @@ macro_rules! define_op1 {
                 Self::new(array.into_storage()).map(crate::Array::from_storage)
             }
         }
-        impl<S> crate::storage::ArrayStorageImpl for $Op<S> {}
+        impl<S> crate::util::Sealed for $Op<S> {}
         impl<S> StorageBase for $Op<S>
         where
             S: crate::Storage,

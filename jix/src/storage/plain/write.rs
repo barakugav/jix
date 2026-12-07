@@ -1,9 +1,7 @@
-use crate::Context;
 use crate::error::{Result, check_get_range};
-use crate::storage::{
-    ArraySpec, ElementType, Index, OutBuf, PlainBase, PlainDataMut, StorageMut, StridedBuf,
-};
+use crate::storage::{ArraySpec, Index, OutBuf, PlainBase, PlainDataMut, StorageMut, StridedBuf};
 use crate::util::{dim_arr, strided_span_bytes};
+use crate::{Context, ElementType};
 
 impl<A: PlainDataMut, ET: ElementType> StorageMut for PlainBase<A, ET> {
     unsafe fn write_data_fn<'a>(

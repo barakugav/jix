@@ -938,7 +938,7 @@ impl std::fmt::Display for Dtype {
                 ScalarKind::F64 => f.write_str("f64"),
                 ScalarKind::ComplexF32 => f.write_str("Complex<f32>"),
                 ScalarKind::ComplexF64 => f.write_str("Complex<f64>"),
-                ScalarKind::Bool8 => f.write_str("bool8"),
+                ScalarKind::Bool8 => f.write_str("bool"),
             }
         } else {
             std::fmt::Debug::fmt(self, f)
@@ -1356,7 +1356,7 @@ mod tests {
                 true,
                 false,
             ),
-            (ScalarKind::Bool8, "bool8", false, false, false, false, true),
+            (ScalarKind::Bool8, "bool", false, false, false, false, true),
         ];
         for &(kind, name, signed, unsigned, float, complex, boolean) in cases {
             assert_eq!(Dtype::new_scalar(kind).to_string(), name);

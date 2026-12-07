@@ -6,12 +6,6 @@ use crate::storage::{
 };
 use crate::{Context, ElementType, TypeDyn};
 
-mod sealed {
-    /// Seals [`StorageBase`](super::StorageBase).
-    pub trait ArrayStorageImpl {}
-}
-pub(crate) use sealed::ArrayStorageImpl;
-
 /// The backing data source of an [`Array<S>`](crate::Array).
 ///
 /// `Array<S>` is generic over its storage `S: StorageBase`, which provides three main things: the
@@ -52,7 +46,7 @@ pub(crate) use sealed::ArrayStorageImpl;
 /// Because `Array<S>` is monomorphized over `S` at compile time, chains of operations
 /// carry zero heap allocation or virtual dispatch overhead. The full static type of an
 /// expression - e.g. `Array<Add<Neg<S1>, Reshape<S2>>>` - is resolved by the compiler.
-pub trait StorageBase: sealed::ArrayStorageImpl {
+pub trait StorageBase: crate::util::Sealed {
     /// The compile-time element type of arrays backed by this storage.
     ///
     /// Either the element type itself, e.g. `f32` (known at compile time), or

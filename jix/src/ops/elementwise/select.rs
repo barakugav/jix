@@ -160,7 +160,7 @@ where
         let condition_view = self.condition.read_data_pull(index, context)?;
         let y_view = self.y.read_data_pull(index, context)?;
         let out_shape = index.size();
-        let out = out.materialize(context, out_shape, dtype, self.spec().read_layout_order());
+        let out = out.materialize(context, out_shape, dtype, &self.spec.read_layout_order);
         self.x.read_data_push(index, context, out)?;
 
         let (out_buf, out_strides) = out.data_mut();
@@ -332,7 +332,7 @@ where
         Ok(())
     }
 }
-impl<SC, SX, SY> crate::storage::ArrayStorageImpl for Select<SC, SX, SY> {}
+impl<SC, SX, SY> crate::util::Sealed for Select<SC, SX, SY> {}
 impl<SC, SX, SY> StorageBase for Select<SC, SX, SY>
 where
     SC: Storage<Item = bool8>,

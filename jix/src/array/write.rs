@@ -118,10 +118,10 @@ impl<S: StorageMut> Array<S> {
         let context = match context {
             Some(context) => context,
             None => {
-                let needs_decompressor =
-                    self.storage.spec().flags().read_tiling() != ReadTiling::ZeroCopy;
+                let spec = self.storage.spec();
+                let needs_decompressor = spec.flags().read_tiling() != ReadTiling::ZeroCopy;
                 thread_ctx =
-                    Context::thread_ctx_with(self.read_params().clone(), needs_decompressor);
+                    Context::thread_ctx_with(spec.read_params().clone(), needs_decompressor);
                 thread_ctx.as_ref()
             }
         };
@@ -194,21 +194,21 @@ impl<S: StorageMut> Array<S> {
         }
         let index = unsafe { Index::new_unchecked(offset, &size) };
 
+        let spec = data.storage.spec();
         let thread_ctx;
         let context = match context {
             Some(context) => context,
             None => {
-                let needs_decompressor = [self.storage.spec(), data.storage.spec()]
-                    .iter()
-                    .any(|spec| spec.flags().read_tiling() != ReadTiling::ZeroCopy);
+                let needs_decompressor = self.storage.spec().flags().read_tiling()
+                    != ReadTiling::ZeroCopy
+                    || spec.flags().read_tiling() != ReadTiling::ZeroCopy;
                 thread_ctx =
-                    Context::thread_ctx_with(data.read_params().clone(), needs_decompressor);
+                    Context::thread_ctx_with(spec.read_params().clone(), needs_decompressor);
                 thread_ctx.as_ref()
             }
         };
 
         unsafe {
-            let spec = data.storage.spec();
             let itemsize = dtype.itemsize() as usize;
             self.storage.write_data_fn(
                 &index,

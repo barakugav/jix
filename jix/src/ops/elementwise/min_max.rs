@@ -236,9 +236,7 @@ where
             read_layout_order,
             encoder_params,
         );
-        spec.flags = spec
-            .flags
-            .with_read_tiling(ReadTiling::fused(specs.iter().map(|sp| sp.read_tiling())));
+        spec.flags = spec.flags.with_read_tiling(ReadTiling::fused_specs(&specs));
         spec.add_cache_ids_from(specs.each_ref());
         spec.add_cache_id(cache_id);
         Ok(Self {
@@ -255,7 +253,7 @@ where
         Self::new(a.into_storage(), min.into_storage(), max.into_storage()).map(Array::from_storage)
     }
 }
-impl<S, SMin, SMax> crate::storage::ArrayStorageImpl for Clamp<S, SMin, SMax> {}
+impl<S, SMin, SMax> crate::util::Sealed for Clamp<S, SMin, SMax> {}
 impl<S, SMin, SMax> StorageBase for Clamp<S, SMin, SMax>
 where
     S: Storage,

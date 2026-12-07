@@ -104,7 +104,7 @@ impl<S: StorageBase> Repeat<S> {
     }
 }
 
-impl<S: StorageBase> crate::storage::ArrayStorageImpl for Repeat<S> {}
+impl<S: StorageBase> crate::util::Sealed for Repeat<S> {}
 impl<S: StorageBase> StorageBase for Repeat<S> {
     type ElementType = S::ElementType;
 
@@ -142,7 +142,7 @@ impl<S: StorageBase> StorageBase for Repeat<S> {
         let inner = self.array.read_data_pull(&inner_index, context)?;
         let (inner_buf, inner_strides) = inner.data();
 
-        let out = out.materialize(context, out_shape, dtype, self.spec().read_layout_order());
+        let out = out.materialize(context, out_shape, dtype, &self.spec.read_layout_order);
         let (out_buf, out_strides) = out.data_mut();
         let copier = NdCopier::new(dtype);
 

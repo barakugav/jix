@@ -17,6 +17,7 @@ use pyo3::prelude::*;
 mod archive;
 mod array;
 mod dtype;
+mod misc;
 mod ops;
 mod pickle;
 mod type_hint;
@@ -96,5 +97,8 @@ mod jix {
 
     #[pymodule_export]
     pub use crate::ops::{imag, real};
+
+    #[pymodule_export]
+    pub use crate::misc::shares_storage;
 }
 pub use crate::jix::*;

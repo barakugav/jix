@@ -54,9 +54,10 @@ impl<S: StorageBase> Roll<S> {
             shift.rem_euclid(len as i64) as u64
         };
 
-        let mut spec = array.spec().dynamic().clone();
-        spec.flags = ArraySpecFlags::new()
-            .with_read_tiling(ReadTiling::pushed_pieces([array.spec().read_tiling()]));
+        let inner_spec = array.spec();
+        let mut spec = inner_spec.dynamic().clone();
+        spec.flags =
+            ArraySpecFlags::new().with_read_tiling(ReadTiling::pushed_pieces_specs(&[&inner_spec]));
         let cache_scope = spec.with_cache_scope();
         Ok(Self {
             array,
@@ -78,7 +79,7 @@ impl<S: StorageBase> Roll<S> {
     }
 }
 
-impl<S: StorageBase> crate::storage::ArrayStorageImpl for Roll<S> {}
+impl<S: StorageBase> crate::util::Sealed for Roll<S> {}
 impl<S: StorageBase> StorageBase for Roll<S> {
     type ElementType = S::ElementType;
 
@@ -118,7 +119,7 @@ impl<S: StorageBase> StorageBase for Roll<S> {
         let len1 = shift - s;
         let len2 = e - shift;
         let out_shape = index.size();
-        let out = out.materialize(context, out_shape, dtype, self.spec().read_layout_order());
+        let out = out.materialize(context, out_shape, dtype, &self.spec.read_layout_order);
         debug_assert!(!out_shape.contains(&0));
         let (out_buf, out_strides) = out.data_mut();
         let mut read_region = |start_k: u64, size_k: u64, dst_dim_k_offset: u64| -> Result<()> {

@@ -22,14 +22,14 @@ use crate::storage::block::{BlockLocation, BlockSize, BlockTable, BlockTableStor
 use crate::storage::cache_id::ArrayCacheId;
 use crate::storage::params::{ArraySpecFlags, ArraySpecOwned, ReadTiling};
 use crate::storage::{
-    ArraySpec, CompactParams, ElementType, Index, OutBuf, StorageMut, StridedBuf, check_out_buf,
+    ArraySpec, CompactParams, Index, OutBuf, StorageMut, StridedBuf, check_out_buf,
 };
 use crate::util::iter::NdIter;
 use crate::util::{
     Func, NdCopier, PtrMutNoalias, PtrNoalias, SliceExt, calc_block_end, cast_slice_mut,
     default_strides, scale_read_shape,
 };
-use crate::{Array, Context, Dim, DimDyn, DimVec, Dimension, StorageBase};
+use crate::{Array, Context, Dim, DimDyn, DimVec, Dimension, ElementType, StorageBase};
 
 /// Heap-allocated, block-compressed nd-array storage.
 ///
@@ -122,7 +122,7 @@ pub struct CompactView<'a, ET>(
 pub struct CompactMmap<ET>(pub(crate) ArrayBlockTableStorageBase<crate::storage::block::Mmap, ET>);
 macro_rules! impl_array_storage {
     ($Storage:ident < $($lt:lifetime,)? ET >) => {
-        impl<$($lt,)? ET> crate::storage::ArrayStorageImpl for $Storage<$($lt,)? ET> {}
+        impl<$($lt,)? ET> crate::util::Sealed for $Storage<$($lt,)? ET> {}
         impl<$($lt,)? ET> StorageBase for $Storage<$($lt,)? ET>
         where
             ET: crate::ElementType,
@@ -658,7 +658,6 @@ pub trait CompactStorageMethods: StorageBase + crate::util::Sealed {
 }
 macro_rules! impl_compact_storage_methods {
     ([$($gen:tt)*] $S:ty) => {
-        impl<$($gen)*> crate::util::Sealed for $S {}
         impl<$($gen)*> crate::storage::CompactStorageMethods for $S {
             #[inline]
             fn block_shape(&self) -> &[crate::storage::BlockSize] {

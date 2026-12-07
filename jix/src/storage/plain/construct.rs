@@ -6,11 +6,11 @@ use crate::error::{Result, bail, check_ndim, ensure, error};
 use crate::storage::params::{ArraySpecFlags, ReadTiling, read_layout_order_insert_dont_care_dim};
 use crate::storage::plain::PlainDataOwned;
 use crate::storage::{
-    CompactParams, ElementType, Plain, PlainBase, PlainData, PlainDataView, PlainDataViewMut,
-    PlainView, PlainViewMut, TypeDyn,
+    CompactParams, Plain, PlainBase, PlainData, PlainDataView, PlainDataViewMut, PlainView,
+    PlainViewMut,
 };
 use crate::util::{DimArray, DimIdx, IterExt, SendSync, dim_arr};
-use crate::{Array, DimDyn, Dimension, PlainArray, StorageBase};
+use crate::{Array, DimDyn, Dimension, ElementType, PlainArray, StorageBase, TypeDyn};
 
 impl<A: PlainData> PlainBase<A, TypeDyn> {
     /// Construct a `PlainBase` storage from a raw pointer, shape, and byte strides.

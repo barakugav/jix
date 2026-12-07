@@ -216,7 +216,7 @@ impl<T> CompactArray<T> {
             f: F,
             spec: ArraySpecOwned,
         }
-        impl<T, F> crate::storage::ArrayStorageImpl for FnStorage<T, F> {}
+        impl<T, F> crate::util::Sealed for FnStorage<T, F> {}
         impl<T, F> StorageBase for FnStorage<T, F>
         where
             T: Dtyped,

@@ -157,7 +157,7 @@ where
     }
 }
 
-impl<S> crate::storage::ArrayStorageImpl for InsertDim<S> where S: StorageBase {}
+impl<S> crate::util::Sealed for InsertDim<S> where S: StorageBase {}
 impl<S> StorageBase for InsertDim<S>
 where
     S: StorageBase,

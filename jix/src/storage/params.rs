@@ -315,11 +315,10 @@ impl CompactParams {
     where
         S: StorageBase,
     {
-        self.inherit_unset_from_storage(array.storage());
+        self.inherit_unset_from_spec(&array.storage().spec(), array.dtype());
     }
 
-    pub(crate) fn inherit_unset_from_storage(&mut self, storage: &impl StorageBase) {
-        let spec = storage.spec();
+    pub(crate) fn inherit_unset_from_spec(&mut self, spec: &ArraySpec<'_>, dtype: &Dtype) {
         if self.encoder_params.is_none() {
             self.encoder_params = spec.encoder_params().cloned();
         }
@@ -333,7 +332,7 @@ impl CompactParams {
             let block_bytes = block_shape
                 .iter()
                 .map(|&b| b as u64)
-                .chain([storage.dtype().itemsize() as u64])
+                .chain([dtype.itemsize() as u64])
                 .try_shape_product();
             // If the block size exceeds the maximum allowed, enabled block shape scaling
             if block_bytes.is_none_or(|n| n > BLOCK_SIZE_BYTES_MAX)
@@ -1083,6 +1082,10 @@ pub(crate) fn combine_block_layout(
 
 pub(crate) use flags::{ArraySpecFlags, ReadTiling};
 pub(crate) mod flags {
+    use std::borrow::Borrow;
+
+    use crate::storage::ArraySpec;
+
     #[doc(hidden)]
     #[derive(Clone, Copy)]
     pub struct ArraySpecFlags(u8);
@@ -1183,6 +1186,10 @@ pub(crate) mod flags {
                 Self::Tiled
             }
         }
+        #[inline(never)]
+        pub(crate) fn fused_specs<'a>(inputs: &[impl Borrow<ArraySpec<'a>>]) -> Self {
+            Self::fused(inputs.iter().map(|sp| sp.borrow().read_tiling()))
+        }
 
         /// An op that forwards a read to its input, re-strided: a pull it hands back as a view,
         /// a push it passes down with the destination re-strided.
@@ -1218,6 +1225,10 @@ pub(crate) mod flags {
             } else {
                 Self::Tiled
             }
+        }
+        #[inline(never)]
+        pub(crate) fn pushed_pieces_specs<'a>(inputs: &[impl Borrow<ArraySpec<'a>>]) -> Self {
+            Self::pushed_pieces(inputs.iter().map(|sp| sp.borrow().read_tiling()))
         }
     }
 }
@@ -1350,7 +1361,7 @@ mod tests {
         let a = Array::compact_ndarray_with(&ndarray::Array1::<u8>::zeros(n), params).unwrap();
         let a = a.map(|x: u8| [x as f64; 128]);
         let mut params = CompactParams::new();
-        params.inherit_unset_from_storage(a.storage());
+        params.inherit_unset_from_spec(&a.storage().spec(), a.dtype());
         params.tune(a.shape(), a.dtype()).unwrap();
         let block_shape = params.block_shape.unwrap();
         assert!(block_shape[0] as u64 * 1024 <= BLOCK_SIZE_BYTES_MAX);
@@ -1365,7 +1376,7 @@ mod tests {
         let mut params = CompactParams::new()
             .block_shape_fixed_dims(&[true; 3])
             .unwrap();
-        params.inherit_unset_from_storage(a.storage());
+        params.inherit_unset_from_spec(&a.storage().spec(), a.dtype());
         assert!(params.tune(a.shape(), a.dtype()).is_err());
     }
 

@@ -5,7 +5,7 @@ use crate::storage::block::{BlockTableBuilder, OwnedBlockTableBuilder};
 use crate::storage::params::ReadTiling;
 use crate::storage::{
     ArrayBlockTableStorageBase, ArrayStorageExt, BlockSize, Compact, CompactParams, Index,
-    ReadParams, StridedBuf,
+    StridedBuf,
 };
 use crate::util::iter::NdIter;
 use crate::util::{
@@ -134,7 +134,7 @@ impl<S: StorageBase> Array<S> {
     {
         // Erase the storage to reduce monomorphization bloat
         let storage: &dyn StorageBase = &self.storage;
-        compact_into_builder_dyn_dispatch(storage, params, self.read_params(), builder_init)
+        compact_into_builder_dyn_dispatch(storage, params, builder_init)
     }
 }
 
@@ -142,15 +142,15 @@ impl<S: StorageBase> Array<S> {
 fn compact_into_builder_dyn_dispatch<B: BlockTableBuilder>(
     storage: &dyn StorageBase,
     params: &mut CompactParams,
-    read_params: &ReadParams,
     builder_init: impl FnOnce(
         /* nblocks */ u64,
         /* block_shape */ &[BlockSize],
         /* decoder_config */ DecoderCodecConfig,
     ) -> Result<B>,
 ) -> Result<B::Output> {
-    let needs_decompressor = storage.spec().flags().read_tiling() != ReadTiling::ZeroCopy;
-    let context = Context::thread_ctx_with(read_params.clone(), needs_decompressor);
+    let spec = storage.spec();
+    let needs_decompressor = spec.flags().read_tiling() != ReadTiling::ZeroCopy;
+    let context = Context::thread_ctx_with(spec.read_params().clone(), needs_decompressor);
     let compact_fn = match storage.shape().len() {
         1 => compact_into_builder_dyn::<_, Dim<1>>,
         2 => compact_into_builder_dyn::<_, Dim<2>>,
@@ -171,13 +171,14 @@ fn compact_into_builder_dyn<B: BlockTableBuilder, D: Dimension>(
         /* decoder_config */ DecoderCodecConfig,
     ) -> Result<B>,
 ) -> Result<B::Output> {
-    let _cache_scope = context.cache_scope(&storage.spec().dynamic().arrays_to_cache);
+    let spec = storage.spec();
+    let _cache_scope = context.cache_scope(&spec.dynamic().arrays_to_cache);
 
     let shape = storage.shape();
     let ndim = shape.len();
     let dtype = storage.dtype();
 
-    params.inherit_unset_from_storage(&storage);
+    params.inherit_unset_from_spec(&spec, dtype);
     params.tune(shape, dtype)?;
 
     let block_shape = params.block_shape.as_ref().unwrap();
@@ -214,7 +215,6 @@ fn compact_into_builder_dyn<B: BlockTableBuilder, D: Dimension>(
     let block_compressed_bound = encoder.encode_bound(block_size_bytes);
     let copier = NdCopier::new(dtype);
 
-    let spec = storage.spec();
     let current_block_shape = spec.block_shape();
     let mut chunk_shape_in_blocks = D::from_fn(ndim, |dim| {
         (current_block_shape[dim] / block_shape[dim]).max(1) as u64
