@@ -1031,7 +1031,7 @@ mod tests {
     use std::ops::Range;
 
     use super::*;
-    use crate::storage::{ArrayStorageExt, Index, split_ranges};
+    use crate::storage::{Index, StorageExt, split_ranges};
     use crate::util::{array_from_fn_inline, strided_span_bytes};
     use crate::{Array, CompactArray, StorageBase};
 

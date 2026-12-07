@@ -487,7 +487,7 @@ mod tests {
     use crate::scalar::bool8;
     #[cfg(feature = "half")]
     use crate::scalar::f16;
-    use crate::storage::{ArrayStorageExt, Index, split_ranges};
+    use crate::storage::{Index, StorageExt, split_ranges};
     use crate::util::{DimArray, ScalarStrategy};
 
     #[test]

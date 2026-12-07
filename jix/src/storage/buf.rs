@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crate::dtype::Dtype;
 use crate::error::{Result, bail, check_get_range, check_region_size, ensure};
-use crate::storage::{ArrayStorageExt, Index};
+use crate::storage::{Index, StorageExt};
 use crate::util::buf_pool::{BufferPool, PoolBuf};
 use crate::util::{
     DimArray, NdCopier, PtrMutNoalias, PtrNoalias, SliceExt, default_strides_slice, dim_arr,

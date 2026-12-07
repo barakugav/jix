@@ -456,7 +456,7 @@ mod tests {
 
     use super::SliceItem;
     use crate::array::Array;
-    use crate::storage::{ArrayStorageExt, Index};
+    use crate::storage::{Index, StorageExt};
     use crate::util::{ScalarStrategy, arr_params, shape_strategy};
     use crate::{CompactArray, Context, PlainArray, StorageBase};
 

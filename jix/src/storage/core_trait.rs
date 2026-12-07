@@ -189,7 +189,7 @@ where
     type Item = T;
 }
 
-pub(crate) trait ArrayStorageExt: StorageBase {
+pub(crate) trait StorageExt: StorageBase {
     #[inline(always)]
     fn read_data_pull<'a>(
         &'a self,
@@ -243,7 +243,7 @@ pub(crate) trait ArrayStorageExt: StorageBase {
         }
     }
 }
-impl<S: StorageBase + ?Sized> ArrayStorageExt for S {}
+impl<S: StorageBase + ?Sized> StorageExt for S {}
 
 /// A storage whose data can be written in place.
 ///

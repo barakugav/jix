@@ -205,7 +205,7 @@ mod tests {
     use ndarray::array;
 
     use crate::dtype::Dtyped;
-    use crate::storage::{ArrayStorageExt, Index};
+    use crate::storage::{Index, StorageExt};
     use crate::{Array, TypeDyn};
 
     #[derive(Copy, Clone, PartialEq, Debug, crate::dtype::Dtyped)]

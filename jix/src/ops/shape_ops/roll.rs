@@ -206,7 +206,7 @@ impl<S: StorageBase> Array<S> {
 mod tests {
     use ndarray::{Ix2, array};
 
-    use crate::storage::ArrayStorageExt;
+    use crate::storage::StorageExt;
     use crate::{Array, CompactArray, IntoDimension};
 
     // -----------------------------------------------------------------------

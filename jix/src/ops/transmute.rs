@@ -159,7 +159,7 @@ mod tests {
     use super::Transmute;
     use crate::dtype::Dtyped;
     use crate::storage::params::ReadTiling;
-    use crate::storage::{ArrayStorageExt, Index, StridedBuf};
+    use crate::storage::{Index, StorageExt, StridedBuf};
     use crate::util::assert_array_matches;
     use crate::{Array, Context, StorageBase};
 

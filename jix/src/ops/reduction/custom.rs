@@ -339,7 +339,7 @@ mod tests {
     use crate::scalar::bool8;
     #[cfg(feature = "half")]
     use crate::scalar::f16;
-    use crate::storage::{ArrayStorageExt, CompactParams, Index, split_ranges};
+    use crate::storage::{CompactParams, Index, StorageExt, split_ranges};
 
     #[cfg(feature = "num-complex")]
     #[allow(non_camel_case_types)]

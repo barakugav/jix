@@ -1153,7 +1153,7 @@ mod tests {
     use crate::scalar::bool8;
     use crate::storage::cache_id::{ArrayCacheId, ArrayCacheIdSet};
     use crate::storage::{
-        ArraySpec, ArrayStorageExt, CompactParams, Index, OutBuf, StridedBuf, split_ranges,
+        ArraySpec, CompactParams, Index, OutBuf, StorageExt, StridedBuf, split_ranges,
     };
     use crate::util::DimArray;
     use crate::{Array, Context, Storage, StorageBase};

@@ -163,7 +163,7 @@ mod tests {
     use ndarray::{Ix2, array};
 
     use super::StorageAnyMut;
-    use crate::storage::{ArrayStorageExt, Compact, Plain};
+    use crate::storage::{Compact, Plain, StorageExt};
     use crate::{Array, StorageBase};
 
     #[test]

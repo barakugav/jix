@@ -141,7 +141,7 @@ mod tests {
     use super::StorageAny;
     use crate::dtype::Dtyped;
     use crate::storage::any::repr::{AnyHeader, alloc_layout};
-    use crate::storage::{ArchiveValidation, ArrayStorageExt, Compact, CompactParams};
+    use crate::storage::{ArchiveValidation, Compact, CompactParams, StorageExt};
     use crate::{Array, ArrayAny, StorageBase};
 
     fn small() -> Array<Compact<f32>> {

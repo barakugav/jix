@@ -8,8 +8,7 @@ use crate::error::{
 };
 use crate::storage::params::ReadTiling;
 use crate::storage::{
-    ArrayStorageExt, Index, OutBuf, StridedBuf, check_out_buf_dims, check_out_buf_impl,
-    split_ranges,
+    Index, OutBuf, StorageExt, StridedBuf, check_out_buf_dims, check_out_buf_impl, split_ranges,
 };
 use crate::util::buf_pool::PoolBuf;
 use crate::util::iter::NdIter;

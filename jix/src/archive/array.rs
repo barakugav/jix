@@ -12,8 +12,8 @@ use crate::codec::{DecoderCodecConfig, EncoderParams};
 use crate::error::{Error, Result, check_ndim, ensure, error};
 use crate::storage::block::{BlockSize, BlockTable, BlockTableStorage};
 use crate::storage::{
-    ArchiveValidation, ArrayBlockTableStorageBase, ArrayStorageExt, Compact, CompactMmap,
-    CompactParams, CompactStorageMethods,
+    ArchiveValidation, ArrayBlockTableStorageBase, Compact, CompactMmap, CompactParams,
+    CompactStorageMethods, StorageExt,
 };
 use crate::util::{IterExt, dim_arr};
 use crate::{Array, DimDyn, Dimension, StorageBase, TypeDyn};

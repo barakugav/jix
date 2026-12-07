@@ -102,7 +102,7 @@ built on top of these three.
 - **push** (`OutBuf::push(&mut dst)`) - the region is written into `dst` at `dst`'s own strides.
   This is what lets a whole op pipeline write straight into the caller's final destination.
 
-Both return `Result<()>`. Inside the crate, `ArrayStorageExt::read_data_pull` / `read_data_push`
+Both return `Result<()>`. Inside the crate, `StorageExt::read_data_pull` / `read_data_push`
 wrap the two modes. Impls start with `check_out_buf(&out, ...)`, then either forward `out` to an
 inner read, or call `out.materialize(ctx, out_shape, dtype, layout)`, which resolves the two modes
 into a single writable buffer - the caller's in push mode, a pooled allocation put in the slot in

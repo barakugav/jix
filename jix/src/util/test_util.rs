@@ -8,7 +8,7 @@ use ndarray::IxDyn;
 use crate::dtype::Dtyped;
 use crate::storage::block::BlockSize;
 use crate::storage::params::{ReadParams, ReadSize};
-use crate::storage::{ArrayStorageExt, Compact, CompactParams, Index};
+use crate::storage::{Compact, CompactParams, Index, StorageExt};
 use crate::util::{AlignedBytes, DimArray};
 use crate::{Array, CompactArray, StorageBase, TypeDyn};
 

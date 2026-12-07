@@ -4,8 +4,7 @@ use crate::error::{Result, check_region_size};
 use crate::storage::block::{BlockTableBuilder, OwnedBlockTableBuilder};
 use crate::storage::params::ReadTiling;
 use crate::storage::{
-    ArrayBlockTableStorageBase, ArrayStorageExt, BlockSize, Compact, CompactParams, Index,
-    StridedBuf,
+    ArrayBlockTableStorageBase, BlockSize, Compact, CompactParams, Index, StorageExt, StridedBuf,
 };
 use crate::util::iter::NdIter;
 use crate::util::{
