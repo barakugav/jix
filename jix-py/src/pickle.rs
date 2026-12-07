@@ -13,7 +13,7 @@ use crate::archive::apply_read_params;
 use crate::array::resolve_array_params;
 use crate::dtype::dtype_from_numpy;
 use crate::ops::plain_from_numpy;
-use crate::util::{IntoPyResult, StorageFormatter};
+use crate::util::IntoPyResult;
 
 const PICKLE_VERSION: u32 = 1;
 
@@ -30,13 +30,15 @@ pub(crate) fn reduce_array<'py>(
         params.set_item("read_size", read_size)?;
     }
 
-    let (fixed_dims, is_plain) = {
+    // The variant may hold a lock, never wait for it with the GIL held. Drop it before reading the
+    // array below, which takes the lock again
+    let (fixed_dims, is_plain) = py.detach(|| {
         let variant = arr.storage().downcast_variant_ref();
         let variant = variant.as_ref();
         let compact = variant.and_then(|v| v.as_compact());
         let fixed_dims = compact.map(|c| c.block_shape_fixed_dims().to_vec());
         (fixed_dims, variant.is_some_and(|v| v.as_plain().is_some()))
-    };
+    });
     let (kind, data) = if let Some(fixed_dims) = fixed_dims {
         params.set_item("block_shape_fixed_dims", fixed_dims)?;
 
@@ -56,7 +58,7 @@ pub(crate) fn reduce_array<'py>(
     } else {
         return Err(PyTypeError::new_err(format!(
             "Can't pickle jix array with storage `{}`, consider calling .compact() or .plain() first",
-            StorageFormatter(arr.storage()),
+            array.storage_str(py),
         )));
     };
 

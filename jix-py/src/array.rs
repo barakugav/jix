@@ -309,6 +309,12 @@ impl PyArray {
     pub(crate) fn set_numpy_dtype_if_missing(&self, dtype: Bound<'_, PyArrayDescr>) {
         let _ = self.numpy_dtype.set(dtype.unbind());
     }
+
+    pub(crate) fn storage_str(&self, py: Python<'_>) -> String {
+        // `info()` may hold a lock, never wait for it with the GIL held
+        let arr = &self.arr;
+        py.detach(|| StorageFormatter(arr.storage()).to_string())
+    }
 }
 #[pymethods]
 impl PyArray {
@@ -419,12 +425,15 @@ impl PyArray {
     /// ```
     #[getter]
     pub fn block_shape<'py>(&self, py: Python<'py>) -> PyResult<Option<Shape<'py>>> {
-        let variant = self.arr.storage().downcast_variant_ref();
-        let Some(storage) = variant.as_ref().and_then(|v| v.as_compact()) else {
+        let arr = &self.arr;
+        let block_shape = py.detach(|| {
+            let variant = arr.storage().downcast_variant_ref()?;
+            Some(variant.as_compact()?.block_shape().to_vec())
+        });
+        let Some(block_shape) = block_shape else {
             return Ok(None);
         };
-        let block_shape = PyTuple::new(py, storage.block_shape().iter().copied())?;
-        Ok(Some(Shape(block_shape)))
+        Ok(Some(Shape(PyTuple::new(py, block_shape)?)))
     }
 
     /// Decode the array (or a sub-region of it) into a NumPy array.
@@ -638,7 +647,7 @@ impl PyArray {
             let spec = self.arr.storage().spec();
             let single_read = spec.flags().read_tiling() <= ReadTiling::SinglePass;
             let read_cost = (nitems * itemsize) as f32 * spec.element_cost().max(1.0);
-            !single_read || read_cost > 4096.0
+            !single_read || read_cost > 4096.0 || spec.flags().may_lock()
         };
         maybe_detach(py, should_detach, || {
             let mut out = unsafe {
@@ -805,7 +814,7 @@ impl PyArray {
     }
 
     /// Return a string representation of the array as `Array(shape=..., dtype=..., storage=...)`.
-    pub fn __str__(&self) -> String {
+    pub fn __str__(&self, py: Python<'_>) -> String {
         let arr = &self.arr;
         let shape_str = arr
             .shape()
@@ -818,13 +827,13 @@ impl PyArray {
             "Array(shape=({}), dtype={}, storage={})",
             shape_str,
             arr.dtype(),
-            StorageFormatter(arr.storage())
+            self.storage_str(py)
         )
     }
 
     /// Return a string representation of the array as `Array(shape=..., dtype=..., storage=...)`.
-    pub fn __repr__(&self) -> String {
-        self.__str__()
+    pub fn __repr__(&self, py: Python<'_>) -> String {
+        self.__str__(py)
     }
 
     // == archive I/O ==
@@ -843,20 +852,23 @@ impl PyArray {
     /// Copy the array. Supported for Compact and Plain arrays, otherwise raise `TypeError`.
     pub fn __copy__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, Self>> {
         let arr = &self.arr;
-        let variant = arr.storage().downcast_variant_ref();
-        let variant = variant.as_ref();
-        let copy = if let Some(view) = variant.and_then(|v| v.as_compact()) {
-            py.detach(|| Array::from_storage(view).clone_compact())
-                .into_py_result()?
-                .into_any()
-        } else if let Some(view) = variant.and_then(|v| v.as_plain()) {
-            py.detach(|| Array::from_storage(view).to_plain())
-                .into_py_result()?
-                .into_any()
-        } else {
+        let copy = py.detach(|| {
+            let variant = arr.storage().downcast_variant_ref();
+            let variant = variant.as_ref();
+            if let Some(compact) = variant.and_then(|v| v.as_compact()) {
+                Ok(Some(
+                    Array::from_storage(compact).clone_compact()?.into_any(),
+                ))
+            } else if let Some(plain) = variant.and_then(|v| v.as_plain()) {
+                Ok(Some(Array::from_storage(plain).to_plain()?.into_any()))
+            } else {
+                Ok(None)
+            }
+        });
+        let Some(copy) = copy.into_py_result()? else {
             return Err(PyTypeError::new_err(format!(
                 "Can't copy jix array with storage `{}`, consider calling .compact() or .plain() first",
-                StorageFormatter(arr.storage()),
+                self.storage_str(py),
             )));
         };
         let copy = Self::from_core(copy);
