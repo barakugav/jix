@@ -157,7 +157,7 @@ impl<S: StorageBase> StorageBase for Tile<S> {
         }
 
         // Cases B and C gather/replicate into a destination.
-        let out = out.materialize(context, out_shape, dtype, self.spec().read_layout_order());
+        let out = out.materialize(context, out_shape, dtype, &self.spec.read_layout_order);
         let (out_buf, out_strides) = out.data_mut();
         let copier = NdCopier::new(dtype);
 

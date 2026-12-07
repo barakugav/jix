@@ -291,7 +291,7 @@ where
                 index,
                 context,
                 out,
-                self.spec().read_layout_order(),
+                &self.spec.read_layout_order,
             )
         })
     }

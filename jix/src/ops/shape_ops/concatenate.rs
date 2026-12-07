@@ -119,10 +119,11 @@ where
         check_shape_overflow(&shape, dtype.itemsize() as _)?;
         let unit_lengths = borders.iter().enumerate().all(|(i, &b)| b == i as u64 + 1);
 
+        let specs = (0..narrays).map(|i| arrays.spec(i)).collect::<Vec<_>>();
         let (element_cost, read_shape_scale_weight, read_layout_order) = {
-            let inputs = (0..narrays)
-                .map(|i| {
-                    let sp = arrays.spec(i);
+            let inputs = specs
+                .iter()
+                .map(|sp| {
                     (
                         sp.element_cost(),
                         sp.read_shape_scale_weight(),
@@ -138,17 +139,13 @@ where
         // Combine the block layout over every input, on all dims including the concat dim (where
         // the inputs' differing lengths naturally leave it non-fixed).
         let (block_shape, block_shape_fixed_dims) = {
-            let inputs = (0..narrays)
-                .map(|i| {
-                    let sp = arrays.spec(i);
-                    (sp.block_shape().as_slice(), sp.block_shape_fixed_dims())
-                })
+            let inputs = specs
+                .iter()
+                .map(|sp| (sp.block_shape().as_slice(), sp.block_shape_fixed_dims()))
                 .collect::<Vec<_>>();
             combine_block_layout(&inputs)
         };
-        let encoder_params = (0..narrays)
-            .find_map(|i| arrays.spec(i).encoder_params())
-            .cloned();
+        let encoder_params = specs.iter().find_map(|sp| sp.encoder_params()).cloned();
         let mut spec = ArraySpecDynamic::new(
             block_shape,
             block_shape_fixed_dims,
@@ -157,11 +154,11 @@ where
             read_layout_order,
             encoder_params,
         );
-        spec.flags = spec.flags.with_read_tiling(ReadTiling::pushed_pieces(
-            (0..narrays).map(|i| arrays.spec(i).read_tiling()),
-        ));
+        spec.flags = spec
+            .flags
+            .with_read_tiling(ReadTiling::pushed_pieces_specs(&specs));
         spec.add_cache_ids_from_impl(
-            (0..narrays).map(|i| arrays.spec(i).dynamic()),
+            specs.iter().map(|sp| sp.dynamic()),
             // The inputs are read at different regions, so an array reachable from several inputs
             // is not cached - unless they all have length 1, as then each is read at the same
             // region, as in `Stack`.
@@ -243,12 +240,7 @@ where
 
         let itemsize = dtype.itemsize() as usize;
         let output_shape = index.size();
-        let out = out.materialize(
-            context,
-            output_shape,
-            dtype,
-            self.spec().read_layout_order(),
-        );
+        let out = out.materialize(context, output_shape, dtype, &self.spec.read_layout_order);
         debug_assert!(!output_shape.contains(&0));
 
         // When the destination is contiguous and all dims before concat_dim have size <=1, each

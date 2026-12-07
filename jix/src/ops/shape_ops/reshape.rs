@@ -135,7 +135,7 @@ impl<S> Reshape<S> {
         );
         spec.flags = spec
             .flags
-            .with_read_tiling(ReadTiling::pushed_pieces([inner_spec.read_tiling()]));
+            .with_read_tiling(ReadTiling::pushed_pieces_specs(&[&inner_spec]));
         spec.add_cache_ids_from([&inner_spec]);
         let cache_scope = spec.with_cache_scope();
 
@@ -263,7 +263,7 @@ where
         let _cache_scope = self.cache_scope.enter(context);
         let dtype = self.dtype();
         let out_shape = index.size();
-        let out = out.materialize(context, out_shape, dtype, self.spec().read_layout_order());
+        let out = out.materialize(context, out_shape, dtype, &self.spec.read_layout_order);
         debug_assert!(!out_shape.contains(&0));
         // Gather each matched-dims block into its unmatched-dims byte offset in the destination.
         let (out_buf, out_strides) = out.data_mut();

@@ -86,10 +86,9 @@ impl<S1, S2, K> Op2<S1, S2, K> {
                 read_layout_order,
                 encoder_params,
             );
-            spec.flags = spec.flags.with_read_tiling(ReadTiling::fused([
-                a_spec.read_tiling(),
-                b_spec.read_tiling(),
-            ]));
+            spec.flags = spec
+                .flags
+                .with_read_tiling(ReadTiling::fused_specs(&[&a_spec, &b_spec]));
             spec.add_cache_ids_from([&a_spec, &b_spec]);
             spec.add_cache_id(cache_id);
             Ok((cache_id, spec))

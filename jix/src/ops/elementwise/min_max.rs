@@ -236,9 +236,7 @@ where
             read_layout_order,
             encoder_params,
         );
-        spec.flags = spec
-            .flags
-            .with_read_tiling(ReadTiling::fused(specs.iter().map(|sp| sp.read_tiling())));
+        spec.flags = spec.flags.with_read_tiling(ReadTiling::fused_specs(&specs));
         spec.add_cache_ids_from(specs.each_ref());
         spec.add_cache_id(cache_id);
         Ok(Self {

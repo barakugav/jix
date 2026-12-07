@@ -160,7 +160,7 @@ impl<S: StorageBase> StorageBase for Slice<S> {
             })
             .collect::<Option<DimArray<_>>>();
         let box_size = box_size.filter(|b| check_region_size(b, itemsize).is_ok());
-        if self.array.spec().flags().read_tiling() == ReadTiling::ZeroCopy
+        if self.spec.flags.read_tiling() == ReadTiling::ZeroCopy
             && let Some(box_size) = box_size
             && let OutBufInner::Pull(slot) = out.0
         {
@@ -184,7 +184,7 @@ impl<S: StorageBase> StorageBase for Slice<S> {
         // General path: one or more dims have step > 1. nd-iter over the strided dims, and read
         // each sub-region from the inner array.
         let dtype = self.dtype();
-        let out = out.materialize(context, out_shape, dtype, self.spec().read_layout_order());
+        let out = out.materialize(context, out_shape, dtype, &self.spec.read_layout_order);
         let (out_buf, out_strides) = out.data_mut();
         let iter_shape = dim_arr(ndim, |dim| {
             if self.slice[dim].step == 1 {

@@ -60,9 +60,9 @@ impl<S: StorageBase> Flip<S> {
         for (flipped, &n) in is_flipped.iter_mut().zip(input_shape) {
             *flipped &= n > 1; // flipping a dim of size 0 or 1 does nothing
         }
-        let mut spec = array.spec().dynamic().clone();
-        spec.flags =
-            ArraySpecFlags::new().with_read_tiling(array.spec().read_tiling().pulled_copy());
+        let inner_spec = array.spec();
+        let mut spec = inner_spec.dynamic().clone();
+        spec.flags = ArraySpecFlags::new().with_read_tiling(inner_spec.read_tiling().pulled_copy());
         let cache_scope = spec.with_cache_scope();
         Ok(Self {
             array,
@@ -118,7 +118,7 @@ impl<S: StorageBase> StorageBase for Flip<S> {
         let inner_index = unsafe { Index::new_unchecked(&inner_start, index.size()) };
         let tmp = self.array.read_data_pull(&inner_index, context)?;
         let (tmp_buf, src_strides) = tmp.data();
-        let out = out.materialize(context, out_shape, dtype, self.spec().read_layout_order());
+        let out = out.materialize(context, out_shape, dtype, &self.spec.read_layout_order);
         debug_assert!(!out_shape.contains(&0));
         let (out_buf, out_strides) = out.data_mut();
 
