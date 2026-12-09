@@ -95,30 +95,41 @@ pub fn broadcast<'py>(
     Bound::new(py, ret)
 }
 pub(crate) fn broadcast_array(array: ArrayAny, shape: &[u64]) -> Result<ArrayAny, jix_core::Error> {
+    let mut missing_dims = DimArray::new();
+    let missing_dims_n = shape.len().saturating_sub(array.ndim());
+    for d in 0..missing_dims_n {
+        missing_dims.push(d);
+    }
+
+    broadcast_array_impl(array, &missing_dims, shape)
+}
+pub(crate) fn broadcast_array_impl(
+    array: ArrayAny,
+    missing_dims: &[usize],
+    shape: &[u64],
+) -> Result<ArrayAny, jix_core::Error> {
     pub(crate) enum Either<L, R> {
         Left(L),
         Right(R),
     }
 
-    let missing_dims_n = shape.len().saturating_sub(array.ndim());
-    let array = if missing_dims_n > 0 {
-        let missing_dims = (0..missing_dims_n).collect::<DimArray<_>>();
-        Either::Left(InsertDim::new_array(array, missing_dims.as_slice())?)
+    let array = if missing_dims.is_empty() {
+        Either::Left(array)
     } else {
-        Either::Right(array)
+        Either::Right(InsertDim::new_array(array, missing_dims)?)
     };
 
     let array = match array {
         Either::Left(arr) => {
             if shape == arr.shape() {
-                arr.into_any()
+                arr
             } else {
                 Broadcast::new_array(arr, shape)?.into_any()
             }
         }
         Either::Right(arr) => {
             if shape == arr.shape() {
-                arr
+                arr.into_any()
             } else {
                 Broadcast::new_array(arr, shape)?.into_any()
             }

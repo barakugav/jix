@@ -105,6 +105,10 @@ def test_setitem_strided_values(kind):
         (Ellipsis, jix.asarray(src.T + 500)),
         ((slice(None), 0, 0), jix.asarray(np.int64(600))),
         (1, jix.asarray(src + 700).T.slice(1)),
+        # lazy values, broadcast with leading and dropped dims inserted
+        ((slice(None), 1), jix.asarray(np.arange(4)) + 800),
+        ((slice(None), slice(None), 3), jix.asarray(np.arange(3).reshape(1, 3)) + 900),
+        ((0, slice(1, 3)), jix.asarray(np.arange(4).reshape(1, 4)) + 1000),
     ]:
         a[index] = value
         expected[index] = value.numpy() if isinstance(value, jix.Array) else value
@@ -204,7 +208,7 @@ def test_setitem_from_self_raises(kind):
     a = new_mutable(kind, np.zeros((3, 4)))
     b = new_mutable(kind, np.ones((3, 4)))
     for value in [a, a + 1, jix.compact(np.ones(4)) + a, b + a, a.T.T, a.sum(dim=0)]:
-        with pytest.raises(ValueError, match="reads this array"):
+        with pytest.raises(ValueError, match="depends on this array"):
             a[...] = value
     np.testing.assert_array_equal(a.numpy(), np.zeros((3, 4)))
     a[...] = a.plain() + 1

@@ -17,7 +17,7 @@ use pyo3::types::{PyAnyMethods, PyComplex, PyDict, PyFloat, PyInt, PyString, PyT
 use crate::dtype::dtype_to_numpy;
 use crate::misc::shares_storage_impl;
 use crate::ops::common::broadcast_strides;
-use crate::ops::{Operand, RoundingMode, broadcast_array, cast_safe};
+use crate::ops::{Operand, RoundingMode, broadcast_array_impl, cast_safe};
 use crate::type_hint::{
     Dim, ItemOrTuple, NumpyArray, NumpyDtype, Shape, ShapeLen, ValueOrUnimplemented,
 };
@@ -485,9 +485,8 @@ impl PyArray {
     /// ```
     #[getter]
     pub fn block_shape<'py>(&self, py: Python<'py>) -> PyResult<Option<Shape<'py>>> {
-        let arr = &self.arr;
         let block_shape = py.detach(|| {
-            let variant = arr.storage().downcast_variant_ref()?;
+            let variant = self.arr.storage().downcast_variant_ref()?;
             Some(variant.as_compact()?.block_shape().to_vec())
         });
         let Some(block_shape) = block_shape else {
@@ -792,8 +791,7 @@ impl PyArray {
     /// ```
     #[pyo3(signature = (*, mutable=false))]
     pub fn plain<'py>(&self, py: Python<'py>, mutable: bool) -> PyResult<Bound<'py, PyArray>> {
-        let arr = &self.arr;
-        let plain = py.detach(|| arr.to_plain()).into_py_result()?;
+        let plain = py.detach(|| self.arr.to_plain()).into_py_result()?;
         let array = Self::new_mut_maybe(plain, mutable);
         array.copy_numpy_dtype_from(py, self);
         Bound::new(py, array)
@@ -867,13 +865,22 @@ impl PyArray {
                     .into_py_result();
             }
 
-            let mut value = broadcast_array(value, &out_shape).into_py_result()?;
-            let dropped = (0..index.len())
-                .filter(|&d| drop_dims[d])
-                .collect::<DimArray<_>>();
-            if !dropped.is_empty() {
-                value = value.insert_dim(dropped.as_slice()).into_any();
-            }
+            // broadcast value to match the shape of the written region
+            let value = {
+                let mut leading = out_shape.len().saturating_sub(value.ndim());
+                let mut new_dims = DimArray::new();
+                for (d, &dropped) in drop_dims.iter().enumerate() {
+                    if dropped {
+                        new_dims.push(d);
+                    } else if leading > 0 {
+                        new_dims.push(d);
+                        leading -= 1;
+                    }
+                }
+                let value_shape = index.iter().map(|r| r.end - r.start).collect::<DimArray<_>>();
+                broadcast_array_impl(value, new_dims.as_slice(), &value_shape).into_py_result()?
+            };
+
             let offset = index.iter().map(|r| r.start).collect::<DimArray<_>>();
             self_mut.assign_array(&offset, &value, None).into_py_result()
         })
@@ -990,10 +997,9 @@ impl PyArray {
 
     /// Copy the array. Supported for Compact and Plain arrays, otherwise raise `TypeError`.
     pub fn __copy__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, Self>> {
-        let arr = &self.arr;
-        let mutable = self.mutable();
         let copy = py.detach(|| {
-            let variant = arr.storage().downcast_variant_ref();
+            let mutable = self.mutable();
+            let variant = self.arr.storage().downcast_variant_ref();
             let variant = variant.as_ref();
             if let Some(compact) = variant.and_then(|v| v.as_compact()) {
                 let copy = Array::from_storage(compact).clone_compact()?;
