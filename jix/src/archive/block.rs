@@ -3,7 +3,7 @@ use std::mem::MaybeUninit;
 
 use crate::archive::common::{ArchiveReader, ArchiveWriter, Section, map_read_error};
 use crate::archive::schema;
-use crate::codec::{Codec, DecoderCodecConfig, Filter, MAX_FILTERS};
+use crate::codec::{Codec, CodecParams, Filter, MAX_FILTERS};
 use crate::dtype::{DTYPE_NESTING_MAX, Dtype};
 use crate::error::{Error, Result, bail, ensure, error};
 use crate::storage::ArchiveValidation;
@@ -60,8 +60,13 @@ where
         assert!(self.nitems.is_multiple_of(self.block_size as u64));
         let nblocks = self.nitems / self.block_size as u64;
 
-        let mut block_writer =
-            BlockArchiveWriter::start(writer, nblocks, self.block_size, self.decoder_config())?;
+        let mut block_writer = BlockArchiveWriter::start(
+            writer,
+            nblocks,
+            self.block_size,
+            self.dtype(),
+            self.codec_params(),
+        )?;
         for block_index in 0..nblocks {
             block_writer.write_compressed_block(block_index, self.block_bytes(block_index)?)?;
         }
@@ -110,29 +115,30 @@ where
         writer: &'w mut ArchiveWriter<W>,
         nblocks: u64,
         block_size: BlockSize,
-        decoder_config: &DecoderCodecConfig,
+        dtype: &Dtype,
+        codec_params: &CodecParams,
     ) -> Result<Self> {
         let blocks_loc = BlockLocation::alloc_table(nblocks)?;
         let nitems = nblocks * block_size as u64;
         ensure!(
-            decoder_config.dtype.nesting_depth() <= DTYPE_NESTING_MAX,
+            dtype.nesting_depth() <= DTYPE_NESTING_MAX,
             InvalidArgument,
             "struct dtype is nested more than the maximum {DTYPE_NESTING_MAX} levels"
         );
 
         // Write header
         let header = schema::BlockTableHeader {
-            dtype: Some(decoder_config.dtype.to_proto()),
+            dtype: Some(dtype.to_proto()),
             nitems,
             block_size: block_size as u64,
             codec: Some(schema::Codec {
-                kind: Some(match decoder_config.codec {
+                kind: Some(match codec_params.codec {
                     Codec::Zstd => schema::codec::Kind::Zstd(schema::ZstdCodec {
-                        level: decoder_config.level as i32,
+                        level: codec_params.level as i32,
                     }),
                 }),
             }),
-            filters: decoder_config
+            filters: codec_params
                 .filters
                 .iter()
                 .map(|f| schema::Filter {
@@ -363,14 +369,20 @@ where
             .as_ref()
             .ok_or_else(|| error!(InvalidArchive, "missing dtype in header"))
             .and_then(Dtype::from_proto)?;
-        let decoder_config = DecoderCodecConfig {
+        let codec_params = CodecParams {
             codec,
-            filters,
-            dtype,
             level,
+            filters,
         };
 
-        Self::new(block_data, blocks_loc, nblocks, block_size, decoder_config)
+        Self::new(
+            block_data,
+            blocks_loc,
+            nblocks,
+            block_size,
+            dtype,
+            codec_params,
+        )
     }
 }
 
@@ -473,7 +485,7 @@ mod tests {
     use crate::Context;
     use crate::archive::common::{ArchiveReader, ArchiveWriter};
     use crate::archive::schema;
-    use crate::codec::EncoderParams;
+    use crate::codec::CodecParams;
     use crate::dtype::Dtyped;
     use crate::storage::ArchiveValidation;
     use crate::storage::block::{BlockSize, BlockTable, Owned};
@@ -489,7 +501,7 @@ mod tests {
             unsafe { cast_slice::<T, u8>(items) },
             T::DTYPE,
             block_size,
-            &EncoderParams::default(),
+            &CodecParams::default(),
         )
         .unwrap();
         let mut writer = ArchiveWriter::new(&mut stream, schema::ArchiveType::BlockTable).unwrap();

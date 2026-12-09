@@ -107,10 +107,10 @@ where
             (c_spec.block_shape(), c_spec.block_shape_fixed_dims()),
         ]);
         let cache_id = ArrayCacheId::new();
-        let encoder_params = x_spec
-            .encoder_params()
-            .or(y_spec.encoder_params())
-            .or(c_spec.encoder_params())
+        let codec_params = x_spec
+            .codec_params()
+            .or(y_spec.codec_params())
+            .or(c_spec.codec_params())
             .cloned();
         let mut spec = ArraySpecDynamic::new(
             block_shape,
@@ -118,7 +118,7 @@ where
             element_cost,
             read_shape_scale_weight,
             read_layout_order,
-            encoder_params,
+            codec_params,
         );
         // read_data pulls condition and y, so it reads in one pass only if they are views
         let views = c_spec.read_tiling() == ReadTiling::ZeroCopy

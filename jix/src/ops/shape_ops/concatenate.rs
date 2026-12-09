@@ -145,14 +145,14 @@ where
                 .collect::<Vec<_>>();
             combine_block_layout(&inputs)
         };
-        let encoder_params = specs.iter().find_map(|sp| sp.encoder_params()).cloned();
+        let codec_params = specs.iter().find_map(|sp| sp.codec_params()).cloned();
         let mut spec = ArraySpecDynamic::new(
             block_shape,
             block_shape_fixed_dims,
             element_cost,
             read_shape_scale_weight,
             read_layout_order,
-            encoder_params,
+            codec_params,
         );
         spec.flags = spec
             .flags

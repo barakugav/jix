@@ -13,7 +13,6 @@
 
 use std::marker::PhantomData;
 
-use crate::codec::EncoderParams;
 use crate::dimension::dim_arr;
 use crate::dtype::{Alignment, Dtype};
 use crate::element_type::check_element_type;
@@ -538,11 +537,11 @@ where
     S: BlockTableStorage,
 {
     fn codec(&self) -> &crate::storage::Codec {
-        &self.blocks.decoder_config().codec
+        &self.blocks.codec_params().codec
     }
 
     fn filters(&self) -> &[crate::storage::Filter] {
-        self.blocks.decoder_config().filters.as_ref()
+        self.blocks.codec_params().filters.as_ref()
     }
 
     fn block_shape_fixed_dims(&self) -> Vec<bool> {
@@ -936,14 +935,9 @@ unsafe fn write_data_fn_impl<'a, D: Dimension>(
     let block_len = block_shape.as_ref().iter().product::<u64>() as usize * itemsize;
     let copier = NdCopier::new(&dtype);
 
-    // Encode with the codec, level and filters of the stored blocks
-    let decoder_config = blocks.decoder_config();
-    let encoder_params = EncoderParams {
-        codec: decoder_config.codec.clone(),
-        level: decoder_config.level,
-        filters: decoder_config.filters.clone(),
-    };
-    let encoder = context.encoder(&encoder_params, &dtype);
+    // Encode with the params of the stored blocks
+    let codec_params = blocks.codec_params().clone();
+    let encoder = context.encoder(&codec_params, &dtype);
     let compressed_bound = encoder.encode_bound(block_len);
     let mut compressed_buf = context.allocate_buf(compressed_bound, dtype.alignment());
     let mut block_buf = context.allocate_buf(block_len, dtype.alignment());

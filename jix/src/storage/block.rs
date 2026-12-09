@@ -2,7 +2,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use crate::Context;
-use crate::codec::{DecoderCodecConfig, EncoderParams};
+use crate::codec::CodecParams;
 use crate::dtype::Dtype;
 use crate::error::{Result, ensure, error};
 use crate::util::{SendSync, Unaligned};
@@ -67,7 +67,7 @@ impl BlockLocation {
 ///
 /// Items are stored as a flat sequence of `nitems` elements of type `dtype`. The sequence is
 /// split into blocks of `block_size` items each; every block is compressed independently using
-/// the codec pipeline described by `decoder_config`. All blocks are full - `nitems` must be an
+/// the codec pipeline described by `codec_params`. All blocks are full - `nitems` must be an
 /// exact multiple of `block_size`.
 ///
 /// The compressed bytes of all blocks live in a single byte buffer (`block_data`), in any order.
@@ -101,7 +101,8 @@ where
     /// block_size).
     pub(crate) block_size: BlockSize,
 
-    decoder_config: DecoderCodecConfig,
+    dtype: Dtype,
+    codec_params: CodecParams,
 }
 impl<S> BlockTable<S>
 where
@@ -117,7 +118,8 @@ where
     ///   in order. Locations are not checked here: an out-of-bounds block fails when read.
     /// - `nblocks` - number of blocks; must equal `blocks_loc.len()`.
     /// - `block_size` - number of items per block (must be `> 0`).
-    /// - `decoder_config` - codec and dtype configuration used when decoding blocks.
+    /// - `dtype` - element type of the stored items.
+    /// - `codec_params` - the params the blocks were encoded with.
     ///
     /// # Errors
     ///
@@ -127,7 +129,8 @@ where
         blocks_loc: S::Data<BlockLocation>,
         nblocks: u64,
         block_size: BlockSize,
-        decoder_config: DecoderCodecConfig,
+        dtype: Dtype,
+        codec_params: CodecParams,
     ) -> Result<Self> {
         ensure!(block_size > 0, InvalidArgument, "block_size must be > 0");
         let nitems = nblocks * block_size as u64;
@@ -137,14 +140,15 @@ where
             blocks_loc,
             nitems,
             block_size,
-            decoder_config,
+            dtype,
+            codec_params,
         })
     }
 
     /// Get the dtype of items in this storage.
     #[inline(always)]
     pub(crate) fn dtype(&self) -> &Dtype {
-        &self.decoder_config.dtype
+        &self.dtype
     }
 
     /// Get the number of blocks in this storage.
@@ -204,7 +208,7 @@ where
         );
 
         let block_data = self.block_bytes(block_idx)?;
-        let decoder = context.decoder(&self.decoder_config);
+        let decoder = context.decoder(&self.codec_params, &self.dtype);
         decoder.decode(block_data, buf)
     }
 
@@ -214,7 +218,8 @@ where
             blocks_loc: self.blocks_loc.as_ref(),
             nitems: self.nitems,
             block_size: self.block_size,
-            decoder_config: self.decoder_config.clone(),
+            dtype: self.dtype.clone(),
+            codec_params: self.codec_params.clone(),
         }
     }
 
@@ -238,13 +243,14 @@ where
             blocks_loc,
             nitems: self.nitems,
             block_size: self.block_size,
-            decoder_config: self.decoder_config.clone(),
+            dtype: self.dtype.clone(),
+            codec_params: self.codec_params.clone(),
         })
     }
 
     #[inline(always)]
-    pub(crate) fn decoder_config(&self) -> &DecoderCodecConfig {
-        &self.decoder_config
+    pub(crate) fn codec_params(&self) -> &CodecParams {
+        &self.codec_params
     }
 }
 
@@ -260,7 +266,8 @@ impl Clone for BlockTable<View<'_>> {
             blocks_loc: self.blocks_loc,
             nitems: self.nitems,
             block_size: self.block_size,
-            decoder_config: self.decoder_config.clone(),
+            dtype: self.dtype.clone(),
+            codec_params: self.codec_params.clone(),
         }
     }
 }
@@ -291,7 +298,8 @@ pub(crate) struct OwnedBlockTableBuilder {
     block_data: Vec<u8>,
     blocks_loc: Vec<BlockLocation>,
     block_size: BlockSize,
-    decoder_config: DecoderCodecConfig,
+    dtype: Dtype,
+    codec_params: CodecParams,
     nblocks: u64,
 }
 
@@ -299,13 +307,15 @@ impl OwnedBlockTableBuilder {
     pub(crate) fn start(
         nblocks: u64,
         block_size: BlockSize,
-        decoder_config: DecoderCodecConfig,
+        dtype: Dtype,
+        codec_params: CodecParams,
     ) -> Result<Self> {
         Ok(Self {
             block_data: Vec::new(),
             blocks_loc: BlockLocation::alloc_table(nblocks)?,
             block_size,
-            decoder_config,
+            dtype,
+            codec_params,
             nblocks,
         })
     }
@@ -316,7 +326,8 @@ impl OwnedBlockTableBuilder {
             self.blocks_loc,
             self.nblocks,
             self.block_size,
-            self.decoder_config,
+            self.dtype,
+            self.codec_params,
         )
     }
 }
@@ -342,7 +353,7 @@ impl BlockTable<Owned> {
     /// Build a `BlockTable` by encoding raw item bytes in one shot.
     ///
     /// Splits `data` into blocks of `block_size * dtype.itemsize()` bytes and compresses each with
-    /// `encoder_params`. This is the single-call alternative to the incremental
+    /// `codec_params`. This is the single-call alternative to the incremental
     /// [`OwnedBlockTableBuilder`].
     ///
     /// # Arguments
@@ -350,7 +361,7 @@ impl BlockTable<Owned> {
     /// - `data` - contiguous raw (uncompressed) item bytes.
     /// - `dtype` - element type of the stored items.
     /// - `block_size` - number of items per block (must be `> 0`).
-    /// - `encoder_params` - codec pipeline (filters + compressor) applied to each block.
+    /// - `codec_params` - codec pipeline (filters + compressor) applied to each block.
     ///
     /// # Errors
     ///
@@ -364,7 +375,7 @@ impl BlockTable<Owned> {
         data: &[u8],
         dtype: Dtype,
         block_size: BlockSize,
-        encoder_params: &EncoderParams,
+        codec_params: &CodecParams,
     ) -> Result<Self> {
         let itemsize = dtype.itemsize();
         ensure!(itemsize > 0, InternalError, "itemsize must be > 0");
@@ -383,7 +394,7 @@ impl BlockTable<Owned> {
 
         let b_size_bytes = block_size as usize * itemsize as usize;
         let context = Context::default();
-        let encoder = context.encoder(encoder_params, &dtype);
+        let encoder = context.encoder(codec_params, &dtype);
         let max_blk_cdata_len = encoder.encode_bound(b_size_bytes);
 
         let nblocks = nitems / block_size as usize;
@@ -404,18 +415,13 @@ impl BlockTable<Owned> {
             blocks_loc[block_idx] = BlockLocation::new(block_data_len as u64, blk_cdata_len as u32);
         }
 
-        let decoder_config = DecoderCodecConfig {
-            codec: encoder_params.codec.clone(),
-            filters: encoder_params.filters.clone(),
-            dtype: dtype.clone(),
-            level: encoder_params.level,
-        };
         BlockTable::new(
             block_data,
             blocks_loc,
             nblocks as u64,
             block_size,
-            decoder_config,
+            dtype,
+            codec_params.clone(),
         )
     }
 
@@ -489,7 +495,7 @@ impl BlockTableStorage for Mmap {
 mod tests {
     use super::{BlockSize, BlockTable};
     use crate::Context;
-    use crate::codec::EncoderParams;
+    use crate::codec::CodecParams;
     use crate::dtype::Dtyped;
     use crate::error::Result;
     use crate::storage::block::{BlockTableStorage, Owned};
@@ -508,7 +514,7 @@ mod tests {
     fn build_from_items<T>(
         items: &[T],
         block_size: BlockSize,
-        encoder_params: &EncoderParams,
+        codec_params: &CodecParams,
     ) -> Result<BlockTable<Owned>>
     where
         T: Dtyped,
@@ -517,14 +523,14 @@ mod tests {
             unsafe { cast_slice::<T, u8>(items) },
             T::DTYPE,
             block_size,
-            encoder_params,
+            codec_params,
         )
     }
 
     #[test]
     fn build_single_block() {
         let items: Vec<u8> = (0u8..8).collect();
-        let table = build_from_items(&items, 8, &EncoderParams::default()).unwrap();
+        let table = build_from_items(&items, 8, &CodecParams::default()).unwrap();
         assert_eq!(table.nblocks(), 1);
         assert_eq!(table.nitems, 8);
         let mut context = Context::default();
@@ -534,7 +540,7 @@ mod tests {
     #[test]
     fn build_multiple_blocks_exact_divisor() {
         let items: Vec<u8> = (0u8..12).collect();
-        let table = build_from_items(&items, 4, &EncoderParams::default()).unwrap();
+        let table = build_from_items(&items, 4, &CodecParams::default()).unwrap();
         assert_eq!(table.nblocks(), 3);
         assert_eq!(table.nitems, 12);
         let mut context = Context::default();
@@ -548,7 +554,7 @@ mod tests {
         // 10 items, block_size=4 -> not divisible, should panic
         let items: Vec<u8> = (0u8..10).collect();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            build_from_items(&items, 4, &EncoderParams::default()).unwrap();
+            build_from_items(&items, 4, &CodecParams::default()).unwrap();
         }));
         assert!(result.is_err());
     }
@@ -556,7 +562,7 @@ mod tests {
     #[test]
     fn build_with_itemsize_greater_than_one() {
         let items: Vec<u32> = vec![10, 20, 30, 40];
-        let table = build_from_items(&items, 2, &EncoderParams::default()).unwrap();
+        let table = build_from_items(&items, 2, &CodecParams::default()).unwrap();
         assert_eq!(table.nblocks(), 2);
         assert_eq!(table.nitems, 4);
         let mut context = Context::default();
@@ -570,11 +576,11 @@ mod tests {
 
     #[test]
     fn out_of_bounds_block_location_is_an_error() {
-        let table = build_from_items(&[0u8; 4], 4, &EncoderParams::default()).unwrap();
+        let table = build_from_items(&[0u8; 4], 4, &CodecParams::default()).unwrap();
         let locs = [super::BlockLocation::new(0, u32::MAX)];
-        let config = table.decoder_config.clone();
-        let bad =
-            BlockTable::<super::View<'_>>::new(table.block_data.as_ref(), &locs, 1, 4, config);
+        let (dtype, params) = (table.dtype.clone(), table.codec_params.clone());
+        let data = table.block_data.as_ref();
+        let bad = BlockTable::<super::View<'_>>::new(data, &locs, 1, 4, dtype, params);
         let bad = bad.unwrap();
         assert!(bad.block_bytes(0).is_err());
         let mut buf = [0u8; 4];
@@ -584,7 +590,7 @@ mod tests {
     #[test]
     fn to_owned_packs_the_blocks_in_order() {
         let items: Vec<u8> = (0..12).collect();
-        let table = build_from_items(&items, 4, &EncoderParams::default()).unwrap();
+        let table = build_from_items(&items, 4, &CodecParams::default()).unwrap();
 
         // Lay the blocks out in reverse with a gap after each
         let mut data = Vec::new();
@@ -595,8 +601,8 @@ mod tests {
             data.extend_from_slice(bytes);
             data.extend_from_slice(&[0xAB; 5]);
         }
-        let config = table.decoder_config.clone();
-        let shuffled = BlockTable::<super::View<'_>>::new(&data, &locs, 3, 4, config);
+        let (dtype, params) = (table.dtype.clone(), table.codec_params.clone());
+        let shuffled = BlockTable::<super::View<'_>>::new(&data, &locs, 3, 4, dtype, params);
 
         let owned = shuffled.unwrap().to_owned().unwrap();
         let mut context = Context::default();
@@ -612,24 +618,24 @@ mod tests {
 
     #[test]
     fn to_owned_out_of_bounds_block_is_an_error() {
-        let table = build_from_items(&[0u8; 4], 4, &EncoderParams::default()).unwrap();
+        let table = build_from_items(&[0u8; 4], 4, &CodecParams::default()).unwrap();
         let locs = [super::BlockLocation::new(0, u32::MAX)];
-        let config = table.decoder_config.clone();
-        let bad =
-            BlockTable::<super::View<'_>>::new(table.block_data.as_ref(), &locs, 1, 4, config);
+        let (dtype, params) = (table.dtype.clone(), table.codec_params.clone());
+        let data = table.block_data.as_ref();
+        let bad = BlockTable::<super::View<'_>>::new(data, &locs, 1, 4, dtype, params);
         assert!(bad.unwrap().to_owned().is_err());
     }
 
     fn make_storage<T: Dtyped>(
         items: &[T],
         block_size: BlockSize,
-        encoder_params: &EncoderParams,
+        codec_params: &CodecParams,
     ) -> BlockTable<Owned> {
         BlockTable::build_from_data(
             unsafe { cast_slice::<T, u8>(items) },
             T::DTYPE,
             block_size,
-            encoder_params,
+            codec_params,
         )
         .unwrap()
     }
@@ -651,7 +657,7 @@ mod tests {
     #[test]
     fn single_block_u8_round_trips() {
         let items: Vec<u8> = (0..8).collect();
-        let s = make_storage(&items, 8, &EncoderParams::default());
+        let s = make_storage(&items, 8, &CodecParams::default());
         assert_eq!(s.nitems, 8);
         assert_eq!(s.block_size, 8);
         assert_eq!(s.dtype(), &u8::DTYPE);
@@ -661,7 +667,7 @@ mod tests {
     #[test]
     fn two_blocks_i32_round_trips() {
         let items: Vec<i32> = (0..8).collect();
-        let s = make_storage(&items, 4, &EncoderParams::default());
+        let s = make_storage(&items, 4, &CodecParams::default());
         assert_eq!(s.nitems, 8);
         assert_eq!(s.block_size, 4);
         assert_eq!(read_block_items::<i32, _>(&s, 0), items[..4]);
@@ -671,7 +677,7 @@ mod tests {
     #[test]
     fn multiple_blocks_f32_round_trips() {
         let items: Vec<f32> = (0..12).map(|x| x as f32 * 0.5).collect();
-        let s = make_storage(&items, 4, &EncoderParams::default());
+        let s = make_storage(&items, 4, &CodecParams::default());
         assert_eq!(s.nitems, 12);
         assert_eq!(s.block_size, 4);
         for b in 0..3 {
@@ -682,7 +688,7 @@ mod tests {
     #[test]
     fn buffer_too_small_returns_error() {
         let items: Vec<u8> = (0..4).collect();
-        let s = make_storage(&items, 4, &EncoderParams::default());
+        let s = make_storage(&items, 4, &CodecParams::default());
         let mut buf = vec![0u8; 3]; // one byte short
         let context = Context::default();
         assert!(s.read_block(0, &mut buf, &context).is_err());

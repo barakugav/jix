@@ -427,7 +427,7 @@ pub(crate) mod tests {
     use ndarray::array;
 
     use super::Array;
-    use crate::codec::EncoderParams;
+    use crate::codec::CodecParams;
     use crate::dtype::Dtyped;
     use crate::storage::block::{BlockSize, BlockTable};
     use crate::storage::{ArrayBlockTableStorageBase, Compact, CompactParams};
@@ -463,7 +463,7 @@ pub(crate) mod tests {
             .iter()
             .flat_map(|b| unsafe { cast_slice::<T, u8>(b) }.iter().copied())
             .collect();
-        BlockTable::build_from_data(&data, T::DTYPE, block_len, &EncoderParams::default()).unwrap()
+        BlockTable::build_from_data(&data, T::DTYPE, block_len, &CodecParams::default()).unwrap()
     }
 
     pub(crate) fn array<T>(

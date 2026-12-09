@@ -1,6 +1,6 @@
 use std::sync::{Arc, LazyLock};
 
-use crate::codec::{Codec, EncoderParams, Filter};
+use crate::codec::{Codec, CodecParams, Filter};
 use crate::context::CacheScope;
 use crate::dtype::{Dtype, Itemsize};
 use crate::error::{Result, check_dtype_size_nonzero, check_ndim, check_shape_overflow, ensure};
@@ -154,7 +154,8 @@ impl<S: StorageReadParamsMut> StorageReadParamsMut for Box<S> {
 /// # When are params applied?
 ///
 /// - When a new array is constructed, such as via [`Array::compact_ndarray`]: the data is split
-///   into blocks per the block layout, and each block is compressed with the encoder params.
+///   into blocks per the block layout, and each block is compressed with the codec, level and
+///   filters.
 /// - When an array is copied, such as via [`Array::compact`] or [`Array::compact_with`]: unset
 ///   params are inherited from the source array. A compact source (not a lazy view) keeps its
 ///   block shape and codec. A lazy view (e.g. from `Add`, `Reshape`) takes the codec of the first
@@ -190,7 +191,7 @@ pub struct CompactParams {
     pub(crate) block_shape: Option<DimArray<BlockSize>>,
     pub(crate) block_shape_fixed_dims: Option<DimBitmap>,
     pub(crate) block_size: Option<u64>,
-    pub(crate) encoder_params: Option<EncoderParams>,
+    pub(crate) codec_params: Option<CodecParams>,
     pub(crate) read_params: Option<ReadParams>, // inherited from a source array
 }
 
@@ -263,8 +264,8 @@ impl CompactParams {
     /// the other two to their defaults.
     #[must_use]
     pub fn codec(mut self, codec: Codec) -> Self {
-        self.encoder_params
-            .get_or_insert_with(EncoderParams::default)
+        self.codec_params
+            .get_or_insert_with(CodecParams::default)
             .codec(codec);
         self
     }
@@ -279,8 +280,8 @@ impl CompactParams {
     ///
     /// Fails with `InvalidArgument` if `level` does not fit in an `i8`.
     pub fn level(mut self, level: i32) -> Result<Self> {
-        self.encoder_params
-            .get_or_insert_with(EncoderParams::default)
+        self.codec_params
+            .get_or_insert_with(CodecParams::default)
             .level(level)?;
         Ok(self)
     }
@@ -299,8 +300,8 @@ impl CompactParams {
     ///
     /// Returns `InvalidArgument` if `filters` contains more than 4 elements.
     pub fn filters(mut self, filters: &[Filter]) -> Result<Self> {
-        self.encoder_params
-            .get_or_insert_with(EncoderParams::default)
+        self.codec_params
+            .get_or_insert_with(CodecParams::default)
             .filters(filters)?;
         Ok(self)
     }
@@ -319,8 +320,8 @@ impl CompactParams {
     }
 
     pub(crate) fn inherit_unset_from_spec(&mut self, spec: &ArraySpec<'_>, dtype: &Dtype) {
-        if self.encoder_params.is_none() {
-            self.encoder_params = spec.encoder_params().cloned();
+        if self.codec_params.is_none() {
+            self.codec_params = spec.codec_params().cloned();
         }
 
         if self.block_shape.is_none() {
@@ -582,7 +583,7 @@ impl CompactParams {
             // Only compact arrays have a codec
             flags
                 .is_compact()
-                .then(|| params.encoder_params.unwrap_or_default()),
+                .then(|| params.codec_params.unwrap_or_default()),
             flags,
         );
 
@@ -700,7 +701,7 @@ pub(crate) struct ArraySpecDynamic {
 
     /// The codec params of the first compact array reachable from this array, `None` if there is
     /// none. [`Array::compact`](crate::Array::compact) inherits them.
-    pub(crate) encoder_params: Option<EncoderParams>,
+    pub(crate) codec_params: Option<CodecParams>,
 
     /// The set of array IDs reachable more than once from this array, that are accessed with the
     /// same index as this array, e.g. `x` in `x + x`.
@@ -718,7 +719,7 @@ impl ArraySpecOwned {
         block_shape_fixed_dims: DimBitmap,
         block_size: u64,
         read_params: ReadParams,
-        encoder_params: Option<EncoderParams>,
+        codec_params: Option<CodecParams>,
         flags: ArraySpecFlags,
     ) -> Self {
         let shared = ArraySpecShared {
@@ -732,7 +733,7 @@ impl ArraySpecOwned {
             1.0,
             dim_arr(ndim, |_| ScaleWeight::NONE),
             dim_arr(ndim, |i| i as DimIdx), // default to C-order
-            encoder_params,
+            codec_params,
         );
         dynamic.flags = flags;
         Self {
@@ -787,8 +788,8 @@ impl<'a> ArraySpec<'a> {
         &self.shared().read_params
     }
     #[inline(always)]
-    pub(crate) fn encoder_params(&self) -> Option<&'a EncoderParams> {
-        self.dynamic().encoder_params.as_ref()
+    pub(crate) fn codec_params(&self) -> Option<&'a CodecParams> {
+        self.dynamic().codec_params.as_ref()
     }
     #[inline(always)]
     pub(crate) fn block_shape(&self) -> &'a DimArray<BlockSize> {
@@ -866,7 +867,7 @@ impl ArraySpecDynamic {
         element_cost: f32,
         read_shape_scale_weight: DimArray<ScaleWeight>,
         read_layout_order: DimArray<DimIdx>,
-        encoder_params: Option<EncoderParams>,
+        codec_params: Option<CodecParams>,
     ) -> Self {
         debug_assert_eq!(read_shape_scale_weight.len(), block_shape.len());
         debug_assert_eq!(read_layout_order.len(), block_shape.len());
@@ -879,7 +880,7 @@ impl ArraySpecDynamic {
             read_shape_scale_weight,
             read_shape_scale_order,
             read_layout_order,
-            encoder_params,
+            codec_params,
 
             arrays_to_cache: None,
             arrays_to_cache_potentially: None,
@@ -1541,7 +1542,7 @@ mod tests {
         let bit = Array::compact_ndarray_with(&nd, params).unwrap();
         let byte = Array::compact_ndarray(&nd).unwrap();
         let plain = Array::plain_ndarray(nd.clone()).unwrap();
-        assert!(plain.storage().spec().encoder_params().is_none());
+        assert!(plain.storage().spec().codec_params().is_none());
 
         let c = (plain.view() + bit.view()).compact().unwrap();
         assert!(matches!(c.compression_filters(), [Filter::BitShuffle]));
@@ -2068,7 +2069,7 @@ mod tests {
         use crate::codec::{Codec, Filter};
 
         // Unset by default -> getters return None.
-        assert!(CompactParams::new().encoder_params.is_none());
+        assert!(CompactParams::new().codec_params.is_none());
 
         let params = CompactParams::new()
             .codec(Codec::Zstd)
@@ -2077,11 +2078,11 @@ mod tests {
             .filters(&[Filter::ByteShuffle, Filter::BitShuffle])
             .unwrap();
 
-        let encoder_params = params.encoder_params.as_ref().unwrap();
-        assert!(matches!(encoder_params.codec, Codec::Zstd));
-        assert_eq!(encoder_params.level, 7);
-        assert_eq!(encoder_params.filters.len(), 2);
-        assert_eq!(encoder_params.filters.len(), 2);
+        let codec_params = params.codec_params.as_ref().unwrap();
+        assert!(matches!(codec_params.codec, Codec::Zstd));
+        assert_eq!(codec_params.level, 7);
+        assert_eq!(codec_params.filters.len(), 2);
+        assert_eq!(codec_params.filters.len(), 2);
     }
 
     #[test]

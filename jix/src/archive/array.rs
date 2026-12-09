@@ -8,7 +8,8 @@ use crate::archive::block::{BlockArchiveWriter, BlockTableStorageRead};
 use crate::archive::common::{ArchiveReader, ArchiveWriter};
 use crate::archive::schema;
 use crate::archive::version::lib_version;
-use crate::codec::{DecoderCodecConfig, EncoderParams};
+use crate::codec::CodecParams;
+use crate::dtype::Dtype;
 use crate::error::{Error, Result, check_ndim, ensure, error};
 use crate::storage::block::{BlockSize, BlockTable, BlockTableStorage};
 use crate::storage::{
@@ -382,9 +383,9 @@ impl<S: StorageBase> Array<S> {
         fn builder_init<'w, W: Write + Seek>(
             writer: &'w mut ArchiveWriter<W>,
             shape: Vec<u64>,
-        ) -> impl FnOnce(u64, &[BlockSize], DecoderCodecConfig) -> Result<BlockArchiveWriter<'w, W>>
+        ) -> impl FnOnce(u64, &[BlockSize], &Dtype, &CodecParams) -> Result<BlockArchiveWriter<'w, W>>
         {
-            move |nblocks, block_shape, decoder_config| {
+            move |nblocks, block_shape, dtype, codec_params| {
                 let header = schema::ArrayHeader {
                     shape,
                     block_shape: block_shape.iter().map(|s| *s as u64).collect(),
@@ -392,7 +393,7 @@ impl<S: StorageBase> Array<S> {
                 writer.write_message(&header).map_err(Error::io)?;
 
                 let block_size = block_shape.iter().cloned().try_shape_product().unwrap();
-                BlockArchiveWriter::start(writer, nblocks, block_size, &decoder_config)
+                BlockArchiveWriter::start(writer, nblocks, block_size, dtype, codec_params)
             }
         }
 
@@ -531,14 +532,9 @@ where
         );
 
         // Later compactions reuse the file's codec, level and filters
-        let decoder_config = blocks.decoder_config();
         let params = CompactParams {
             block_shape: Some(block_shape),
-            encoder_params: Some(EncoderParams {
-                codec: decoder_config.codec.clone(),
-                level: decoder_config.level,
-                filters: decoder_config.filters.clone(),
-            }),
+            codec_params: Some(blocks.codec_params().clone()),
             ..CompactParams::default()
         };
         Self::new(blocks, shape, params)
