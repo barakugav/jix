@@ -125,9 +125,44 @@ impl StorageBase for &dyn StorageBase {
     crate::ops::impl_element_type_change_default!();
 }
 
+macro_rules! impl_storage_mut_ptr {
+    (<$($gen:tt),*>, $Ptr:ty) => {
+        impl<$($gen),*> StorageMut for $Ptr where S: StorageMut {
+            #[inline]
+            unsafe fn write_data_fn<'a>(
+                &mut self,
+                index: &Index<'_>,
+                context: &Context,
+                spec: Option<&ArraySpec<'_>>,
+                data: impl FnMut(&Index<'_>, &Context, OutBuf<'_, 'a>) -> Result<()>,
+            ) -> Result<()>
+            where
+                Self: Sized,
+            {
+                unsafe { (**self).write_data_fn(index, context, spec, data) }
+            }
+
+            #[inline]
+            unsafe fn write_data_fn_dyn<'a>(
+                &mut self,
+                index: &Index<'_>,
+                context: &Context,
+                spec: Option<&ArraySpec<'_>>,
+                data: &mut dyn FnMut(&Index<'_>, &Context, OutBuf<'_, 'a>) -> Result<()>,
+            ) -> Result<()> {
+                unsafe { (**self).write_data_fn_dyn(index, context, spec, data) }
+            }
+        }
+    };
+}
+impl_storage_mut_ptr!(<'s, S>, &'s mut S);
+impl_storage_mut_ptr!(<S>, Box<S>);
+
+/// Mutations through a shared pointer are possible if &S is mutable, e.g. a
+/// [`StorageRwLock`](crate::storage::StorageRwLock).
 macro_rules! impl_storage_mut_shared_ptr {
-    ($Ptr:ident) => {
-        impl<S> StorageMut for $Ptr<S>
+    (<$($gen:tt),*>, $Ptr:ty) => {
+        impl<$($gen),*> StorageMut for $Ptr
         where
             S: StorageBase,
             for<'s> &'s S: StorageMut,
@@ -161,5 +196,73 @@ macro_rules! impl_storage_mut_shared_ptr {
         }
     };
 }
-impl_storage_mut_shared_ptr!(Rc);
-impl_storage_mut_shared_ptr!(Arc);
+impl_storage_mut_shared_ptr!(<S>, Rc<S>);
+impl_storage_mut_shared_ptr!(<S>, Arc<S>);
+impl_storage_mut_shared_ptr!(<'p, S>, &'p Rc<S>);
+impl_storage_mut_shared_ptr!(<'p, S>, &'p Arc<S>);
+impl_storage_mut_shared_ptr!(<'p, S>, &'p Box<S>);
+impl_storage_mut_shared_ptr!(<'p, 't, S>, &'p &'t S);
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    use ndarray::{Ix2, array};
+
+    use crate::Array;
+    use crate::storage::{Compact, Storage, StorageMut, StorageRwLock};
+
+    fn assert_mutable<S: StorageMut + Storage<Item = i32>>(mut a: Array<S>) {
+        a.set(&[0, 1], 7).unwrap();
+        a.assign_ndarray(&[1, 0], &array![[8i32, 9]]).unwrap();
+        assert_eq!(a.to_ndarray::<Ix2>().unwrap(), array![[1, 7, 3], [8, 9, 6]]);
+    }
+
+    fn compact() -> Compact<i32> {
+        Array::compact_ndarray(&array![[1i32, 2, 3], [4, 5, 6]])
+            .unwrap()
+            .into_storage()
+    }
+
+    fn locked() -> StorageRwLock<Compact<i32>> {
+        StorageRwLock::new(compact())
+    }
+
+    #[test]
+    fn storage_mut_ptrs() {
+        let mut storage = compact();
+        assert_mutable(Array::from_storage(&mut storage));
+        assert_eq!(
+            Array::from_storage(storage).to_ndarray::<Ix2>().unwrap(),
+            array![[1, 7, 3], [8, 9, 6]]
+        );
+        assert_mutable(Array::from_storage(Box::new(compact())));
+        assert_mutable(Array::from_storage(Box::new(locked())));
+    }
+
+    #[test]
+    fn storage_mut_shared_ptrs() {
+        assert_mutable(Array::from_storage(Rc::new(locked())));
+        assert_mutable(Array::from_storage(Arc::new(locked())));
+        assert_mutable(Array::from_storage(Rc::new(Rc::new(locked()))));
+        assert_mutable(Array::from_storage(Arc::new(Arc::new(locked()))));
+        assert_mutable(Array::from_storage(Arc::new(Box::new(locked()))));
+        let lock = locked();
+        assert_mutable(Array::from_storage(Arc::new(&lock)));
+
+        // a view of a shared array is mutable as the array is, and the mutation is shared
+        let rc = Array::from_storage(Rc::new(locked()));
+        assert_mutable(rc.view());
+        let arc = Array::from_storage(Arc::new(locked()));
+        assert_mutable(arc.view());
+        assert_eq!(
+            arc.to_ndarray::<Ix2>().unwrap(),
+            array![[1, 7, 3], [8, 9, 6]]
+        );
+        let boxed = Array::from_storage(Box::new(locked()));
+        assert_mutable(boxed.view());
+        let borrowed = Array::from_storage(&lock);
+        assert_mutable(borrowed.view());
+    }
+}
