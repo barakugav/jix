@@ -762,6 +762,7 @@ impl<'a> ArraySpec<'a> {
         Self { dynamic, ..self }
     }
 
+    #[allow(clippy::wrong_self_convention)]
     pub(crate) fn to_owned(&self) -> ArraySpecOwned {
         ArraySpecOwned {
             shared: Arc::clone(self.shared),
