@@ -80,38 +80,12 @@ where
             y.shape()
         );
 
-        let x_spec = x.spec();
-        let y_spec = y.spec();
-        let c_spec = condition.spec();
+        let specs = [x.spec(), y.spec(), condition.spec()];
+        let [x_spec, y_spec, c_spec] = specs;
         let (element_cost, read_shape_scale_weight, read_layout_order) =
-            combine_elementwise_hints(&[
-                (
-                    x_spec.element_cost(),
-                    x_spec.read_shape_scale_weight(),
-                    x_spec.read_layout_order(),
-                ),
-                (
-                    y_spec.element_cost(),
-                    y_spec.read_shape_scale_weight(),
-                    y_spec.read_layout_order(),
-                ),
-                (
-                    c_spec.element_cost(),
-                    c_spec.read_shape_scale_weight(),
-                    c_spec.read_layout_order(),
-                ),
-            ]);
-        let (block_shape, block_shape_fixed_dims) = combine_block_layout(&[
-            (x_spec.block_shape(), x_spec.block_shape_fixed_dims()),
-            (y_spec.block_shape(), y_spec.block_shape_fixed_dims()),
-            (c_spec.block_shape(), c_spec.block_shape_fixed_dims()),
-        ]);
-        let cache_id = ArrayCacheId::new();
-        let codec_params = x_spec
-            .codec_params()
-            .or(y_spec.codec_params())
-            .or(c_spec.codec_params())
-            .cloned();
+            combine_elementwise_hints(&specs);
+        let (block_shape, block_shape_fixed_dims) = combine_block_layout(&specs);
+        let codec_params = combine_codec_params(&specs);
         let mut spec = ArraySpecDynamic::new(
             block_shape,
             block_shape_fixed_dims,
@@ -130,9 +104,12 @@ where
             } else {
                 ReadTiling::Tiled
             })
-            .with_may_locks_any_specs(&[&x_spec, &y_spec, &c_spec]);
-        spec.add_cache_ids_from([&x_spec, &y_spec, &c_spec]);
+            .with_may_locks_any_specs(&specs);
+
+        let cache_id = ArrayCacheId::new();
+        spec.add_cache_ids_from(&specs);
         spec.add_cache_id(cache_id);
+
         Ok(Self {
             condition,
             x,

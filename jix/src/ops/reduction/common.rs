@@ -226,7 +226,7 @@ impl<S: StorageBase, K> ReductionOp<S, K> {
             spec.flags = spec.flags.with_may_lock(inner_spec.may_lock());
 
             let cache_id = ArrayCacheId::new();
-            spec.add_cache_ids_from([&inner_spec]);
+            spec.add_cache_ids_from(&[inner_spec]);
             let cache_scope = spec.with_cache_scope();
             spec.add_cache_id(cache_id);
 

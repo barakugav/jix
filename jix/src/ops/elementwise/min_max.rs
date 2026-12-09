@@ -214,20 +214,9 @@ where
         );
         let specs = [a.spec(), min.spec(), max.spec()];
         let (element_cost, read_shape_scale_weight, read_layout_order) =
-            combine_elementwise_hints(&specs.each_ref().map(|spec| {
-                (
-                    spec.element_cost(),
-                    spec.read_shape_scale_weight(),
-                    spec.read_layout_order(),
-                )
-            }));
-        let (block_shape, block_shape_fixed_dims) = combine_block_layout(
-            &specs
-                .each_ref()
-                .map(|spec| (spec.block_shape().as_slice(), spec.block_shape_fixed_dims())),
-        );
-        let cache_id = ArrayCacheId::new();
-        let codec_params = specs.iter().find_map(|sp| sp.codec_params()).cloned();
+            combine_elementwise_hints(&specs);
+        let (block_shape, block_shape_fixed_dims) = combine_block_layout(&specs);
+        let codec_params = combine_codec_params(&specs);
         let mut spec = ArraySpecDynamic::new(
             block_shape,
             block_shape_fixed_dims,
@@ -238,10 +227,13 @@ where
         );
         spec.flags = spec
             .flags
-            .with_read_tiling(ReadTiling::fused_specs(&specs))
+            .with_read_tiling(ReadTiling::fused(&specs))
             .with_may_locks_any_specs(&specs);
-        spec.add_cache_ids_from(specs.each_ref());
+
+        let cache_id = ArrayCacheId::new();
+        spec.add_cache_ids_from(&specs);
         spec.add_cache_id(cache_id);
+
         Ok(Self {
             a,
             min,

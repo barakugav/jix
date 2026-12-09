@@ -135,7 +135,7 @@ pub(crate) mod prelude {
     pub(crate) use crate::scalar::bool8;
     pub(crate) use crate::storage::cache_id::ArrayCacheId;
     pub(crate) use crate::storage::params::{
-        ArraySpecDynamic, ArraySpecFlags, ReadTiling, combine_block_layout,
+        ArraySpecDynamic, ArraySpecFlags, ReadTiling, combine_block_layout, combine_codec_params,
         combine_elementwise_hints, combine_select_hints, read_layout_order_insert_dont_care_dim,
     };
     pub(crate) use crate::storage::{

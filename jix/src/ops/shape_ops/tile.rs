@@ -102,7 +102,7 @@ impl<S: StorageBase> Tile<S> {
             .flags
             .with_read_tiling(inner_spec.read_tiling().pulled_copy())
             .with_may_lock(inner_spec.may_lock());
-        spec.add_cache_ids_from([&inner_spec]);
+        spec.add_cache_ids_from(&[inner_spec]);
         let cache_scope = spec.with_cache_scope();
 
         Ok(Self {

@@ -97,7 +97,7 @@ impl<S: StorageBase> PermuteDims<S> {
             .flags
             .with_read_tiling(inner_spec.read_tiling().forwarded())
             .with_may_lock(inner_spec.may_lock());
-        spec.add_cache_ids_from([&inner_spec]);
+        spec.add_cache_ids_from(&[inner_spec]);
         let cache_scope = spec.with_cache_scope();
         let dims = dim_arr(ndim, |i| dims[i] as DimIdx);
         Ok(Self {

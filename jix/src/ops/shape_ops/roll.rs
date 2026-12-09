@@ -57,7 +57,7 @@ impl<S: StorageBase> Roll<S> {
         let inner_spec = array.spec();
         let mut spec = inner_spec.dynamic().clone();
         spec.flags = ArraySpecFlags::new()
-            .with_read_tiling(ReadTiling::pushed_pieces_specs(&[&inner_spec]))
+            .with_read_tiling(ReadTiling::pushed_pieces(&[inner_spec]))
             .with_may_lock(inner_spec.may_lock());
         let cache_scope = spec.with_cache_scope();
         Ok(Self {
