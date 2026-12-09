@@ -93,7 +93,7 @@ use crate::{Array, Context, Dim, DimDyn, DimVec, Dimension, ElementType, Storage
 ///
 /// A `Compact` array can be mutated in place, e.g. by
 /// [`Array::assign_array`](crate::Array::assign_array): each block the mutation touches is encoded
-/// again with the codec and filters of the array.
+/// again with the codec, compression level and filters of the array.
 pub struct Compact<ET>(pub(crate) ArrayBlockTableStorageBase<crate::storage::block::Owned, ET>);
 
 /// Borrowed, block-compressed nd-array storage.
@@ -816,7 +816,7 @@ impl<S: CompactStorageMethods> Array<S> {
     ///
     /// The compressed blocks are copied as they are, without decompressing them, so it is much
     /// cheaper than [`compact`](Array::compact), which decodes and re-encodes the data. The copy
-    /// keeps the block shape, codec, filters and read params.
+    /// keeps the block shape, codec, compression level, filters and read params.
     ///
     /// # Examples
     ///
@@ -936,14 +936,12 @@ unsafe fn write_data_fn_impl<'a, D: Dimension>(
     let block_len = block_shape.as_ref().iter().product::<u64>() as usize * itemsize;
     let copier = NdCopier::new(&dtype);
 
-    // Encode with the codec and filters of the stored blocks, which decode with them
+    // Encode with the codec, level and filters of the stored blocks
     let decoder_config = blocks.decoder_config();
     let encoder_params = EncoderParams {
         codec: decoder_config.codec.clone(),
+        level: decoder_config.level,
         filters: decoder_config.filters.clone(),
-        level: own_spec
-            .encoder_params()
-            .map_or(EncoderParams::default().level, |p| p.level),
     };
     let encoder = context.encoder(&encoder_params, &dtype);
     let compressed_bound = encoder.encode_bound(block_len);

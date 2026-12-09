@@ -408,6 +408,7 @@ impl BlockTable<Owned> {
             codec: encoder_params.codec.clone(),
             filters: encoder_params.filters.clone(),
             dtype: dtype.clone(),
+            level: encoder_params.level,
         };
         BlockTable::new(
             block_data,

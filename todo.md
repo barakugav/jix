@@ -21,4 +21,4 @@
 - remove ArchiveValidation arg from read_from_file and friends. Instead, have a separate func `Array::validate_invariants` that can be called later
 - add Filter::DimPermute
 - add Filter::Delta
-- write compression level to archive
+- consider removing the `params` arg, use kwrgs instead

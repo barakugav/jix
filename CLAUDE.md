@@ -176,10 +176,11 @@ decompressor (`Context::thread_ctx`). When no block shape is given, one is auto-
 according to the CPU cache sizes.
 Codec pipeline (`jix/src/codec/`): `raw bytes -> filters (byte-shuffle default, bit-shuffle) -> codec
 (zstd) -> stored bytes`, reversed on read. Write settings (block layout, codec, level, filters) live in
-`CompactParams`; the codec and filters are serialized into the archive, so readers never need to know
-them in advance. Read-time settings such as the read size (how much data one read pass pulls) live
-in `ReadParams` and are never stored: `Context::read_params_mut`, or `Array::read_params_mut` on
-a compact or plain array, whose `read_params()` the reads without a context use. Methods specific to
+`CompactParams`; the codec, level and filters are serialized into the archive, so readers never
+need to know them in advance, and a read array is compacted and mutated again with them. Read-time
+settings such as the read size (how much data one read pass pulls) live in `ReadParams` and are
+never stored: `Context::read_params_mut`, or `Array::read_params_mut` on a compact or plain array,
+whose `read_params()` the reads without a context use. Methods specific to
 compact or plain storages are defined on the storage traits `CompactStorageMethods(Mut)` /
 `PlainStorageMethods(Mut)` (plus `StorageReadParamsMut`, shared by both), and mirrored as inherent
 methods on `Array<S>` for such an `S`, so users don't import the traits; only storages implement them.

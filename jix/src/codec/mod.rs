@@ -203,6 +203,7 @@ pub(crate) struct DecoderCodecConfig {
     pub(crate) codec: Codec,
     pub(crate) filters: ArrayVec<Filter, MAX_FILTERS>,
     pub(crate) dtype: Dtype,
+    pub(crate) level: i8,
 }
 
 pub(crate) struct Decoder<'a> {
@@ -317,6 +318,7 @@ mod tests {
                 codec: Codec::Zstd,
                 filters: (0..nfilters).map(|_| Filter::ByteShuffle).collect(),
                 dtype: Dtype::new_ref::<u8>().clone(),
+                level: 3,
             };
             let mut dst = [0xEEu8; 64];
             let err = ctx.decoder(&config).decode(&src, &mut dst).unwrap_err();

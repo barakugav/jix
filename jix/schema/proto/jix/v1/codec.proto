@@ -6,8 +6,12 @@ import "google/protobuf/empty.proto";
 
 message Codec {
   oneof kind {
-    google.protobuf.Empty zstd = 1;
+    ZstdCodec zstd = 1;
   }
+}
+
+message ZstdCodec {
+  sint32 level = 1;
 }
 
 message Filter {

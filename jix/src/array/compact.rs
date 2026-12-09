@@ -205,6 +205,7 @@ fn compact_into_builder_dyn<B: BlockTableBuilder, D: Dimension>(
         codec: encoder_params.codec.clone(),
         filters: encoder_params.filters.clone(),
         dtype: dtype.clone(),
+        level: encoder_params.level,
     };
 
     let itemsize = dtype.itemsize() as usize;

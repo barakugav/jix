@@ -127,7 +127,9 @@ where
             block_size: block_size as u64,
             codec: Some(schema::Codec {
                 kind: Some(match decoder_config.codec {
-                    Codec::Zstd => schema::codec::Kind::Zstd(()),
+                    Codec::Zstd => schema::codec::Kind::Zstd(schema::ZstdCodec {
+                        level: decoder_config.level as i32,
+                    }),
                 }),
             }),
             filters: decoder_config
@@ -264,9 +266,11 @@ where
             .codec
             .and_then(|c| c.kind)
             .ok_or_else(|| error!(InvalidArchive, "unknown or missing codec in header"))?;
-        let codec = match codec {
-            schema::codec::Kind::Zstd(()) => Codec::Zstd,
+        let (codec, level) = match codec {
+            schema::codec::Kind::Zstd(zstd) => (Codec::Zstd, zstd.level),
         };
+        let level = i8::try_from(level)
+            .map_err(|_| error!(InvalidArchive, "compression level {level} is out of range"))?;
         ensure!(
             header.filters.len() <= MAX_FILTERS,
             InvalidArchive,
@@ -363,6 +367,7 @@ where
             codec,
             filters,
             dtype,
+            level,
         };
 
         Self::new(block_data, blocks_loc, nblocks, block_size, decoder_config)

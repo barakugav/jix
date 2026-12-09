@@ -26,8 +26,8 @@ impl Array<Compact<TypeDyn>> {
     /// the array occupies only part of a larger file, or
     /// [`read_from_file_mmap`](Array::read_from_file_mmap) for memory-mapped (zero-copy) loading.
     ///
-    /// The array keeps the block shape, codec and filters of the file, and arrays later compacted
-    /// from it inherit them. Its read size can be set with
+    /// The array keeps the block shape, codec, compression level and filters of the file, and
+    /// arrays later compacted from it inherit them. Its read size can be set with
     /// [`read_params_mut`](Array::read_params_mut).
     ///
     /// # Arguments
@@ -530,14 +530,14 @@ where
             expected_nblocks
         );
 
-        // Later compactions reuse the file's codec and filters. The level is not stored.
+        // Later compactions reuse the file's codec, level and filters
         let decoder_config = blocks.decoder_config();
         let params = CompactParams {
             block_shape: Some(block_shape),
             encoder_params: Some(EncoderParams {
                 codec: decoder_config.codec.clone(),
+                level: decoder_config.level,
                 filters: decoder_config.filters.clone(),
-                ..EncoderParams::default()
             }),
             ..CompactParams::default()
         };
@@ -675,6 +675,56 @@ mod tests {
                 .unwrap(),
             src
         );
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // zstd
+    fn read_keeps_the_file_level() {
+        let src = ndarray::Array1::from_shape_fn(4096, |i| (i * i % 251) as u32);
+        let compact = |level: i32| {
+            let params = CompactParams::new().block_shape(&[1024]).unwrap();
+            Array::compact_ndarray_with(&src, params.level(level).unwrap()).unwrap()
+        };
+        let blocks = |a: &CompactArray<u32>| {
+            let blocks = &a.storage().0.blocks;
+            (0..4)
+                .map(|i| blocks.block_bytes(i).unwrap().to_vec())
+                .collect::<Vec<_>>()
+        };
+        fn write_read<S: StorageBase>(a: &Array<S>) -> CompactArray<u32> {
+            let mut bytes = Cursor::new(Vec::new());
+            a.write_to(&mut bytes, CompactParams::default()).unwrap();
+            bytes.rewind().unwrap();
+            let b = Array::read_from(bytes, None, ArchiveValidation::Strict).unwrap();
+            b.into_typed::<u32>().unwrap()
+        }
+        let a = compact(19);
+        // The levels compress differently, so the blocks show which one was used
+        assert_ne!(blocks(&a), blocks(&compact(3)));
+
+        // Both from a compact array and from a lazy view over it
+        let mut b = write_read(&a);
+        assert_eq!(blocks(&write_read(&(a.clone() + 0u32))), blocks(&a));
+
+        // Compactions and mutations use the level too
+        assert_eq!(blocks(&b.compact().unwrap()), blocks(&a));
+        b.assign_ndarray(&[0], &src).unwrap();
+        assert_eq!(blocks(&b), blocks(&a));
+    }
+
+    #[test]
+    fn header_level_out_of_i8_range_is_rejected() {
+        let a = Array::compact_ndarray(&ndarray::array![0u8, 1, 2, 3]).unwrap();
+        let set_level = |level| {
+            move |_: &mut schema::ArrayHeader, b: &mut schema::BlockTableHeader| {
+                b.codec = Some(schema::Codec {
+                    kind: Some(schema::codec::Kind::Zstd(schema::ZstdCodec { level })),
+                });
+            }
+        };
+        assert!(read_edited(&a, set_level(-128)).is_ok());
+        let err = read_edited(&a, set_level(128)).unwrap_err();
+        assert_eq!(err.kind(), crate::error::ErrorKind::InvalidArchive);
     }
 
     #[test]
