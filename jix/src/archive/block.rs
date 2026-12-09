@@ -1,5 +1,6 @@
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::mem::MaybeUninit;
+use std::num::NonZero;
 
 use crate::archive::common::{ArchiveReader, ArchiveWriter, Section, map_read_error};
 use crate::archive::schema;
@@ -273,10 +274,17 @@ where
             .and_then(|c| c.kind)
             .ok_or_else(|| error!(InvalidArchive, "unknown or missing codec in header"))?;
         let (codec, level) = match codec {
-            schema::codec::Kind::Zstd(zstd) => (Codec::Zstd, zstd.level),
+            schema::codec::Kind::Zstd(zstd) => {
+                (Codec::Zstd, NonZero::new(zstd.level).map(NonZero::get))
+            }
         };
-        let level = i8::try_from(level)
-            .map_err(|_| error!(InvalidArchive, "compression level {level} is out of range"))?;
+        let level = level
+            .map(|level| {
+                i8::try_from(level).map_err(|_| {
+                    error!(InvalidArchive, "compression level {level} is out of range")
+                })
+            })
+            .transpose()?;
         ensure!(
             header.filters.len() <= MAX_FILTERS,
             InvalidArchive,
@@ -370,8 +378,8 @@ where
             .ok_or_else(|| error!(InvalidArchive, "missing dtype in header"))
             .and_then(Dtype::from_proto)?;
         let codec_params = CodecParams {
+            level: level.unwrap_or(CodecParams::default_level(&codec)),
             codec,
-            level,
             filters,
         };
 

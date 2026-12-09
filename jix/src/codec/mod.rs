@@ -44,9 +44,11 @@ pub(crate) struct CodecParams {
 }
 impl Default for CodecParams {
     fn default() -> Self {
+        let codec = Codec::Zstd;
+        let level = Self::default_level(&codec);
         Self {
-            codec: Codec::Zstd,
-            level: 3,
+            codec,
+            level,
             filters: ArrayVec::from_slice([Filter::ByteShuffle].as_slice()).unwrap(),
         }
     }
@@ -72,6 +74,12 @@ impl CodecParams {
             )
         })?;
         Ok(self)
+    }
+
+    pub(crate) fn default_level(codec: &Codec) -> i8 {
+        match codec {
+            Codec::Zstd => 3,
+        }
     }
 
     /// Set the pre-compression filter pipeline (up to 4 filters).
