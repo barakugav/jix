@@ -12,7 +12,6 @@
 - fast path for read/write to python bytes object, releasing the GIL
 - deep type-erased op chains (x = x + 1 in a Python loop) recurse once per op on read and drop, and overflow the stack
 - Plain::read_data and numpy(out=) build &[u8]/&mut [u8] over the whole strided span, element-disjoint views alias (UB); once fixed, make the PlainViewMut ndarray constructors safe again
-- support writes to Compact and Plain
 - review inlines, remove inline from alloc_out_buf
 - route power(float, PyInt > i32) to (float, float)
 - variance of finite data with deviations that overflow returns NaN instead of inf
@@ -22,3 +21,4 @@
 - remove ArchiveValidation arg from read_from_file and friends. Instead, have a separate func `Array::validate_invariants` that can be called later
 - add Filter::DimPermute
 - add Filter::Delta
+- write compression level to archive

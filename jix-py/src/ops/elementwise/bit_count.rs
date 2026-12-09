@@ -188,7 +188,7 @@ pub fn byteswap<'py>(array: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyArray>>
         dispatch = { [u16, i16, u32, i32, u64, i64], None }
     );
     let res = dispatch_table.dispatch1(array)?;
-    Bound::new(py, PyArray::from_core(res))
+    Bound::new(py, PyArray::new(res))
 }
 
 define_op1!(

@@ -1,5 +1,5 @@
-mod common;
-pub(crate) use common::plain_from_numpy;
+pub(crate) mod common;
+pub(crate) use common::{Operand, plain_from_numpy};
 
 mod as_array;
 pub use as_array::*;

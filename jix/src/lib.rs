@@ -9,7 +9,8 @@
 //! - **Block-based compression** - the array is divided into an n-dimensional grid of fixed-size
 //!   blocks, each compressed independently. Only the blocks touched by a read request are
 //!   decompressed, enabling efficient random-access into large arrays without loading everything
-//!   into memory.
+//!   into memory. Similarly, mutating an element or a sub-region recompresses only the relevant
+//!   blocks.
 //!
 //! - **Lazy operation chains** - every operation (arithmetic, shape manipulation, type cast,
 //!   reduction, ...) returns a new [`Array<Op<...>>`](Array), rather than a materialized result.
@@ -26,7 +27,7 @@
 //! use ndarray::{Ix2, array};
 //!
 //! // Compress a 2-D f32 ndarray into a block-compressed Array<Compact>.
-//! let a = Array::compact_ndarray(&array![[1.5f32, 2.0, -9.0], [3.14, 6.17, 0.0]])?;
+//! let mut a = Array::compact_ndarray(&array![[1.5f32, 2.0, -9.0], [3.14, 6.17, 0.0]])?;
 //! assert_eq!(a.shape(), &[2, 3]);
 //! assert_eq!(a.dtype(), &f32::DTYPE);
 //!
@@ -41,6 +42,10 @@
 //!     a.to_ndarray_sub(&[0..2, 1..3])?,
 //!     array![[2.0, -9.0], [6.17, 0.0]]
 //! );
+//!
+//! // Mutate a region in place. Only the blocks it touches are decompressed and re-compressed.
+//! a.assign_ndarray(&[0, 1], &array![[7.0f32, 8.0]])?;
+//! assert_eq!(a.get(&[0, 2])?, 8.0);
 //!
 //! // Build a lazy operation pipeline - no data is read yet.
 //! let ones = Array::compact_ndarray(&ndarray::Array2::<f32>::ones((2, 3)))?;
@@ -127,6 +132,7 @@
 //! | [`Array<CompactMmap<...>>`](storage::CompactMmap) | Block-compressed array served from a memory-mapped file. Created by [`Array::read_from_file_mmap`]. |
 //! | [`Array<Op<...>>`](ops) | Lazy operation views defined in [`ops`]. Wrap one or more arrays; apply their transformation on each read. |
 //! | [`Array<Plain<T>>`](storage::Plain) | Zero-copy view of a contiguous or strided in-memory buffer. Created by [`Array::plain_ndarray`] (owned) or [`Array::plain_ndarray_ref`] (borrowed). |
+//! | [`ArrayAny`] / [`ArrayAnyMut`] | Storage-erased arrays, to hold different storages in one type. [`ArrayAnyMut`] owns its storage, and can be mutated. |
 //!
 //! # Operations
 //!
@@ -167,6 +173,33 @@
 //! `insert_dim`, `remove_dim`, `flip`, `roll`, `tile`, `repeat`, `concatenate`, `stack`
 //!
 //! **Type cast** - `cast::<T>()` converts each element to T.
+//!
+//!
+//! # Mutating arrays
+//!
+//! An array whose storage implements [`StorageMut`] can be mutated in place, using
+//! [`set`](Array::set), [`assign_ndarray`](Array::assign_ndarray), or other assignment methods.
+//! The mutable storages are [`Compact`](storage::Compact), [`Plain`](storage::Plain)
+//! and [`ArrayAnyMut`]. Memory-mapped arrays, borrowed views and lazy operation views are read-only.
+//!
+//! Mutating a region of a compact array decompresses only the blocks the region covers in part,
+//! and re-compresses every block it touches, with the codec and filters of the array. Mutating a
+//! single element re-compresses its whole block, so mutate in bulk where you can, and pick a block
+//! shape that matches how the array is mutated.
+//!
+//! ```
+//! use jix::Array;
+//! use ndarray::array;
+//!
+//! let mut a = Array::compact_ndarray(&array![[1i32, 2, 3], [4, 5, 6]])?;
+//! a.set(&[0, 0], 10)?;
+//! a.assign_ndarray(&[1, 1], &array![[50, 60]])?;
+//! // Assign a lazy pipeline over another array, without materializing it
+//! let b = Array::compact_ndarray(&array![[1i32, 1]])?;
+//! a.assign_array(&[0, 1], &(b * 7), None)?;
+//! assert_eq!(a.to_ndarray()?, array![[10, 7, 7], [4, 50, 60]]);
+//! # Ok::<(), jix::Error>(())
+//! ```
 //!
 //!
 //! # Element types
@@ -238,15 +271,6 @@
 //! let result = typed.exp().sum(0).compact()?;
 //! # Ok::<(), jix::Error>(())
 //! ```
-//!
-//!
-//! # Number of dims
-//!
-//! The number of dims of an array is a runtime property, read from [`Array::shape`] and limited to
-//! [`NDIM_MAX`]. Shape arguments are plain `&[u64]` slices (e.g. `reshape(&[2, 3])`), and
-//! [`Array::to_ndarray`] returns an ndarray of whichever dimension type
-//! the caller asks for (checked at runtime), e.g. `to_ndarray::<ndarray::Ix2>()` or
-//! `to_ndarray::<ndarray::IxDyn>()`.
 //!
 //!
 //! # Codec pipeline
@@ -450,7 +474,7 @@ pub type ArrayAny<ET = TypeDyn> = Array<storage::StorageAny<ET>>;
 /// An array whose storage backend is hidden behind a `Box<dyn StorageMut>`.
 ///
 /// Like [`ArrayAny`], but the storage is owned instead of shared: it can't be cloned, and it can be
-/// written, e.g. with [`assign_array`](Array::assign_array) or [`set`](Array::set).
+/// mutated, e.g. with [`assign_array`](Array::assign_array) or [`set`](Array::set).
 ///
 /// Create one with [`Array::into_any_mut`].
 pub type ArrayAnyMut<ET = TypeDyn> = Array<storage::StorageAnyMut<ET>>;

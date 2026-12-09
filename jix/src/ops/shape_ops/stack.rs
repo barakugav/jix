@@ -140,7 +140,8 @@ where
         );
         spec.flags = spec
             .flags
-            .with_read_tiling(ReadTiling::pushed_pieces_specs(&specs));
+            .with_read_tiling(ReadTiling::pushed_pieces_specs(&specs))
+            .with_may_locks_any_specs(&specs);
         spec.add_cache_ids_from(specs.as_slice());
         let cache_scope = spec.with_cache_scope();
 

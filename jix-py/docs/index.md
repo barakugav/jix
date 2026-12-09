@@ -5,7 +5,7 @@ Python bindings for the [`jix`](https://github.com/barakugav/jix) Rust library.
 **Block-based compression.** An array is split into a grid of fixed-size nd-blocks, each
 compressed independently. On a read request for a sub-region of the array, only the blocks that
 overlap the requested region are decompressed, so random access into large arrays is relatively
-cheap.
+cheap. Similarly, mutating an element or a sub-region recompresses only the relevant blocks.
 
 **Lazy operation chains.** Every operation - arithmetic, shape change, reduction, type cast -
 returns a new view that wraps the input(s) and records the transformation; nothing is computed
@@ -39,6 +39,12 @@ result.write_to("normalized.jix")
 # Load back; use mmap=True for zero-copy access to large files.
 b = jix.read_array("normalized.jix", mmap=True)
 print(b.shape, b.dtype)  # (1000, 1000) float32
+
+# Mutate a region of an array in place. Only the blocks it touches are
+# decompressed and re-compressed.
+m = jix.compact(np.zeros((1000, 1000), dtype=np.float32), mutable=True)
+m[0, :10] = np.arange(10, dtype=np.float32)
+m[1:3] = a[0:2] * 2
 ```
 
 ## When should I use this library?

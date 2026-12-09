@@ -102,7 +102,8 @@ impl<S: StorageBase> Slice<S> {
         );
         spec.flags = spec
             .flags
-            .with_read_tiling(inner_spec.read_tiling().forwarded());
+            .with_read_tiling(inner_spec.read_tiling().forwarded())
+            .with_may_lock(inner_spec.may_lock());
         spec.add_cache_ids_from([&inner_spec]);
         let cache_scope = spec.with_cache_scope();
 
@@ -456,7 +457,8 @@ mod tests {
 
     use super::SliceItem;
     use crate::array::Array;
-    use crate::storage::{ArrayStorageExt, Index};
+    use crate::storage::{Index, StorageExt};
+    use crate::util::StorageExtTests;
     use crate::util::{ScalarStrategy, arr_params, shape_strategy};
     use crate::{CompactArray, Context, PlainArray, StorageBase};
 
@@ -497,13 +499,12 @@ mod tests {
     fn identity_rangefull_as_compact() {
         let a = make2d(arange(12), 3, 4).slice((.., ..));
         assert!(!a.is_compact());
-        assert!(a.storage().as_compact().is_some());
+        assert!(a.storage().is_compact_variant());
         assert!(
-            make2d(arange(12), 3, 4)
+            !make2d(arange(12), 3, 4)
                 .slice((.., 1..))
                 .storage()
-                .as_compact()
-                .is_none()
+                .is_compact_variant()
         );
     }
 

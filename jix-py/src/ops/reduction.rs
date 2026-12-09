@@ -69,7 +69,7 @@ macro_rules! define_reduction_op {
             if keepdim {
                 res = keepdim_after_multi_reduction(res, &dims)?;
             }
-            Ok(crate::PyArray::from_core(res))
+            Ok(crate::PyArray::new(res))
         }
     };
 
@@ -114,7 +114,7 @@ macro_rules! define_reduction_op {
             if keepdim {
                 res = keepdim_after_reduction(res, dim)?;
             }
-            Ok(crate::PyArray::from_core(res))
+            Ok(crate::PyArray::new(res))
         }
     };
 }

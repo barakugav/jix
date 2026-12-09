@@ -827,6 +827,10 @@ impl<'a> ArraySpec<'a> {
     pub(crate) fn read_tiling(&self) -> ReadTiling {
         self.flags().read_tiling()
     }
+    #[inline(always)]
+    pub(crate) fn may_lock(&self) -> bool {
+        self.flags().may_lock()
+    }
 
     /// Scale a read tile to the `(min, max)` read size in items (see [`ReadSize::nitems`]). Seeds
     /// every dim from `block_shape` and scales them in order by
@@ -1098,6 +1102,9 @@ pub(crate) mod flags {
     const READ_TILING_SIZE: u32 = 2;
     const READ_TILING_MASK: u8 = ((1 << READ_TILING_SIZE) - 1) << READ_TILING_SHIFT;
 
+    /// A read may wait on a lock, like [`StorageRwLock`](crate::storage::StorageRwLock).
+    const MAY_LOCK: u8 = 0b0000_1000;
+
     #[allow(dead_code)]
     impl ArraySpecFlags {
         pub(crate) const fn new() -> Self {
@@ -1144,6 +1151,26 @@ pub(crate) mod flags {
             });
             self.0 = (self.0 & !READ_TILING_MASK) | (bits << READ_TILING_SHIFT);
             self
+        }
+
+        #[doc(hidden)]
+        pub const fn may_lock(&self) -> bool {
+            self.0 & MAY_LOCK != 0
+        }
+        pub(crate) const fn with_may_lock(mut self, may_lock: bool) -> Self {
+            if may_lock {
+                self.0 |= MAY_LOCK;
+            } else {
+                self.0 &= !MAY_LOCK;
+            }
+            self
+        }
+        #[inline(never)]
+        pub(crate) fn with_may_locks_any_specs<'a>(
+            self,
+            specs: &[impl Borrow<ArraySpec<'a>>],
+        ) -> Self {
+            self.with_may_lock(specs.iter().any(|spec| spec.borrow().flags().may_lock()))
         }
 
         const fn read_tiling_bits(read_tiling: ReadTiling) -> u8 {

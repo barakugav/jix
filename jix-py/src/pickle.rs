@@ -1,7 +1,7 @@
 use std::io::Cursor;
 
 use jix_core::__private::BlockShapeFixedDims;
-use jix_core::storage::{ArchiveValidation, CompactParams, ReadParams, StorageVariantRef};
+use jix_core::storage::{ArchiveValidation, CompactParams, ReadParams};
 use jix_core::{Array, StorageBase};
 use numpy::{PyArrayDescr, PyArrayDescrMethods, PyUntypedArray, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyTypeError, PyValueError};
@@ -13,7 +13,7 @@ use crate::archive::apply_read_params;
 use crate::array::resolve_array_params;
 use crate::dtype::dtype_from_numpy;
 use crate::ops::plain_from_numpy;
-use crate::util::{IntoPyResult, StorageFormatter};
+use crate::util::IntoPyResult;
 
 const PICKLE_VERSION: u32 = 1;
 
@@ -29,32 +29,40 @@ pub(crate) fn reduce_array<'py>(
     if read_size != ReadParams::default().read_size() {
         params.set_item("read_size", read_size)?;
     }
+    if array.mutable() {
+        params.set_item("mutable", true)?;
+    }
 
-    let (kind, data) = match arr.storage().downcast_variant_ref() {
-        Some(StorageVariantRef::Compact(compact)) => {
-            params.set_item("block_shape_fixed_dims", compact.block_shape_fixed_dims())?;
+    // The variant may hold a lock, never wait for it with the GIL held. Drop it before reading the
+    // array below, which takes the lock again
+    let (fixed_dims, is_plain) = py.detach(|| {
+        let variant = arr.storage().downcast_variant_ref();
+        let variant = variant.as_ref();
+        let compact = variant.and_then(|v| v.as_compact());
+        let fixed_dims = compact.map(|c| c.block_shape_fixed_dims().to_vec());
+        (fixed_dims, variant.is_some_and(|v| v.as_plain().is_some()))
+    });
+    let (kind, data) = if let Some(fixed_dims) = fixed_dims {
+        params.set_item("block_shape_fixed_dims", fixed_dims)?;
 
-            let mut bytes = Cursor::new(Vec::new());
-            py.detach(|| arr.write_to(&mut bytes, CompactParams::default()))
-                .into_py_result()?;
-            ("Compact", PyBytes::new(py, bytes.get_ref()).into_any())
+        let mut bytes = Cursor::new(Vec::new());
+        py.detach(|| arr.write_to(&mut bytes, CompactParams::default()))
+            .into_py_result()?;
+        ("Compact", PyBytes::new(py, bytes.get_ref()).into_any())
+    } else if is_plain {
+        // `numpy()` expands an inner shape of the dtype into trailing dims, so keep the dtype
+        let np_dtype = array.numpy_dtype(py)?;
+        if np_dtype.has_subarray() {
+            params.set_item("dtype", np_dtype)?;
         }
-        Some(StorageVariantRef::Plain(_)) => {
-            // `numpy()` expands an inner shape of the dtype into trailing dims, so keep the dtype
-            let np_dtype = array.numpy_dtype(py)?;
-            if np_dtype.has_subarray() {
-                params.set_item("dtype", np_dtype)?;
-            }
-            // TODO: `array.numpy` allocate a new numpy array, we can avoid this copy by creating
-            // a numpy array which directly views the underlying storage
-            ("Plain", array.numpy(py, None, None)?.0.into_any())
-        }
-        _ => {
-            return Err(PyTypeError::new_err(format!(
-                "Can't pickle jix array with storage `{}`, consider calling .compact() or .plain() first",
-                StorageFormatter(arr.storage()),
-            )));
-        }
+        // TODO: `array.numpy` allocate a new numpy array, we can avoid this copy by creating
+        // a numpy array which directly views the underlying storage
+        ("Plain", array.numpy(py, None, None)?.0.into_any())
+    } else {
+        return Err(PyTypeError::new_err(format!(
+            "Can't pickle jix array with storage `{}`, consider calling .compact() or .plain() first",
+            array.storage_str(py),
+        )));
     };
 
     let unpickle = py.import("jix")?.getattr("_unpickle_array")?;
@@ -86,10 +94,16 @@ pub fn _unpickle_array(args: &Bound<'_, PyTuple>) -> PyResult<PyArray> {
         resolve_array_params(py, Some(known), keys)
     };
 
+    let mutable = |params: &Bound<'_, PyDict>| -> PyResult<bool> {
+        let mutable = params.get_item("mutable")?.map(|v| v.extract::<bool>());
+        Ok(mutable.transpose()?.unwrap_or(false))
+    };
+
     let (_, kind, kind_args) = args.extract::<(u32, String, Bound<'_, PyAny>)>()?;
     match kind.as_str() {
         "Compact" => {
             let (bytes, params) = kind_args.extract::<(Bound<'_, PyBytes>, Bound<'_, PyDict>)>()?;
+            let mutable = mutable(&params)?;
             let fixed_dims = params
                 .get_item("block_shape_fixed_dims")?
                 .map(|v| v.extract::<Vec<bool>>())
@@ -106,11 +120,12 @@ pub fn _unpickle_array(args: &Bound<'_, PyTuple>) -> PyResult<PyArray> {
                     .set_block_shape_fixed_dims(&fixed_dims)
                     .into_py_result()?;
             }
-            Ok(PyArray::from_core(array.into_any()))
+            Ok(PyArray::new_mut_maybe(array, mutable))
         }
         "Plain" => {
             let (np_arr, params) =
                 kind_args.extract::<(Bound<'_, PyUntypedArray>, Bound<'_, PyDict>)>()?;
+            let mutable = mutable(&params)?;
             let np_dtype = match params.get_item("dtype")? {
                 Some(dtype) => {
                     let dtype = dtype.cast_into::<PyArrayDescr>()?;
@@ -129,7 +144,13 @@ pub fn _unpickle_array(args: &Bound<'_, PyTuple>) -> PyResult<PyArray> {
             let read_size = known_params(&params, &["read_size"])?.read_size;
 
             let array = plain_from_numpy(np_arr, dtype_from_numpy(&np_dtype)?, read_size)?;
-            let array = PyArray::from_core(array);
+            let array = if mutable {
+                // Python code may still reach the NumPy array, so write a copy of it
+                let copy = py.detach(|| array.to_plain()).into_py_result()?;
+                PyArray::new_mut(copy.into_any_mut())
+            } else {
+                PyArray::new(array)
+            };
             array.set_numpy_dtype_if_missing(np_dtype);
             Ok(array)
         }

@@ -152,6 +152,33 @@ mod write;
 /// [`CompactParams`](crate::storage::CompactParams), e.g. a block shape matching the expected
 /// access pattern) or [`to_plain`](Array::to_plain) after a shape change.
 ///
+/// # Mutations
+///
+/// An array whose storage implements [`StorageMut`] can be mutated in place, with
+/// [`set`](Array::set), [`assign_ndarray`](Array::assign_ndarray) or
+/// [`assign_array`](Array::assign_array).
+///
+/// The mutable storages are [`Compact`](crate::storage::Compact), [`Plain`](crate::storage::Plain),
+/// and [`ArrayAnyMut`]. Memory-mapped arrays, borrowed views and lazy operation views are read-only.
+/// Mutating a region of a compact array decompresses only the blocks the region covers in part,
+/// and re-compresses every block it touches, with the codec and filters of the array. Mutating a
+/// single element re-compresses its whole block, so mutate in bulk where you can, and pick a block
+/// shape that matches how the array is mutated.
+///
+/// ```
+/// use jix::Array;
+/// use ndarray::array;
+///
+/// let mut a = Array::compact_ndarray(&array![[1i32, 2, 3], [4, 5, 6]])?;
+/// a.set(&[0, 0], 10)?;
+/// a.assign_ndarray(&[1, 1], &array![[50, 60]])?;
+/// // Assign a lazy pipeline over another array, without materializing it
+/// let b = Array::compact_ndarray(&array![[1i32, 1]])?;
+/// a.assign_array(&[0, 1], &(b * 7), None)?;
+/// assert_eq!(a.to_ndarray()?, array![[10, 7, 7], [4, 50, 60]]);
+/// # Ok::<(), jix::Error>(())
+/// ```
+///
 /// # Element type tracking
 ///
 /// `S::ElementType` records the scalar element type at the type level. When the element type is

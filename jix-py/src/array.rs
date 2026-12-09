@@ -4,9 +4,9 @@ use std::sync::OnceLock;
 
 use jix_core::__private::ReadTiling;
 use jix_core::storage::{
-    Codec, CompactParams, CompactStorageMethods, Filter, StorageVariantRef, StridedBuf,
+    Codec, CompactParams, CompactStorageMethods, Filter, StorageAnyMut, StorageRwLock, StridedBuf,
 };
-use jix_core::{Array, ArrayAny, StorageBase};
+use jix_core::{Array, ArrayAny, ArrayAnyMut, StorageBase, StorageMut, TypeDyn};
 use numpy::{PyArrayDescr, PyArrayDescrMethods, PyUntypedArray, PyUntypedArrayMethods};
 use pyo3::exceptions::{
     PyIndexError, PyNotImplementedError, PyOverflowError, PyTypeError, PyValueError,
@@ -15,7 +15,9 @@ use pyo3::prelude::*;
 use pyo3::types::{PyAnyMethods, PyComplex, PyDict, PyFloat, PyInt, PyString, PyTuple};
 
 use crate::dtype::dtype_to_numpy;
-use crate::ops::{RoundingMode, plain_from_numpy};
+use crate::misc::shares_storage_impl;
+use crate::ops::common::broadcast_strides;
+use crate::ops::{Operand, RoundingMode, broadcast_array_impl, cast_safe};
 use crate::type_hint::{
     Dim, ItemOrTuple, NumpyArray, NumpyDtype, Shape, ShapeLen, ValueOrUnimplemented,
 };
@@ -68,6 +70,24 @@ use crate::util::{
 /// a[0, 1:3]           # shorthand via __getitem__
 /// a[..., -1]          # last column of any-rank array
 /// ```
+///
+/// # Mutating arrays
+///
+/// Arrays are immutable by default. Pass `mutable=True` to [`jix.compact()`][jix.compact],
+/// [`.plain()`][jix.Array.plain] or [`jix.read_array()`][jix.read_array] to create one that can
+/// be mutated in place with `a[index] = value`:
+///
+/// ```python
+/// a = jix.compact(np.zeros((4, 4), dtype=np.float32), mutable=True)
+/// a[0] = 1.0                                   # a row, from a scalar
+/// a[1:3, 2:] = np.ones((2, 2), dtype=np.float32)
+/// a[3] = jix.compact(np.arange(4, dtype=np.float32)) * 2  # a lazy view, computed while written
+/// ```
+///
+/// Mutating a compact array decompresses and re-compresses only the blocks the region touches.
+/// Lazy views of a mutable array, such as `a + 1`, read its current data, so they see later
+/// mutations. A mutable array uses a lock internally to sync reads and writes, so it has some
+/// additional overhead.
 ///
 /// # Operations
 ///
@@ -149,19 +169,50 @@ use crate::util::{
 /// byte buffer. The primary concrete storage is a heap-allocated block-compressed backend; a
 /// memory-mapped variant is also available. Every operation constructs a new storage that wraps the
 /// input(s) and applies its transformation on each read request. Reads release the GIL while
-/// decompressing, so Python threads can run concurrently.
+/// decompressing, so Python threads can run concurrently. A mutable array keeps its storage
+/// behind a read-write lock, and this capability must be opt in explicitly during construction,
+/// as it adds an additional overhead for every data access.
 #[pyclass(name = "Array", module = "jix", frozen)]
 pub struct PyArray {
+    /// The array.
+    ///
+    /// A mutable array holds a [`MutableStorage`], see [`PyArray::as_mutable`].
     pub(crate) arr: ArrayAny,
     numpy_dtype: OnceLock<Py<PyArrayDescr>>,
 }
+type MutableStorage = StorageRwLock<StorageAnyMut>;
+
 impl PyArray {
     #[inline]
-    pub(crate) fn from_core(array: ArrayAny) -> Self {
+    pub(crate) fn new(array: ArrayAny) -> Self {
         Self {
             arr: array,
             numpy_dtype: OnceLock::new(),
         }
+    }
+    #[inline]
+    pub(crate) fn new_mut(array: ArrayAnyMut) -> Self {
+        let storage: MutableStorage = StorageRwLock::new(array.into_storage());
+        Self::new(Array::from_storage(storage).into_any())
+    }
+
+    #[inline]
+    pub(crate) fn new_mut_maybe(
+        array: Array<impl StorageMut<ElementType = TypeDyn> + Send + Sync + 'static>,
+        mutable: bool,
+    ) -> Self {
+        if mutable {
+            Self::new_mut(array.into_any_mut())
+        } else {
+            Self::new(array.into_any())
+        }
+    }
+
+    fn as_mutable(&self) -> Option<Array<&MutableStorage>> {
+        self.arr
+            .storage()
+            .downcast_ref::<MutableStorage>()
+            .map(Array::from_storage)
     }
 
     #[allow(clippy::type_complexity)]
@@ -311,6 +362,19 @@ impl PyArray {
     pub(crate) fn set_numpy_dtype_if_missing(&self, dtype: Bound<'_, PyArrayDescr>) {
         let _ = self.numpy_dtype.set(dtype.unbind());
     }
+
+    /// Give this array the NumPy dtype of `other`, if `other` already has one.
+    pub(crate) fn copy_numpy_dtype_from(&self, py: Python<'_>, other: &PyArray) {
+        if let Some(dtype) = other.numpy_dtype.get() {
+            let _ = self.numpy_dtype.set(dtype.clone_ref(py));
+        }
+    }
+
+    pub(crate) fn storage_str(&self, py: Python<'_>) -> String {
+        // `info()` may hold a lock, never wait for it with the GIL held
+        let arr = &self.arr;
+        py.detach(|| StorageFormatter(arr.storage()).to_string())
+    }
 }
 #[pymethods]
 impl PyArray {
@@ -421,12 +485,14 @@ impl PyArray {
     /// ```
     #[getter]
     pub fn block_shape<'py>(&self, py: Python<'py>) -> PyResult<Option<Shape<'py>>> {
-        let Some(StorageVariantRef::Compact(storage)) = self.arr.storage().downcast_variant_ref()
-        else {
+        let block_shape = py.detach(|| {
+            let variant = self.arr.storage().downcast_variant_ref()?;
+            Some(variant.as_compact()?.block_shape().to_vec())
+        });
+        let Some(block_shape) = block_shape else {
             return Ok(None);
         };
-        let block_shape = PyTuple::new(py, storage.block_shape().iter().copied())?;
-        Ok(Some(Shape(block_shape)))
+        Ok(Some(Shape(PyTuple::new(py, block_shape)?)))
     }
 
     /// Decode the array (or a sub-region of it) into a NumPy array.
@@ -640,7 +706,7 @@ impl PyArray {
             let spec = self.arr.storage().spec();
             let single_read = spec.flags().read_tiling() <= ReadTiling::SinglePass;
             let read_cost = (nitems * itemsize) as f32 * spec.element_cost().max(1.0);
-            !single_read || read_cost > 4096.0
+            !single_read || read_cost > 4096.0 || spec.flags().may_lock()
         };
         maybe_detach(py, should_detach, || {
             let mut out = unsafe {
@@ -693,11 +759,7 @@ impl PyArray {
         self.numpy(py, None, None)?.call_method0("item")
     }
 
-    /// Read the array (or a sub-region of it) into a new plain (uncompressed) jix array.
-    ///
-    /// Equivalent to `jix.asarray(self.numpy(index))`, a view over a freshly allocated buffer,
-    /// except that a dtype with an inner shape stays the dtype, while NumPy expands it into
-    /// trailing dims.
+    /// Read the array into a new plain (uncompressed) jix array.
     ///
     /// Like [`compact()`][jix.Array.compact], `plain()` breaks the lazy operation chain - or a
     /// shape view such as the output of [`reshape()`][jix.Array.reshape] - so that later reads use
@@ -711,12 +773,12 @@ impl PyArray {
     /// [`compact()`][jix.Array.compact] instead to compress the intermediate (e.g. it is large).
     ///
     /// Args:
-    ///     index: See `numpy()` for accepted index types and behavior.
+    ///     mutable: If `True`, the result can be mutated with `a[index] = value`. Reads and
+    ///         writes of a mutable array take a lock, so they cost a little more. Defaults to
+    ///         `False`.
     ///
     /// Returns:
-    ///     A plain [`jix.Array`][jix.Array] with the same dtype as `self` and shape determined by
-    ///         the `index` argument (or `self.shape` when no index is supplied). See `numpy()` for
-    ///         details.
+    ///     A plain [`jix.Array`][jix.Array] with the same shape and dtype as `self`.
     ///
     /// ```python
     /// import jix
@@ -727,16 +789,11 @@ impl PyArray {
     /// normalized = a / a.std(dim=1, keepdim=True).plain()
     /// # normalized == [[1.0, 3.0], [2.0, 4.0]]
     /// ```
-    #[pyo3(signature = (index=None))]
-    #[inline]
-    pub fn plain<'py>(
-        &self,
-        py: Python<'py>,
-        index: Option<&Bound<'py, PyAny>>,
-    ) -> PyResult<Bound<'py, PyArray>> {
-        let np_arr = self.numpy(py, index, None)?.0;
-        let array = PyArray::from_core(plain_from_numpy(np_arr, self.arr.dtype().clone(), None)?);
-        array.set_numpy_dtype_if_missing(self.numpy_dtype(py)?);
+    #[pyo3(signature = (*, mutable=false))]
+    pub fn plain<'py>(&self, py: Python<'py>, mutable: bool) -> PyResult<Bound<'py, PyArray>> {
+        let plain = py.detach(|| self.arr.to_plain()).into_py_result()?;
+        let array = Self::new_mut_maybe(plain, mutable);
+        array.copy_numpy_dtype_from(py, self);
         Bound::new(py, array)
     }
 
@@ -744,6 +801,101 @@ impl PyArray {
     #[inline]
     pub fn __getitem__<'py>(&self, index: &Bound<'py, PyAny>) -> PyResult<NumpyArray<'py>> {
         self.numpy(index.py(), Some(index), None)
+    }
+
+    /// Write `value` into the region `index` of a mutable array: `a[index] = value`.
+    ///
+    /// The write holds the lock of the array while it reads `value`. So if `value` reads another
+    /// mutable array `b`, don't write `b` from `a` in another thread at the same time
+    /// (`a[...] = b + 1` and `b[...] = a + 1`): the two writes can deadlock. Call `.plain()` on
+    /// `value` first to avoid it.
+    ///
+    /// Args:
+    ///     index: See `numpy()` for accepted index types and behavior.
+    ///     value: Anything [`jix.asarray()`][jix.asarray] accepts, broadcast to the shape of
+    ///         `a[index]`. It is cast to the dtype of the array using safe casting rules.
+    ///
+    /// Raises:
+    ///     ValueError: If the array is not [`mutable`][jix.Array.mutable], or `value` reads
+    ///         this array, e.g. `a[...] = a + 1` (see [`jix.shares_storage()`][jix.shares_storage]).
+    ///         Call `.plain()` on `value` first.
+    ///     TypeError: If `value` can't be safely cast to the dtype of the array.
+    ///     OverflowError: If `value` is a Python `int` out of the range of the dtype.
+    ///
+    /// ```python
+    /// import jix
+    ///
+    /// a = jix.compact([[1, 2, 3], [4, 5, 6]], mutable=True)
+    /// a[0] = 0
+    /// a[:, 1:] = [7, 8]
+    /// a[1, 2] = jix.compact(9)
+    /// assert a.numpy().tolist() == [[0, 7, 8], [4, 7, 9]]
+    /// ```
+    pub fn __setitem__(
+        &self,
+        py: Python<'_>,
+        index: &Bound<'_, PyAny>,
+        value: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        let Some(mut self_mut) = self.as_mutable() else {
+            return Err(PyValueError::new_err(
+                "array is not mutable, create or copy it with mutable=True",
+            ));
+        };
+        let (index, out_shape, drop_dims) = self.parse_index(Some(index))?;
+        let value = Operand::from_any(value)?;
+        py.detach(|| {
+            let value = cast_safe(value, self_mut.dtype())?;
+
+            let spec = value.storage().spec();
+            if spec.flags().may_lock() && shares_storage_impl(value.storage(), self_mut.storage()) {
+                return Err(PyValueError::new_err(
+                    "The given 'value' depends on this array, which would create a read-write conflict. Call .plain() on it first.",
+                ));
+            }
+
+            // fast path for plain data (scalar, numpy array)
+            if let Some(variant) = value.storage().downcast_variant_ref()
+                && let Some(plain) = variant.as_plain().map(Array::from_storage)
+                && let Some(strides) =
+                    broadcast_strides(plain.shape(), plain.strides(), &out_shape, &drop_dims)
+                && !spec.flags().may_lock()
+            {
+                return unsafe { self_mut.assign_ndarray_ptr(&index, plain.data_ptr(), &strides, None) }
+                    .into_py_result();
+            }
+
+            // broadcast value to match the shape of the written region
+            let value = {
+                let mut leading = out_shape.len().saturating_sub(value.ndim());
+                let mut new_dims = DimArray::new();
+                for (d, &dropped) in drop_dims.iter().enumerate() {
+                    if dropped {
+                        new_dims.push(d);
+                    } else if leading > 0 {
+                        new_dims.push(d);
+                        leading -= 1;
+                    }
+                }
+                let value_shape = index.iter().map(|r| r.end - r.start).collect::<DimArray<_>>();
+                broadcast_array_impl(value, new_dims.as_slice(), &value_shape).into_py_result()?
+            };
+
+            let offset = index.iter().map(|r| r.start).collect::<DimArray<_>>();
+            self_mut.assign_array(&offset, &value, None).into_py_result()
+        })
+    }
+
+    /// Whether the array can be mutated with `a[index] = value`.
+    ///
+    /// Mutable arrays guard their data behind a lock, which adds overhead to every read and
+    /// write. This capability must be opted in explicitly during construction (see
+    /// [`jix.compact()`][jix.compact] for example).
+    /// Lazy views of a mutable array, such as `a + 1`, are not mutable, but they are live, so they
+    /// see mutations of the underlying array.
+    #[getter]
+    pub fn mutable(&self) -> bool {
+        self.as_mutable().is_some()
     }
 
     /// Converts the array to a NumPy array; the hook behind `np.asarray(a)` and `np.array(a)`.
@@ -798,16 +950,17 @@ impl PyArray {
 
     /// Copies the data of an array into a new compact array by compressing it into new blocks. See
     /// [`jix.compact()`][jix.compact].
-    #[pyo3(signature = (*, params=None))]
+    #[pyo3(signature = (*, params=None, mutable=false))]
     pub fn compact<'py>(
         slf: &Bound<'py, Self>,
         params: Option<Bound<'_, PyDict>>,
+        mutable: bool,
     ) -> PyResult<Bound<'py, Self>> {
-        crate::compact(slf, None, params)
+        crate::compact(slf, None, params, mutable)
     }
 
     /// Return a string representation of the array as `Array(shape=..., dtype=..., storage=...)`.
-    pub fn __str__(&self) -> String {
+    pub fn __str__(&self, py: Python<'_>) -> String {
         let arr = &self.arr;
         let shape_str = arr
             .shape()
@@ -820,13 +973,13 @@ impl PyArray {
             "Array(shape=({}), dtype={}, storage={})",
             shape_str,
             arr.dtype(),
-            StorageFormatter(arr.storage())
+            self.storage_str(py)
         )
     }
 
     /// Return a string representation of the array as `Array(shape=..., dtype=..., storage=...)`.
-    pub fn __repr__(&self) -> String {
-        self.__str__()
+    pub fn __repr__(&self, py: Python<'_>) -> String {
+        self.__str__(py)
     }
 
     // == archive I/O ==
@@ -844,25 +997,27 @@ impl PyArray {
 
     /// Copy the array. Supported for Compact and Plain arrays, otherwise raise `TypeError`.
     pub fn __copy__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, Self>> {
-        let arr = &self.arr;
-        let copy = match arr.storage().downcast_variant_ref() {
-            Some(StorageVariantRef::Compact(view)) => py
-                .detach(|| Array::from_storage(view).clone_compact())
-                .into_py_result()?
-                .into_any(),
-            Some(StorageVariantRef::Plain(view)) => py
-                .detach(|| Array::from_storage(view).to_plain())
-                .into_py_result()?
-                .into_any(),
-            _ => {
-                return Err(PyTypeError::new_err(format!(
-                    "Can't copy jix array with storage `{}`, consider calling .compact() or .plain() first",
-                    StorageFormatter(arr.storage()),
-                )));
+        let copy = py.detach(|| {
+            let mutable = self.mutable();
+            let variant = self.arr.storage().downcast_variant_ref();
+            let variant = variant.as_ref();
+            if let Some(compact) = variant.and_then(|v| v.as_compact()) {
+                let copy = Array::from_storage(compact).clone_compact()?;
+                Ok(Some(Self::new_mut_maybe(copy, mutable)))
+            } else if let Some(plain) = variant.and_then(|v| v.as_plain()) {
+                let copy = Array::from_storage(plain).to_plain()?;
+                Ok(Some(Self::new_mut_maybe(copy, mutable)))
+            } else {
+                Ok(None)
             }
+        });
+        let Some(copy) = copy.into_py_result()? else {
+            return Err(PyTypeError::new_err(format!(
+                "Can't copy jix array with storage `{}`, consider calling .compact() or .plain() first",
+                self.storage_str(py),
+            )));
         };
-        let copy = Self::from_core(copy);
-        copy.set_numpy_dtype_if_missing(self.numpy_dtype(py)?);
+        copy.copy_numpy_dtype_from(py, self);
         Bound::new(py, copy)
     }
 
@@ -1732,6 +1887,9 @@ impl PyArray {
 ///             Filters improve the compression ratio for typed numeric data: `"byte-shuffle"`
 ///             groups bytes by significance (e.g. all high bytes together, then all low bytes);
 ///             `"bit-shuffle"` groups bits across elements. Defaults to `["byte-shuffle"]`.
+///     mutable: If `True`, the result can be mutated with `a[index] = value`. Reads and
+///         writes of a mutable array take a lock, so they cost a little more. Defaults to
+///         `False`.
 ///
 /// Returns:
 ///     A new compact [`jix.Array`][jix.Array] with all data compressed into blocks.
@@ -1766,11 +1924,12 @@ impl PyArray {
 ///     f = jix.compact(d.T, params={"block_shape": [2, 1]})
 ///     ```
 #[pyfunction]
-#[pyo3(signature = (array, *, dtype=None, params=None))]
+#[pyo3(signature = (array, *, dtype=None, params=None, mutable=false))]
 pub fn compact<'py>(
     array: &Bound<'py, PyAny>,
     dtype: Option<&Bound<'_, PyAny>>,
     params: Option<Bound<'_, PyDict>>,
+    mutable: bool,
 ) -> PyResult<Bound<'py, PyArray>> {
     let py = array.py();
     let array = crate::asarray(array, dtype, None)?;
@@ -1793,7 +1952,7 @@ pub fn compact<'py>(
         compacted.read_params_mut().set_read_size(read_size);
     }
 
-    Bound::new(py, PyArray::from_core(compacted.into_any()))
+    Bound::new(py, PyArray::new_mut_maybe(compacted, mutable))
 }
 
 /// The `params` dict of a Python function, parsed.

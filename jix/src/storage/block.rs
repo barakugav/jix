@@ -367,7 +367,7 @@ impl BlockTable<Owned> {
         encoder_params: &EncoderParams,
     ) -> Result<Self> {
         let itemsize = dtype.itemsize();
-        ensure!(itemsize > 0, InvalidArgument, "itemsize must be > 0");
+        ensure!(itemsize > 0, InternalError, "itemsize must be > 0");
         ensure!(block_size > 0, InvalidArgument, "block_size must be > 0");
         ensure!(
             data.len().is_multiple_of(itemsize as usize),
@@ -390,12 +390,7 @@ impl BlockTable<Owned> {
         let mut block_data = Vec::<u8>::new();
         let mut blocks_loc = vec![BlockLocation::default(); nblocks];
         for (block_idx, plain_data) in data.chunks(b_size_bytes).enumerate() {
-            ensure!(
-                plain_data.len() == b_size_bytes,
-                InvalidArgument,
-                "Block data size does not match block size: got {}, expected {b_size_bytes}",
-                plain_data.len()
-            );
+            debug_assert_eq!(plain_data.len(), b_size_bytes);
             let block_data_len = block_data.len();
             block_data.reserve(max_blk_cdata_len);
             #[allow(clippy::uninit_vec)]

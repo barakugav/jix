@@ -223,6 +223,8 @@ impl<S: StorageBase, K> ReductionOp<S, K> {
                 encoder_params,
             );
 
+            spec.flags = spec.flags.with_may_lock(inner_spec.may_lock());
+
             let cache_id = ArrayCacheId::new();
             spec.add_cache_ids_from([&inner_spec]);
             let cache_scope = spec.with_cache_scope();
@@ -1475,7 +1477,7 @@ pub(crate) mod tests {
     use crate::scalar::bool8;
     #[cfg(feature = "half")]
     use crate::scalar::f16;
-    use crate::storage::{ArrayStorageExt, CompactParams, Index, split_ranges};
+    use crate::storage::{CompactParams, Index, StorageExt, split_ranges};
     use crate::util::DimArray;
     #[cfg(feature = "num-complex")]
     #[allow(non_camel_case_types)]

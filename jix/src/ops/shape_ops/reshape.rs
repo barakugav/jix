@@ -135,7 +135,8 @@ impl<S> Reshape<S> {
         );
         spec.flags = spec
             .flags
-            .with_read_tiling(ReadTiling::pushed_pieces_specs(&[&inner_spec]));
+            .with_read_tiling(ReadTiling::pushed_pieces_specs(&[&inner_spec]))
+            .with_may_lock(inner_spec.may_lock());
         spec.add_cache_ids_from([&inner_spec]);
         let cache_scope = spec.with_cache_scope();
 

@@ -106,7 +106,7 @@ pub fn divide<'py>(
     let a = Operand::from_any(a)?;
     let b = Operand::from_any(b)?;
     let [a, b] = broadcast_operands([a, b])?;
-    Ok(PyArray::from_core(table.dispatch2(a, b)?))
+    Ok(PyArray::new(table.dispatch2(a, b)?))
 }
 
 /// Element-wise remainder of two arrays: `a - b * q`, where `q` is the quotient `a / b` rounded to
@@ -188,7 +188,7 @@ pub fn remainder<'py>(
     let a = Operand::from_any(a)?;
     let b = Operand::from_any(b)?;
     let [a, b] = broadcast_operands([a, b])?;
-    Ok(PyArray::from_core(table.dispatch2(a, b)?))
+    Ok(PyArray::new(table.dispatch2(a, b)?))
 }
 
 /// The `rounding_mode` of [`crate::ops::divide`] and [`crate::ops::remainder`]: how the quotient

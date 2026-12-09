@@ -3,7 +3,7 @@ use jix_core::error::ErrorKind;
 use pyo3::prelude::*;
 
 use crate::PyArray;
-use crate::ops::broadcast_array_impl;
+use crate::ops::broadcast_array;
 use crate::ops::common::Operand;
 use crate::util::{DimArray, IntoPyResult, array_try_map};
 
@@ -49,10 +49,10 @@ fn broadcast_operand(operand: Operand, shape: &[u64]) -> PyResult<Operand> {
 
     let array = match operand {
         Operand::PyArray(arr) => {
-            let array = broadcast_array_impl(arr.get().arr.clone(), shape).into_py_result()?;
+            let array = broadcast_array(arr.get().arr.clone(), shape).into_py_result()?;
             return Python::attach(|py| {
-                let array = PyArray::from_core(array);
-                array.set_numpy_dtype_if_missing(arr.get().numpy_dtype(py)?);
+                let array = PyArray::new(array);
+                array.copy_numpy_dtype_from(py, arr.get());
                 Ok(Operand::PyArray(Py::new(py, array)?))
             });
         }
@@ -70,7 +70,7 @@ fn broadcast_operand(operand: Operand, shape: &[u64]) -> PyResult<Operand> {
         }
     };
 
-    let array = broadcast_array_impl(array, shape).into_py_result()?;
+    let array = broadcast_array(array, shape).into_py_result()?;
 
     Ok(Operand::Array(array))
 }
@@ -107,4 +107,32 @@ fn broadcast_shapes(shape1: &[u64], shape2: &[u64]) -> Result<DimArray<u64>, jix
 
     result.reverse();
     Ok(result)
+}
+
+/// The byte strides that read data of `shape` at `strides` broadcast to `out_shape`, as NumPy
+/// broadcasts, with a dim of size 1 inserted where `drop_dims` is set. `None` if it does not
+/// broadcast.
+pub(crate) fn broadcast_strides(
+    shape: &[u64],
+    strides: &[usize],
+    out_shape: &[u64],
+    drop_dims: &[bool],
+) -> Option<DimArray<usize>> {
+    let lead = out_shape.len().checked_sub(shape.len())?;
+    let mut out_dims = out_shape.iter().enumerate();
+    let mut res = DimArray::new();
+    for &dropped in drop_dims {
+        if dropped {
+            res.push(0);
+            continue;
+        }
+        let (out_dim, &len) = out_dims.next()?;
+        res.push(match out_dim.checked_sub(lead) {
+            None => 0,
+            Some(d) if shape[d] == len => strides[d],
+            Some(d) if shape[d] == 1 => 0,
+            Some(_) => return None,
+        });
+    }
+    Some(res)
 }

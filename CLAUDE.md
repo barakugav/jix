@@ -8,7 +8,8 @@ Jix is a multi-dimensional array library with **block-compressed storage** and *
 in Rust with Python bindings. Two independent features: (1) arrays split into a grid of
 independently Zstd-compressed nd-blocks, so reads decompress only the touched blocks; and (2) lazy
 operation chains where every op returns a new view and the whole pipeline is encoded in the static
-type, then runs in a single decompression pass when output is requested.
+type, then runs in a single decompression pass when output is requested. Compact and plain arrays
+can also be mutated in place (`a[index] = value` in Python), re-compressing only the touched blocks.
 
 ## Crate Layout - there is NO Cargo workspace
 
@@ -102,7 +103,7 @@ built on top of these three.
 - **push** (`OutBuf::push(&mut dst)`) - the region is written into `dst` at `dst`'s own strides.
   This is what lets a whole op pipeline write straight into the caller's final destination.
 
-Both return `Result<()>`. Inside the crate, `ArrayStorageExt::read_data_pull` / `read_data_push`
+Both return `Result<()>`. Inside the crate, `StorageExt::read_data_pull` / `read_data_push`
 wrap the two modes. Impls start with `check_out_buf(&out, ...)`, then either forward `out` to an
 inner read, or call `out.materialize(ctx, out_shape, dtype, layout)`, which resolves the two modes
 into a single writable buffer - the caller's in push mode, a pooled allocation put in the slot in
@@ -112,6 +113,16 @@ pull mode - or end with `out.set(view, ...)`, which hands a view back or copies 
 (push) are the array-level entry points: the same two modes, plus a heuristic that cuts an
 oversized request into pieces sized by the context's read size, read one at a time.
 `Array::to_buf_slice(index, buf, ctx)` is the shorthand for a packed row-major destination.
+
+Mutations go through a second trait, `StorageMut` (same file):
+`write_data_fn(index, ctx, spec, data)` calls `data` with sub-regions of `index` and an `OutBuf`
+that `data` fills as a `read_data` would, so a lazy source is read straight into the mutated
+storage. `Array<S: StorageMut>` gets `set`,
+`assign_ndarray`, `assign_ndarray_ptr` and `assign_array` (`jix/src/array/write.rs`). `Compact`
+decodes only the blocks the region covers in part, re-encodes every touched block, appends them
+and switches the block locations once all are written; `Plain` (with `A: PlainDataMut`) reads the
+whole region before copying it in. Both leave the array unchanged when a mutation fails. Lazy ops,
+`CompactMmap` and `PlainView` are read-only.
 
 Every storage carries one piece of compile-time info as an associated type, **`ElementType`** -
 either the element type itself (`Compact<f32>`: known at compile time) or `TypeDyn` (runtime-only;
@@ -146,11 +157,17 @@ Nothing runs until you materialize via `.to_ndarray()`, `.compact()`, or `.write
   `PlainViewMut<'a, ET>` borrow it.
 - `ArrayAny<ET = TypeDyn>` (= `Array<StorageAny<ET>>`) - storage-erased (`Arc<dyn StorageBase>`)
   for holding mixed storage types in one collection; keeps the element type `ET`, so an
-  `ArrayAny<f32>` still has element-wise ops.
+  `ArrayAny<f32>` still has element-wise ops. `ArrayAnyMut` (`StorageAnyMut`) is its owned,
+  mutable counterpart (`Box<dyn StorageMut>`, not `Clone`).
+- `StorageRwLock<S>` (`jix/src/storage/lock.rs`) - a mutable storage behind a read-write lock, so
+  an `Array<Arc<StorageRwLock<S>>>` can be cloned and still be mutated (`Arc<S>` / `Rc<S>` are
+  `StorageMut` when `&S` is). Reads copy the region out under the read lock, mutations take the
+  write lock, and its spec sets the `may_lock` flag, which every op propagates. A read of the
+  storage from the thread that is mutating it fails instead of deadlocking.
 
 ### Block storage & codec pipeline
 
-Arrays are an n-d grid of fixed-size blocks, each compressed independently; `BlockStorage`
+Arrays are an n-d grid of fixed-size blocks, each compressed independently; `BlockTable`
 (`jix/src/storage/block.rs`) tracks per-block offsets for random access, and a `Context` carries
 scratch buffers, a zstd decompressor, the read params and a read cache. `StorageBase::read_data`
 takes one explicitly; the `to_buf_*` methods take an `Option<&Context>`, and with `None` (as do
@@ -191,7 +208,7 @@ into `jix/src/archive/schema/_proto_gen/`. Edit a `.proto` -> rerun the generato
 
 ### Python bindings (`jix-py/`)
 
-PyO3 + the `numpy` crate. The Python `Array` wraps a type-erased enum; operations dispatch over the
+PyO3 + the `numpy` crate. The Python `Array` wraps an `ArrayAny`; operations dispatch over the
 runtime dtype (`jix-py/src/ops/common/dispatch.rs`, `dtype_promote.rs`, `broadcast.rs`). The `.pyi`
 stubs come from PyO3's own introspection (the `experimental-inspect` feature) via
 `maturin generate-stubs`. Type hints come from `FromPyObject::INPUT_TYPE` / `IntoPyObject::OUTPUT_TYPE`;
@@ -200,6 +217,19 @@ for types that lack a precise one (e.g. everything from the `numpy` crate) wrap 
 strings without imports, so avoid them. The generated `jix-py/python/jix/jix.pyi` is gitignored
 (regenerate locally; it won't show up in `git status`). Python source (the thin `__init__.py`
 re-export, which also defines the function aliases such as `jix.pow`, + tests) is under `jix-py/python/`.
+
+**Never wait on a storage lock with the GIL held.** An array may sit on a `StorageRwLock`, and
+reading it (`read_data`, `to_buf_*`, `write_to`, ...), and even `info()` and
+`downcast_variant_ref()`, may take that lock. If the thread holding it waits for the GIL, the two
+deadlock. So run any such call inside `py.detach`, and keep the result (and any `StorageVariantRef`
+or `ArrayStorageInfo`, which hold the lock while alive) inside the closure. `spec()`, `shape()` and
+`dtype()` never lock. A storage tree with a lock has `spec().flags().may_lock()` set, which
+`numpy()` checks to skip its no-detach fast path for small reads.
+
+A mutable array (`mutable=True`) holds a `StorageRwLock<StorageAnyMut>` (`PyArray::new_mut`), and
+`__setitem__` mutates it: a value that may lock is first checked not to read the array itself
+(`shares_storage_impl`), and a plain value (a NumPy array, a list or a scalar) is copied straight
+from its memory with `assign_ndarray_ptr`.
 
 ## Adding an operation
 

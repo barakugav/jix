@@ -1,4 +1,5 @@
 use crate::StorageBase;
+use crate::storage::StorageGuard;
 use crate::util::arrayvec::ArrayVec;
 
 /// Introspection metadata for a [`StorageBase`], returned by
@@ -9,6 +10,8 @@ use crate::util::arrayvec::ArrayVec;
 pub struct ArrayStorageInfo<'a> {
     name: &'a str,
     dependencies: ArrayDependencies<'a>,
+    // Keeps the dependencies valid, e.g. a lock guard. Declared last, so it is dropped last
+    guard: Option<StorageGuard<'a>>,
 }
 impl<'a> ArrayStorageInfo<'a> {
     #[inline]
@@ -16,6 +19,7 @@ impl<'a> ArrayStorageInfo<'a> {
         Self {
             name,
             dependencies: ArrayDependencies::Inline(ArrayVec::new()),
+            guard: None,
         }
     }
     #[inline]
@@ -28,6 +32,7 @@ impl<'a> ArrayStorageInfo<'a> {
         Self {
             name,
             dependencies: ArrayDependencies::Inline(deps_vec),
+            guard: None,
         }
     }
     #[inline]
@@ -38,6 +43,7 @@ impl<'a> ArrayStorageInfo<'a> {
             Self {
                 name,
                 dependencies: ArrayDependencies::Vec(deps.to_vec()),
+                guard: None,
             }
         }
     }
@@ -50,8 +56,14 @@ impl<'a> ArrayStorageInfo<'a> {
             Self {
                 name,
                 dependencies: ArrayDependencies::Vec(deps),
+                guard: None,
             }
         }
+    }
+
+    pub(crate) fn with_guard(mut self, guard: StorageGuard<'a>) -> Self {
+        self.guard = Some(StorageGuard::chain(self.guard.take(), guard));
+        self
     }
 
     /// The short, human-readable name of this storage node (e.g. `"Compact"`, `"Slice"`).
@@ -60,7 +72,7 @@ impl<'a> ArrayStorageInfo<'a> {
     }
 
     /// The storages this node reads from, in argument order. Empty for leaf storages.
-    pub fn dependencies(&self) -> &[&'a dyn StorageBase] {
+    pub fn dependencies(&self) -> &[&'_ dyn StorageBase] {
         match &self.dependencies {
             ArrayDependencies::Inline(deps) => deps.as_slice(),
             ArrayDependencies::Vec(deps) => deps.as_slice(),

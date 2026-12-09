@@ -139,8 +139,8 @@ pub(crate) mod prelude {
         combine_elementwise_hints, combine_select_hints, read_layout_order_insert_dont_care_dim,
     };
     pub(crate) use crate::storage::{
-        ArraySpec, ArrayStorageExt, ArrayStorageInfo, BlockSize, Index, OutBuf, OutBufInner,
-        StridedBuf, check_out_buf, read_data_and_map_strides, write_out_buf_slot,
+        ArraySpec, ArrayStorageInfo, BlockSize, Index, OutBuf, OutBufInner, StorageExt, StridedBuf,
+        check_out_buf, read_data_and_map_strides, write_out_buf_slot,
     };
     pub(crate) use crate::util::iter::NdIter;
     pub(crate) use crate::util::{

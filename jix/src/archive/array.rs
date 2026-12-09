@@ -12,8 +12,8 @@ use crate::codec::{DecoderCodecConfig, EncoderParams};
 use crate::error::{Error, Result, check_ndim, ensure, error};
 use crate::storage::block::{BlockSize, BlockTable, BlockTableStorage};
 use crate::storage::{
-    ArchiveValidation, ArrayBlockTableStorageBase, ArrayStorageExt, Compact, CompactMmap,
-    CompactParams, CompactStorageMethods,
+    ArchiveValidation, ArrayBlockTableStorageBase, Compact, CompactMmap, CompactParams,
+    CompactStorageMethods,
 };
 use crate::util::{IterExt, dim_arr};
 use crate::{Array, DimDyn, Dimension, StorageBase, TypeDyn};
@@ -362,7 +362,13 @@ impl<S: StorageBase> Array<S> {
             ArchiveWriter::new(writer, schema::ArchiveType::ArrayV1).map_err(Error::io)?;
         let shape = self.shape().to_vec();
 
-        if let Some(storage) = self.storage.as_compact() {
+        // The variant (and any lock it holds) lives until the end of the block
+        if let Some(storage) = self
+            .storage
+            .downcast_variant_ref()
+            .as_ref()
+            .and_then(|v| v.as_compact())
+        {
             let header = schema::ArrayHeader {
                 shape,
                 block_shape: storage.block_shape().iter().map(|s| *s as u64).collect(),

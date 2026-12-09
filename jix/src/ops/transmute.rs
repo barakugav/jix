@@ -59,8 +59,9 @@ where
         );
         let inner_spec = array.spec().dynamic();
         let mut spec = inner_spec.clone();
-        spec.flags =
-            ArraySpecFlags::new().with_read_tiling(inner_spec.flags.read_tiling().forwarded());
+        spec.flags = ArraySpecFlags::new()
+            .with_read_tiling(inner_spec.flags.read_tiling().forwarded())
+            .with_may_lock(inner_spec.flags.may_lock());
         Ok(Self {
             array,
             dtype,
@@ -159,7 +160,7 @@ mod tests {
     use super::Transmute;
     use crate::dtype::Dtyped;
     use crate::storage::params::ReadTiling;
-    use crate::storage::{ArrayStorageExt, Index, StridedBuf};
+    use crate::storage::{Index, StorageExt, StridedBuf};
     use crate::util::assert_array_matches;
     use crate::{Array, Context, StorageBase};
 

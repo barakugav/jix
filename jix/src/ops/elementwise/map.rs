@@ -279,7 +279,10 @@ impl<ArraysT, F> MapMultiple<ArraysT, F> {
             read_layout_order,
             encoder_params,
         );
-        spec.flags = spec.flags.with_read_tiling(ReadTiling::fused_specs(&specs));
+        spec.flags = spec
+            .flags
+            .with_read_tiling(ReadTiling::fused_specs(&specs))
+            .with_may_locks_any_specs(&specs);
         spec.add_cache_ids_from(specs.as_slice());
         spec.add_cache_id(cache_id);
         Ok(Self {

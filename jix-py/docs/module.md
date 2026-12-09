@@ -7,7 +7,7 @@ It is designed around two ideas:
 **Block-based compression.** An array is split into a grid of fixed-size nd-blocks, each
 compressed independently. On a read request for a sub-region of the array, only the blocks that
 overlap the requested region are decompressed, so random access into large arrays is relatively
-cheap.
+cheap. Similarly, mutating an element or a sub-region recompresses only the relevant blocks.
 
 **Lazy operation chains.** Every operation - arithmetic, shape change, reduction, type cast -
 returns a new view that wraps the input(s) and records the transformation; nothing is computed
@@ -111,13 +111,28 @@ a[..., -1]           # last column of any-rank array
 ```
 <!-- fmt:on -->
 
+## Mutating arrays
+
+Arrays are immutable by default. Pass `mutable=True` to `jix.compact()`, `Array.plain()` or
+`jix.read_array()` to create an array that can be mutated in place with `a[index] = value`,
+using the same index syntax as reads:
+
+<!-- fmt:off -->
+```python
+a = jix.compact(np.zeros((1000, 1000), dtype=np.float32), mutable=True)
+a[0] = 1.0                                       # a row, from a scalar
+a[10:20, :5] = np.ones((10, 5), dtype=np.float32)
+a[:, 0] = jix.compact(np.arange(1000, dtype=np.float32)) * 0.5  # a lazy view, computed while written
+```
+<!-- fmt:on -->
+
 ## Block shape
 
 The block shape has a large impact on both read performance and compression
 ratio: only the blocks that overlap a read request are decompressed, so a block shape that
 matches your access pattern avoids wasteful work. For example, a `[1, ncols]` block shape
 means reading a single row decompresses exactly one block; a `[nrows, 1]` shape is
-similarly efficient for column reads.
+similarly efficient for column reads. The same holds for mutations of an array.
 
 When no block shape is specified, jix picks one automatically according to the CPU cache sizes.
 
@@ -135,8 +150,8 @@ layout may no longer match the new access pattern. Consider materializing the ar
 # Operations
 
 Operations are lazy: the deferred work runs only when you ask for output (`.numpy()`, `[...]`,
-`.write_to()`, `jix.compact()`, etc.), in a single pass over the source data, block by block,
-without intermediate allocations.
+`.write_to()`, `jix.compact()`, assigning it into a mutable array, etc.), in a single pass over the
+source data, block by block, without intermediate allocations.
 
 <!-- fmt:off -->
 ```python

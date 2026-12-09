@@ -39,11 +39,11 @@ impl<ET> StorageAny<ET> {
 }
 mod immutable;
 
-/// A type-erased storage that can be written in place: any [`StorageMut`] behind an owning
+/// A type-erased storage that can be mutated in place: any [`StorageMut`] behind an owning
 /// pointer, with reads and writes forwarded to it dynamically.
 ///
 /// Like [`StorageAny`], but owned like a `Box` instead of shared like
-/// an `Arc`: it can't be cloned, so it can always be written. Use
+/// an `Arc`: it can't be cloned, so it can always be mutated. Use
 /// [`ArrayAnyMut`](crate::ArrayAnyMut) (the alias `Array<StorageAnyMut<ET>>`); convert an array
 /// with [`Array::into_any_mut`](crate::Array::into_any_mut).
 pub struct StorageAnyMut<ET = TypeDyn> {

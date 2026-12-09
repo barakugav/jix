@@ -1,0 +1,298 @@
+import copy
+import pickle
+import threading
+
+import numpy as np
+import pytest
+
+import jix
+
+KINDS = ["compact", "plain"]
+
+
+def new_mutable(kind, data, **params):
+    if kind == "compact":
+        return jix.compact(data, params=params or None, mutable=True)
+    return jix.asarray(data).plain(mutable=True)
+
+
+def mutable_arrays(data):
+    yield jix.compact(data, mutable=True)
+    yield jix.compact(data, params={"block_shape": [1, 2]}, mutable=True)
+    yield jix.compact(data).compact(mutable=True)
+    yield jix.compact(data).plain(mutable=True)
+
+
+def test_immutable_by_default(tmp_path):
+    p = tmp_path / "a.jix"
+    jix.write_array(jix.compact([1, 2, 3]), p)
+    a = jix.compact([1, 2, 3])
+    for arr in [a, a.plain(), jix.asarray(np.arange(3)), jix.read_array(p), a + 1]:
+        assert not arr.mutable
+        with pytest.raises(ValueError, match="not mutable"):
+            arr[0] = 5
+    np.testing.assert_array_equal(a.numpy(), [1, 2, 3])
+
+
+def test_constructors(tmp_path):
+    data = np.arange(12, dtype=np.int32).reshape(3, 4)
+    p = tmp_path / "a.jix"
+    jix.write_array(jix.compact(data), p)
+    for a in [*mutable_arrays(data), jix.read_array(p, mutable=True)]:
+        assert a.mutable
+        assert a.dtype == data.dtype
+        np.testing.assert_array_equal(a.numpy(), data)
+        a[0, 0] = -1
+        assert a.numpy()[0, 0] == -1
+    with pytest.raises(ValueError, match="mmap"):
+        jix.read_array(p, mmap=True, mutable=True)
+
+
+def test_compact_keeps_block_shape():
+    a = jix.compact(np.zeros((4, 6)), params={"block_shape": [2, 3]}, mutable=True)
+    assert a.block_shape == (2, 3)
+    assert a.plain(mutable=True).block_shape is None
+    assert "Compact" in str(a)
+
+
+@pytest.mark.parametrize(
+    "index, value",
+    [
+        ((1, 2), 7),
+        (1, 5),
+        ((slice(None), slice(1, 3)), np.ones((3, 2), dtype=np.int64)),
+        ((slice(None), 1), [7, 8, 9]),
+        ((slice(None), slice(2, 4)), [7, 8]),
+        ((Ellipsis, 0), np.int32(-3)),
+        ((slice(1, 1),), 3),
+        (Ellipsis, np.arange(12).reshape(3, 4) * 10),
+    ],
+)
+def test_setitem(index, value):
+    data = np.arange(12, dtype=np.int64).reshape(3, 4)
+    for a in mutable_arrays(data):
+        expected = data.copy()
+        expected[index] = value
+        a[index] = value
+        np.testing.assert_array_equal(a.numpy(), expected)
+
+
+def test_setitem_jix_values():
+    data = np.arange(12, dtype=np.float64).reshape(3, 4)
+    b = jix.compact(np.full((3, 4), 2.0))
+    for a in mutable_arrays(data):
+        a[...] = b * 3
+        a[0] = jix.compact([1, 2, 3, 4])
+        a[1:, 3] = b.plain()[1:, 0]
+        expected = np.full((3, 4), 6.0)
+        expected[0] = [1, 2, 3, 4]
+        expected[1:, 3] = 2.0
+        np.testing.assert_array_equal(a.numpy(), expected)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_setitem_strided_values(kind):
+    # Plain values are written straight from their memory, at their own strides
+    src = np.arange(24, dtype=np.int64).reshape(4, 3, 2)
+    a = new_mutable(kind, np.zeros((2, 3, 4), dtype=np.int64))
+    expected = np.zeros((2, 3, 4), dtype=np.int64)
+    for index, value in [
+        (Ellipsis, src.T),
+        ((slice(None), 1), src.T[:, 0] + 100),
+        ((0, slice(None), slice(1, 3)), src[1:3, :, 0].T + 200),
+        ((slice(None), slice(None), 2), np.arange(3) + 300),
+        ((1, 2), (np.arange(24) + 400)[::6]),
+        (Ellipsis, jix.asarray(src.T + 500)),
+        ((slice(None), 0, 0), jix.asarray(np.int64(600))),
+        (1, jix.asarray(src + 700).T.slice(1)),
+        # lazy values, broadcast with leading and dropped dims inserted
+        ((slice(None), 1), jix.asarray(np.arange(4)) + 800),
+        ((slice(None), slice(None), 3), jix.asarray(np.arange(3).reshape(1, 3)) + 900),
+        ((0, slice(1, 3)), jix.asarray(np.arange(4).reshape(1, 4)) + 1000),
+    ]:
+        a[index] = value
+        expected[index] = value.numpy() if isinstance(value, jix.Array) else value
+        np.testing.assert_array_equal(a.numpy(), expected)
+    np.testing.assert_array_equal(src, np.arange(24).reshape(4, 3, 2))
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_setitem_errors(kind):
+    a = new_mutable(kind, np.zeros((3, 4), dtype=np.int32))
+    with pytest.raises(IndexError):
+        a[3] = 1
+    # as the other ops, jix raises RuntimeError on a broadcast error
+    with pytest.raises(RuntimeError, match="broadcast"):
+        a[0] = np.array([1, 2, 3], dtype=np.int32)
+    with pytest.raises(TypeError):
+        a[0] = "abc"
+    np.testing.assert_array_equal(a.numpy(), np.zeros((3, 4)))
+
+
+@pytest.mark.parametrize(
+    "dtype, value",
+    [
+        (np.int32, 7),
+        (np.int32, True),
+        (np.int32, np.int16(7)),
+        (np.int32, np.array([7, 7], dtype=np.uint16)),
+        (np.int64, [7, 7]),
+        (np.uint8, 7),
+        (np.float32, 7),
+        (np.float32, 7.5),
+        (np.float32, np.float16(7.5)),
+        (np.float64, [7, 7]),
+        (np.float64, jix.compact([7, 7], dtype=np.int64)),
+        (np.complex64, 7.5),
+        (np.complex128, np.float64(7.5)),
+        (np.bool_, np.array([True, True])),
+    ],
+)
+def test_setitem_safe_cast(dtype, value):
+    for a in mutable_arrays(np.zeros((2, 2), dtype=dtype)):
+        a[...] = value
+        assert a.dtype == dtype
+        np.testing.assert_array_equal(a.numpy(), np.full((2, 2), value if np.ndim(value) == 0 else value[0]))
+
+
+@pytest.mark.parametrize(
+    "dtype, value",
+    [
+        (np.int32, 7.0),
+        (np.int32, [7, 7]),
+        (np.int32, np.int64(7)),
+        (np.int32, np.array([7, 7], dtype=np.uint32)),
+        (np.int32, jix.compact([7, 7], dtype=np.int64)),
+        (np.uint8, -7 + 0j),
+        (np.uint8, np.int8(7)),
+        (np.float32, np.float64(7.5)),
+        (np.float32, [7.5, 7.5]),
+        (np.float32, np.array([7, 7], dtype=np.int32)),
+        (np.float64, 7j),
+        (np.bool_, 1),
+    ],
+)
+@pytest.mark.parametrize("kind", KINDS)
+def test_setitem_unsafe_cast_raises(kind, dtype, value):
+    a = new_mutable(kind, np.zeros(2, dtype=dtype))
+    with pytest.raises(TypeError, match="Cannot safely cast"):
+        a[...] = value
+    np.testing.assert_array_equal(a.numpy(), np.zeros(2, dtype=dtype))
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_setitem_python_int_out_of_range_raises(kind):
+    a = new_mutable(kind, np.zeros(2, dtype=np.uint8))
+    for value in [256, -1]:
+        with pytest.raises(OverflowError):
+            a[0] = value
+    a[0] = 255
+    np.testing.assert_array_equal(a.numpy(), [255, 0])
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_shares_storage(kind):
+    a = new_mutable(kind, np.zeros((3, 4)))
+    b = jix.compact(np.ones((3, 4)))
+    np_arr = np.ones(4)
+    for x, y in [(a, a), (a, a + 1), (a + 1, a.T.sum(dim=0)), (b + a, a), (jix.asarray(a), a), (b * 2, a + b)]:
+        assert jix.shares_storage(x, y)
+        assert jix.shares_storage(y, x)
+    for x, y in [(a, b), (a, a.plain()), (a, a.compact()), (jix.asarray(np_arr), jix.asarray(np_arr)), (a + 1, b + 1)]:
+        assert not jix.shares_storage(x, y)
+        assert not jix.shares_storage(y, x)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_setitem_from_self_raises(kind):
+    a = new_mutable(kind, np.zeros((3, 4)))
+    b = new_mutable(kind, np.ones((3, 4)))
+    for value in [a, a + 1, jix.compact(np.ones(4)) + a, b + a, a.T.T, a.sum(dim=0)]:
+        with pytest.raises(ValueError, match="depends on this array"):
+            a[...] = value
+    np.testing.assert_array_equal(a.numpy(), np.zeros((3, 4)))
+    a[...] = a.plain() + 1
+    np.testing.assert_array_equal(a.numpy(), np.ones((3, 4)))
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_setitem_from_other_mutable(kind):
+    a = new_mutable(kind, np.zeros((3, 4)))
+    b = new_mutable(kind, np.ones((3, 4)))
+    a[...] = b
+    a[0] = b.sum(dim=0) + b.T.T.sum(dim=0) + jix.compact(np.ones(4))
+    np.testing.assert_array_equal(a.numpy(), [[7] * 4, [1] * 4, [1] * 4])
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_same_storage_is_mutable(kind):
+    a = new_mutable(kind, np.zeros(3, dtype=np.int32))
+    b = jix.asarray(a, dtype=np.int32)
+    assert b is not a and b.mutable
+    b[0] = 5
+    np.testing.assert_array_equal(a.numpy(), [5, 0, 0])
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_views_see_writes(kind):
+    a = new_mutable(kind, np.zeros((3, 4), dtype=np.int64))
+    view = (a + 1).sum(dim=1)
+    t = a.T
+    assert not view.mutable and not t.mutable
+    a[1] = 10
+    np.testing.assert_array_equal(view.numpy(), [4, 44, 4])
+    assert t[2, 1] == 10
+    a[...] = 0
+    np.testing.assert_array_equal(view.numpy(), [4, 4, 4])
+
+
+@pytest.mark.parametrize("copy_fn", [copy.copy, copy.deepcopy, lambda a: pickle.loads(pickle.dumps(a))])
+def test_copy_and_pickle_keep_mutability(copy_fn):
+    data = np.arange(12, dtype=np.int32).reshape(3, 4)
+    for a in [*mutable_arrays(data), jix.compact(data), jix.compact(data).plain()]:
+        b = copy_fn(a)
+        assert b.mutable == a.mutable
+        np.testing.assert_array_equal(b.numpy(), data)
+        if b.mutable:
+            b[0] = -1
+            # independent of the original
+            np.testing.assert_array_equal(a.numpy(), data)
+            assert (b.numpy()[0] == -1).all()
+
+
+def test_unpickled_plain_does_not_write_the_pickled_numpy_array():
+    a = jix.compact(np.arange(4)).plain(mutable=True)
+    np_arr = a.numpy()
+    _, args = a.__reduce__()
+    b = jix._unpickle_array(*args[:2], (np_arr, args[2][1]))
+    b[0] = 100
+    np.testing.assert_array_equal(np_arr, np.arange(4))
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_threads(kind):
+    n = 64
+    a = new_mutable(kind, np.zeros((8, n), dtype=np.int64), block_shape=[1, 16])
+    view = a.sum(dim=1)
+
+    errors = []
+
+    def worker(row):
+        try:
+            for i in range(n):
+                a[row, i] = i
+                # every element is either still zero or its own index
+                r = a.numpy(row)
+                assert ((r == 0) | (r == np.arange(n))).all()
+                str(a)
+                view.numpy()
+        except Exception as e:
+            errors.append(e)
+
+    threads = [threading.Thread(target=worker, args=(row,)) for row in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errors
+    np.testing.assert_array_equal(a.numpy(), np.tile(np.arange(n), (8, 1)))

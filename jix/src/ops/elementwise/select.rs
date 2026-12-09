@@ -123,11 +123,14 @@ where
         // read_data pulls condition and y, so it reads in one pass only if they are views
         let views = c_spec.read_tiling() == ReadTiling::ZeroCopy
             && y_spec.read_tiling() == ReadTiling::ZeroCopy;
-        spec.flags = spec.flags.with_read_tiling(if views {
-            x_spec.read_tiling().max(ReadTiling::SinglePass)
-        } else {
-            ReadTiling::Tiled
-        });
+        spec.flags = spec
+            .flags
+            .with_read_tiling(if views {
+                x_spec.read_tiling().max(ReadTiling::SinglePass)
+            } else {
+                ReadTiling::Tiled
+            })
+            .with_may_locks_any_specs(&[&x_spec, &y_spec, &c_spec]);
         spec.add_cache_ids_from([&x_spec, &y_spec, &c_spec]);
         spec.add_cache_id(cache_id);
         Ok(Self {
@@ -487,7 +490,7 @@ mod tests {
     use crate::scalar::bool8;
     #[cfg(feature = "half")]
     use crate::scalar::f16;
-    use crate::storage::{ArrayStorageExt, Index, split_ranges};
+    use crate::storage::{Index, StorageExt, split_ranges};
     use crate::util::{DimArray, ScalarStrategy};
 
     #[test]

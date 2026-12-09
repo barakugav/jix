@@ -112,7 +112,7 @@ pub type PlainView<'a, ET> = PlainBase<PlainDataView<'a>, ET>;
 /// Uncompressed nd-array storage that borrows its data mutably.
 ///
 /// A [`PlainBase`] (see there for details) that borrows the data mutably for the lifetime `'a`,
-/// so it can be written in place, e.g. by [`Array::assign_array`](crate::Array::assign_array).
+/// so it can be mutated in place, e.g. by [`Array::assign_array`](crate::Array::assign_array).
 ///
 /// Created by [`Array::plain_ndarray_ref_mut`](crate::Array::plain_ndarray_ref_mut),
 /// [`Array::plain_ndarray_view_mut`](crate::Array::plain_ndarray_view_mut),
