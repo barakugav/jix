@@ -5,7 +5,7 @@ use crate::error::{Result, check_region_size};
 use crate::storage::block::{BlockTableBuilder, OwnedBlockTableBuilder};
 use crate::storage::params::ReadTiling;
 use crate::storage::{
-    ArrayBlockTableStorageBase, BlockSize, Compact, CompactParams, Index, StorageExt, StridedBuf,
+    BlockSize, Compact, CompactBase, CompactParams, Index, StorageExt, StridedBuf,
 };
 use crate::util::iter::NdIter;
 use crate::util::{
@@ -103,7 +103,7 @@ impl<S: StorageBase> Array<S> {
         let blocks = unsafe { builder.into_table()? };
         let shape = DimDyn::from_slice(self.shape());
         Ok(Array {
-            storage: Compact(ArrayBlockTableStorageBase::new(blocks, shape, params)?),
+            storage: Compact(CompactBase::new(blocks, shape, params)?),
         })
     }
 

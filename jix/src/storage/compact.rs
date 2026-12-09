@@ -7,7 +7,7 @@
 //! - [`CompactView`] - borrows its data from an existing byte buffer.
 //! - [`CompactMmap`] - memory-mapped; the OS pages data from disk on demand.
 //!
-//! All three are thin wrappers around [`ArrayBlockTableStorageBase`], which contains the
+//! All three are thin wrappers around [`CompactBase`], which contains the
 //! actual nd-array logic and delegates 1D block I/O to
 //! [`BlockTable`](crate::storage::block::BlockTable).
 
@@ -93,7 +93,7 @@ use crate::{Array, Context, Dim, DimDyn, DimVec, Dimension, ElementType, Storage
 /// A `Compact` array can be mutated in place, e.g. by
 /// [`Array::assign_array`](crate::Array::assign_array): each block the mutation touches is encoded
 /// again with the codec, compression level and filters of the array.
-pub struct Compact<ET>(pub(crate) ArrayBlockTableStorageBase<crate::storage::block::Owned, ET>);
+pub struct Compact<ET>(pub(crate) CompactBase<crate::storage::block::Owned, ET>);
 
 /// Borrowed, block-compressed nd-array storage.
 ///
@@ -103,9 +103,7 @@ pub struct Compact<ET>(pub(crate) ArrayBlockTableStorageBase<crate::storage::blo
 ///
 /// Its block layout and compression settings are available through methods of `Array`, e.g.
 /// [`Array::block_shape`].
-pub struct CompactView<'a, ET>(
-    pub(crate) ArrayBlockTableStorageBase<crate::storage::block::View<'a>, ET>,
-);
+pub struct CompactView<'a, ET>(pub(crate) CompactBase<crate::storage::block::View<'a>, ET>);
 
 /// Memory-mapped, block-compressed nd-array storage.
 ///
@@ -118,7 +116,7 @@ pub struct CompactView<'a, ET>(
 ///
 /// Its block layout and compression settings are available through methods of `Array`, e.g.
 /// [`Array::block_shape`].
-pub struct CompactMmap<ET>(pub(crate) ArrayBlockTableStorageBase<crate::storage::block::Mmap, ET>);
+pub struct CompactMmap<ET>(pub(crate) CompactBase<crate::storage::block::Mmap, ET>);
 macro_rules! impl_array_storage {
     ($Storage:ident < $($lt:lifetime,)? ET >) => {
         impl<$($lt,)? ET> crate::util::Sealed for $Storage<$($lt,)? ET> {}
@@ -187,7 +185,7 @@ impl_array_storage!(CompactMmap<ET>);
 /// The block shape (in items, not bytes) and codec params are kept in `spec` - not in
 /// `BlockTable` - so that [`StorageBase::spec`] can propagate them through lazy view operations
 /// and [`compact_with`](crate::Array::compact_with).
-pub(crate) struct ArrayBlockTableStorageBase<S, ET>
+pub(crate) struct CompactBase<S, ET>
 where
     S: BlockTableStorage,
 {
@@ -198,7 +196,7 @@ where
     pub(crate) spec: ArraySpecOwned,
     cache_id: ArrayCacheId,
 }
-impl<S, ET> ArrayBlockTableStorageBase<S, ET>
+impl<S, ET> CompactBase<S, ET>
 where
     S: BlockTableStorage,
 {
@@ -532,7 +530,7 @@ fn read_data_slow<ActualD: Dimension>(
     Ok(())
 }
 
-impl<S, ET> ArrayBlockTableStorageBase<S, ET>
+impl<S, ET> CompactBase<S, ET>
 where
     S: BlockTableStorage,
 {
@@ -567,11 +565,11 @@ where
         Ok(())
     }
 
-    pub(crate) fn as_view(&self) -> ArrayBlockTableStorageBase<View<'_>, ET>
+    pub(crate) fn as_view(&self) -> CompactBase<View<'_>, ET>
     where
         ET: ElementType,
     {
-        ArrayBlockTableStorageBase {
+        CompactBase {
             cache_id: self.cache_id,
             blocks: self.blocks.as_ref(),
             shape: self.shape.clone(),
@@ -580,7 +578,7 @@ where
         }
     }
 
-    fn to_owned(&self) -> Result<ArrayBlockTableStorageBase<Owned, ET>> {
+    fn to_owned(&self) -> Result<CompactBase<Owned, ET>> {
         // A new cache id, as the clone's data may be written independently of the original
         let cache_id = ArrayCacheId::new();
         let mut spec = self.spec.clone();
@@ -589,7 +587,7 @@ where
         dynamic.arrays_to_cache = None;
         dynamic.add_cache_id(cache_id);
 
-        Ok(ArrayBlockTableStorageBase {
+        Ok(CompactBase {
             blocks: self.blocks.to_owned()?,
             shape: self.shape.clone(),
             element_type: PhantomData,
@@ -599,14 +597,12 @@ where
     }
 
     #[inline]
-    pub(crate) fn element_type_change<NewET: ElementType>(
-        self,
-    ) -> Result<ArrayBlockTableStorageBase<S, NewET>>
+    pub(crate) fn element_type_change<NewET: ElementType>(self) -> Result<CompactBase<S, NewET>>
     where
         ET: ElementType,
     {
         check_element_type::<NewET>(self.blocks.dtype())?;
-        Ok(ArrayBlockTableStorageBase {
+        Ok(CompactBase {
             cache_id: self.cache_id,
             blocks: self.blocks,
             shape: self.shape,
@@ -624,7 +620,7 @@ impl<ET: ElementType> Clone for Compact<ET> {
 impl<ET> Clone for CompactView<'_, ET> {
     fn clone(&self) -> Self {
         let base = &self.0;
-        CompactView(ArrayBlockTableStorageBase {
+        CompactView(CompactBase {
             blocks: base.blocks.clone(),
             shape: base.shape.clone(),
             element_type: PhantomData,
@@ -878,7 +874,7 @@ impl<ET: ElementType> StorageMut for Compact<ET> {
     }
 }
 
-impl<ET: ElementType> ArrayBlockTableStorageBase<Owned, ET> {
+impl<ET: ElementType> CompactBase<Owned, ET> {
     unsafe fn write_data_fn_dyn<'a>(
         &mut self,
         index: &Index<'_>,

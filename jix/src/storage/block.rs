@@ -102,7 +102,7 @@ where
     pub(crate) block_size: BlockSize,
 
     dtype: Dtype,
-    codec_params: CodecParams,
+    codec_params: CodecParams, // TODO: CompactBase also hold specs which hold another codec_params
 }
 impl<S> BlockTable<S>
 where

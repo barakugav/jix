@@ -13,7 +13,7 @@ use crate::dtype::Dtype;
 use crate::error::{Error, Result, check_ndim, ensure, error};
 use crate::storage::block::{BlockSize, BlockTable, BlockTableStorage};
 use crate::storage::{
-    ArchiveValidation, ArrayBlockTableStorageBase, Compact, CompactMmap, CompactParams,
+    ArchiveValidation, CompactBase, Compact, CompactMmap, CompactParams,
     CompactStorageMethods,
 };
 use crate::util::{IterExt, dim_arr};
@@ -140,7 +140,7 @@ impl Array<Compact<TypeDyn>> {
         len: Option<u64>,
         validation: ArchiveValidation,
     ) -> Result<Self> {
-        let storage = ArrayBlockTableStorageBase::read_from(
+        let storage = CompactBase::read_from(
             reader,
             len,
             crate::storage::block::Owned(PhantomData),
@@ -205,7 +205,7 @@ impl Array<CompactMmap<TypeDyn>> {
         let mut reader = BufReader::new(file);
         reader.seek(SeekFrom::Start(offset)).map_err(Error::io)?;
 
-        let storage = ArrayBlockTableStorageBase::read_from(
+        let storage = CompactBase::read_from(
             reader,
             Some(len),
             crate::storage::block::Mmap {
@@ -403,7 +403,7 @@ impl<S: StorageBase> Array<S> {
     }
 }
 
-impl<S> ArrayBlockTableStorageBase<S, TypeDyn>
+impl<S> CompactBase<S, TypeDyn>
 where
     S: BlockTableStorage,
 {

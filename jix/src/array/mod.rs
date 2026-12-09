@@ -430,7 +430,7 @@ pub(crate) mod tests {
     use crate::codec::CodecParams;
     use crate::dtype::Dtyped;
     use crate::storage::block::{BlockSize, BlockTable};
-    use crate::storage::{ArrayBlockTableStorageBase, Compact, CompactParams};
+    use crate::storage::{Compact, CompactBase, CompactParams};
     use crate::util::{DimArray, arr_params, cast_slice};
     use crate::{CompactArray, Dimension, IntoDimension};
 
@@ -482,7 +482,7 @@ pub(crate) mod tests {
             .collect::<DimArray<_>>();
         let params = CompactParams::default().block_shape(&block_shape).unwrap();
         Array::from_storage(Compact(
-            ArrayBlockTableStorageBase::new(
+            CompactBase::new(
                 make_block_table(blocks),
                 crate::DimDyn::from_slice(&shape),
                 params,
