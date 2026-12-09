@@ -85,7 +85,7 @@ where
         let (element_cost, read_shape_scale_weight, read_layout_order) =
             combine_elementwise_hints(&specs);
         let (block_shape, block_shape_fixed_dims) = combine_block_layout(&specs);
-        let codec_params = combine_codec_params(&specs);
+        let codec_params = combine_codec_params(&[x_spec, y_spec]);
         let mut spec = ArraySpecDynamic::new(
             block_shape,
             block_shape_fixed_dims,

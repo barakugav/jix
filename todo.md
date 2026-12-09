@@ -22,4 +22,3 @@
 - add Filter::DimPermute
 - add Filter::Delta
 - consider removing the `params` arg, use kwrgs instead
-- dont inherit some specs/params from the 'condition' in "select"
