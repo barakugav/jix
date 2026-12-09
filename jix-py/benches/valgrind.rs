@@ -101,7 +101,6 @@ fn warm_up(code: &CStr) -> &'static Call {
 
 #[library_benchmark]
 #[bench::asarray(setup = warm_up, args = (c"f, args = jix.asarray, (data((256, 256), 1),)"))]
-#[bench::asarray_tiny(setup = warm_up, args = (c"f, args = jix.asarray, (data((4, 4), 1),)"))]
 #[bench::plain_to_numpy(setup = warm_up, args = (c"f, args = a.numpy, ()"))]
 #[bench::compact_to_numpy(setup = warm_up, args = (c"f, args = c.numpy, ()"))]
 #[bench::compact(setup = warm_up, args = (c"f, args = jix.compact, (a,)"))]
@@ -110,62 +109,28 @@ fn numpy_io(call: &'static Call) -> Py<PyAny> {
 }
 
 #[library_benchmark]
-#[bench::add_tiny(setup = warm_up, args = (c"f, args = operator.add, (t, t)"))]
-#[bench::add_scalar_tiny(setup = warm_up, args = (c"f, args = operator.add, (t, 1)"))]
 #[bench::add_full(setup = warm_up, args = (c"f, args = (a + b).numpy, ()"))]
 #[bench::add_promote_full(setup = warm_up, args = (c"f, args = (a + b_f32).numpy, ()"))]
-#[bench::neg_compact_full(setup = warm_up, args = (c"f, args = (-c).numpy, ()"))]
+#[bench::neg_full(setup = warm_up, args = (c"f, args = (-a).numpy, ()"))]
 fn elementwise(call: &'static Call) -> Py<PyAny> {
     black_box(call.call())
 }
 
 #[library_benchmark]
-#[bench::sum_tiny(setup = warm_up, args = (c"f, args = t.sum, ()"))]
-#[bench::sum_dim_full(setup = warm_up, args = (c"f, args = a.sum(dim=1).numpy, ()"))]
-fn reduction(call: &'static Call) -> Py<PyAny> {
-    black_box(call.call())
-}
-
-#[library_benchmark]
-#[bench::reshape_tiny(setup = warm_up, args = (c"f, args = t.reshape, ((16,),)"))]
-#[bench::transpose_full(setup = warm_up, args = (c"f, args = a.T.numpy, ()"))]
-fn shape(call: &'static Call) -> Py<PyAny> {
-    black_box(call.call())
-}
-
-#[library_benchmark]
 #[bench::get_compact_item(setup = warm_up, args = (c"f, args = operator.getitem, (c, (100, 100))"))]
-#[bench::get_compact_slice(
+#[bench::set_compact_item(
     setup = warm_up,
-    args = (c"f, args = operator.getitem, (c, (slice(90, 130), slice(90, 130)))")
+    args = (c"f, args = operator.setitem, (c.compact(mutable=True), (100, 100), 7)")
+)]
+#[bench::get_plain_item(
+    setup = warm_up,
+    args = (c"f, args = operator.getitem, (a.plain(), (100, 100))")
 )]
 #[bench::set_plain_item(
     setup = warm_up,
     args = (c"f, args = operator.setitem, (a.plain(mutable=True), (100, 100), 7)")
 )]
 fn index(call: &'static Call) -> Py<PyAny> {
-    black_box(call.call())
-}
-
-#[library_benchmark]
-// A path is never overwritten, so each call appends one more array to the file.
-#[bench::write_compact_file(
-    setup = warm_up,
-    args = (c"f, args = functools.partial(jix.write_array, append=True), (c, new_file('write.jix'))")
-)]
-#[bench::write_compact_buffer(
-    setup = warm_up,
-    args = (c"f, args = jix.write_array, (c, io.BytesIO())")
-)]
-#[bench::read_compact_file(
-    setup = warm_up,
-    args = (c"
-path = new_file('read.jix')
-jix.write_array(c, path)
-f, args = jix.read_array, (path,)
-")
-)]
-fn archive(call: &'static Call) -> Py<PyAny> {
     black_box(call.call())
 }
 
@@ -179,15 +144,7 @@ fn import(_globals: Py<PyDict>) -> Py<PyModule> {
 
 library_benchmark_group!(
     name = bindings,
-    benchmarks = [
-        numpy_io,
-        elementwise,
-        reduction,
-        shape,
-        index,
-        archive,
-        import
-    ]
+    benchmarks = [numpy_io, elementwise, index, import]
 );
 
 main!(
