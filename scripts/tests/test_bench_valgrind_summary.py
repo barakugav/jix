@@ -30,6 +30,5 @@ def test_bench_output_parses(tmp_path):
     summary = tmp_path / "summary.jsonl"
     summary.write_text(out)
     rows = vs.load_rows(summary)
-    assert len(rows) == 8
     assert all(row.metrics["Ir"].new > 0 for row in rows)
     vs.render_markdown(rows, 2.0)

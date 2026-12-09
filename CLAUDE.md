@@ -46,6 +46,7 @@ pytest python/tests --numprocesses auto   # Python tests - ALWAYS use --numproce
 cd jix-py && python python/benches/run_all.py   # Python comparison suite (jix vs numpy/blosc2/zarr) -> results/
 cd jix && cargo bench                            # Rust benchmarks (criterion; HTML at target/criterion/report/index.html)
 cd jix && cargo bench --bench valgrind           # Valgrind instruction counts (Linux + valgrind + gungraun-runner matching the pinned gungraun); used by the pr_report CI job
+cd jix-py && cargo bench --bench valgrind        # Same for the Python bindings, calling them through PyO3; also needs an active venv with numpy
 
 # --- Static analysis of the hot loops (llvm-mca, every wheel platform; setup in the script's docstring) ---
 # Needs the llvm-mca of rustc's LLVM major version, from the LLVM release on GitHub

@@ -13,7 +13,8 @@ categories = ["data-structures", "compression", "science"]
 
 [lib]
 name = "jix"
-crate-type = ["cdylib"]
+crate-type = ["cdylib", "rlib"] # rlib for rust benchmarks
+
 
 [dependencies]
 pyo3 = { version = "=0.30.1", features = ["experimental-inspect"] }
@@ -24,5 +25,17 @@ jix_core = { package = "jix", path = "../jix", version = "=0.1.1", features = [
 numpy = { version = "0.30", features = ["half"] }
 arrayvec = "0.7"
 
+
 [dev-dependencies]
 ctor = "1"
+gungraun = "=0.20.1"
+
+
+[profile.bench]
+inherits = "release"
+debug = true
+
+[[bench]]
+name = "valgrind"
+harness = false
+bench = false     # needs valgrind: run it explicitly with `--bench valgrind`
