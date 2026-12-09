@@ -25,30 +25,35 @@ pub enum Codec {
     Zstd,
 }
 
-/// Compression configuration used when encoding array blocks: codec, compression level, and
-/// filter pipeline.
+/// How array blocks are encoded: codec, compression level, and filter pipeline.
+///
+/// A block table stores the params its blocks were encoded with, next to their dtype. They are
+/// written to the archive, decode the blocks (which ignores the level), and encode them again when
+/// the blocks are mutated.
 ///
 /// Filters rearrange the raw element bytes or bits into a more compressible layout before
 /// compression, and are reversed after decompression.
 ///
-/// [`EncoderParams::default()`] is Zstd level 3 with [`Filter::ByteShuffle`], a fast and good
+/// [`CodecParams::default()`] is Zstd level 3 with [`Filter::ByteShuffle`], a fast and good
 /// baseline for numeric data.
 #[derive(Debug, Clone)]
-pub(crate) struct EncoderParams {
+pub(crate) struct CodecParams {
     pub(crate) codec: Codec,
     pub(crate) level: i8,
     pub(crate) filters: ArrayVec<Filter, MAX_FILTERS>,
 }
-impl Default for EncoderParams {
+impl Default for CodecParams {
     fn default() -> Self {
+        let codec = Codec::Zstd;
+        let level = Self::default_level(&codec);
         Self {
-            codec: Codec::Zstd,
-            level: 3,
+            codec,
+            level,
             filters: ArrayVec::from_slice([Filter::ByteShuffle].as_slice()).unwrap(),
         }
     }
 }
-impl EncoderParams {
+impl CodecParams {
     /// Set the compression codec.
     pub fn codec(&mut self, codec: Codec) -> &mut Self {
         self.codec = codec;
@@ -69,6 +74,12 @@ impl EncoderParams {
             )
         })?;
         Ok(self)
+    }
+
+    pub(crate) fn default_level(codec: &Codec) -> i8 {
+        match codec {
+            Codec::Zstd => 3,
+        }
     }
 
     /// Set the pre-compression filter pipeline (up to 4 filters).
@@ -104,7 +115,7 @@ pub(crate) struct Encoder<'a> {
 }
 impl<'a> Encoder<'a> {
     #[inline]
-    pub(crate) fn new(context: &'a Context, params: &'a EncoderParams, dtype: &'a Dtype) -> Self {
+    pub(crate) fn new(context: &'a Context, params: &'a CodecParams, dtype: &'a Dtype) -> Self {
         match params.codec {
             Codec::Zstd => {}
         }
@@ -193,18 +204,6 @@ impl<'a> Encoder<'a> {
 
 pub(crate) const MAX_FILTERS: usize = 4;
 
-/// The codec configuration stored alongside the array data and required to decode it.
-///
-/// Every field is fixed at write time and must match what the data was encoded with; none can be
-/// chosen at read time. The writer builds it from its [`EncoderParams`], an archive reader from
-/// the stored metadata, and [`Decoder`] uses it.
-#[derive(Debug, Clone)]
-pub(crate) struct DecoderCodecConfig {
-    pub(crate) codec: Codec,
-    pub(crate) filters: ArrayVec<Filter, MAX_FILTERS>,
-    pub(crate) dtype: Dtype,
-}
-
 pub(crate) struct Decoder<'a> {
     context: &'a Context,
 
@@ -213,11 +212,14 @@ pub(crate) struct Decoder<'a> {
 }
 impl<'a> Decoder<'a> {
     #[inline]
-    pub(crate) fn new(context: &'a Context, config: &'a DecoderCodecConfig) -> Self {
+    pub(crate) fn new(context: &'a Context, params: &'a CodecParams, dtype: &'a Dtype) -> Self {
+        match params.codec {
+            Codec::Zstd => {}
+        }
         Self {
             context,
-            dtype: &config.dtype,
-            filters: &config.filters,
+            dtype,
+            filters: &params.filters,
         }
     }
 
@@ -292,7 +294,7 @@ mod tests {
     #[test]
     fn level_out_of_i8_range_errors() {
         for level in [128, 1000, i32::MAX, -129, -1000, i32::MIN] {
-            let err = EncoderParams::default().level(level).unwrap_err();
+            let err = CodecParams::default().level(level).unwrap_err();
             assert_eq!(err.kind(), ErrorKind::InvalidArgument);
             assert!(err.message().contains("compression level"), "{err}");
         }
@@ -301,7 +303,7 @@ mod tests {
     #[test]
     fn level_in_i8_range_is_accepted() {
         for level in [i8::MIN, -5, 0, 3, 19, 22, i8::MAX] {
-            let mut params = EncoderParams::default();
+            let mut params = CodecParams::default();
             params.level(level as i32).unwrap();
             assert_eq!(params.level, level);
         }
@@ -313,13 +315,13 @@ mod tests {
         let src = zstd::bulk::compress(&[1u8; 8], 3).unwrap();
         let ctx = Context::default();
         for nfilters in [0, 1, 3] {
-            let config = DecoderCodecConfig {
-                codec: Codec::Zstd,
-                filters: (0..nfilters).map(|_| Filter::ByteShuffle).collect(),
-                dtype: Dtype::new_ref::<u8>().clone(),
-            };
+            let mut params = CodecParams::default();
+            params
+                .filters(&vec![Filter::ByteShuffle; nfilters])
+                .unwrap();
             let mut dst = [0xEEu8; 64];
-            let err = ctx.decoder(&config).decode(&src, &mut dst).unwrap_err();
+            let decoder = ctx.decoder(&params, Dtype::new_ref::<u8>());
+            let err = decoder.decode(&src, &mut dst).unwrap_err();
             assert_eq!(err.kind(), ErrorKind::InvalidArchive);
             assert!(dst[8..].iter().all(|&b| b == 0xEE));
         }
@@ -352,7 +354,7 @@ mod tests {
             .collect::<Vec<_>>();
         let dtype = u32::DTYPE;
         let encode = |context: &Context, level: i32, nfilters: usize| {
-            let mut params = EncoderParams::default();
+            let mut params = CodecParams::default();
             params.level(level).unwrap();
             params
                 .filters(&vec![Filter::ByteShuffle; nfilters])

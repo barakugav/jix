@@ -8,12 +8,12 @@ use crate::archive::block::{BlockArchiveWriter, BlockTableStorageRead};
 use crate::archive::common::{ArchiveReader, ArchiveWriter};
 use crate::archive::schema;
 use crate::archive::version::lib_version;
-use crate::codec::{DecoderCodecConfig, EncoderParams};
+use crate::codec::CodecParams;
+use crate::dtype::Dtype;
 use crate::error::{Error, Result, check_ndim, ensure, error};
 use crate::storage::block::{BlockSize, BlockTable, BlockTableStorage};
 use crate::storage::{
-    ArchiveValidation, ArrayBlockTableStorageBase, Compact, CompactMmap, CompactParams,
-    CompactStorageMethods,
+    ArchiveValidation, Compact, CompactBase, CompactMmap, CompactParams, CompactStorageMethods,
 };
 use crate::util::{IterExt, dim_arr};
 use crate::{Array, DimDyn, Dimension, StorageBase, TypeDyn};
@@ -26,8 +26,8 @@ impl Array<Compact<TypeDyn>> {
     /// the array occupies only part of a larger file, or
     /// [`read_from_file_mmap`](Array::read_from_file_mmap) for memory-mapped (zero-copy) loading.
     ///
-    /// The array keeps the block shape, codec and filters of the file, and arrays later compacted
-    /// from it inherit them. Its read size can be set with
+    /// The array keeps the block shape, codec, compression level and filters of the file, and
+    /// arrays later compacted from it inherit them. Its read size can be set with
     /// [`read_params_mut`](Array::read_params_mut).
     ///
     /// # Arguments
@@ -139,7 +139,7 @@ impl Array<Compact<TypeDyn>> {
         len: Option<u64>,
         validation: ArchiveValidation,
     ) -> Result<Self> {
-        let storage = ArrayBlockTableStorageBase::read_from(
+        let storage = CompactBase::read_from(
             reader,
             len,
             crate::storage::block::Owned(PhantomData),
@@ -204,7 +204,7 @@ impl Array<CompactMmap<TypeDyn>> {
         let mut reader = BufReader::new(file);
         reader.seek(SeekFrom::Start(offset)).map_err(Error::io)?;
 
-        let storage = ArrayBlockTableStorageBase::read_from(
+        let storage = CompactBase::read_from(
             reader,
             Some(len),
             crate::storage::block::Mmap {
@@ -382,9 +382,9 @@ impl<S: StorageBase> Array<S> {
         fn builder_init<'w, W: Write + Seek>(
             writer: &'w mut ArchiveWriter<W>,
             shape: Vec<u64>,
-        ) -> impl FnOnce(u64, &[BlockSize], DecoderCodecConfig) -> Result<BlockArchiveWriter<'w, W>>
+        ) -> impl FnOnce(u64, &[BlockSize], &Dtype, &CodecParams) -> Result<BlockArchiveWriter<'w, W>>
         {
-            move |nblocks, block_shape, decoder_config| {
+            move |nblocks, block_shape, dtype, codec_params| {
                 let header = schema::ArrayHeader {
                     shape,
                     block_shape: block_shape.iter().map(|s| *s as u64).collect(),
@@ -392,7 +392,7 @@ impl<S: StorageBase> Array<S> {
                 writer.write_message(&header).map_err(Error::io)?;
 
                 let block_size = block_shape.iter().cloned().try_shape_product().unwrap();
-                BlockArchiveWriter::start(writer, nblocks, block_size, &decoder_config)
+                BlockArchiveWriter::start(writer, nblocks, block_size, dtype, codec_params)
             }
         }
 
@@ -402,7 +402,7 @@ impl<S: StorageBase> Array<S> {
     }
 }
 
-impl<S> ArrayBlockTableStorageBase<S, TypeDyn>
+impl<S> CompactBase<S, TypeDyn>
 where
     S: BlockTableStorage,
 {
@@ -530,15 +530,10 @@ where
             expected_nblocks
         );
 
-        // Later compactions reuse the file's codec and filters. The level is not stored.
-        let decoder_config = blocks.decoder_config();
+        // Later compactions reuse the file's codec, level and filters
         let params = CompactParams {
             block_shape: Some(block_shape),
-            encoder_params: Some(EncoderParams {
-                codec: decoder_config.codec.clone(),
-                filters: decoder_config.filters.clone(),
-                ..EncoderParams::default()
-            }),
+            codec_params: Some(blocks.codec_params().clone()),
             ..CompactParams::default()
         };
         Self::new(blocks, shape, params)
@@ -675,6 +670,56 @@ mod tests {
                 .unwrap(),
             src
         );
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // zstd
+    fn read_keeps_the_file_level() {
+        let src = ndarray::Array1::from_shape_fn(4096, |i| (i * i % 251) as u32);
+        let compact = |level: i32| {
+            let params = CompactParams::new().block_shape(&[1024]).unwrap();
+            Array::compact_ndarray_with(&src, params.level(level).unwrap()).unwrap()
+        };
+        let blocks = |a: &CompactArray<u32>| {
+            let blocks = &a.storage().0.blocks;
+            (0..4)
+                .map(|i| blocks.block_bytes(i).unwrap().to_vec())
+                .collect::<Vec<_>>()
+        };
+        fn write_read<S: StorageBase>(a: &Array<S>) -> CompactArray<u32> {
+            let mut bytes = Cursor::new(Vec::new());
+            a.write_to(&mut bytes, CompactParams::default()).unwrap();
+            bytes.rewind().unwrap();
+            let b = Array::read_from(bytes, None, ArchiveValidation::Strict).unwrap();
+            b.into_typed::<u32>().unwrap()
+        }
+        let a = compact(19);
+        // The levels compress differently, so the blocks show which one was used
+        assert_ne!(blocks(&a), blocks(&compact(3)));
+
+        // Both from a compact array and from a lazy view over it
+        let mut b = write_read(&a);
+        assert_eq!(blocks(&write_read(&(a.clone() + 0u32))), blocks(&a));
+
+        // Compactions and mutations use the level too
+        assert_eq!(blocks(&b.compact().unwrap()), blocks(&a));
+        b.assign_ndarray(&[0], &src).unwrap();
+        assert_eq!(blocks(&b), blocks(&a));
+    }
+
+    #[test]
+    fn header_level_out_of_i8_range_is_rejected() {
+        let a = Array::compact_ndarray(&ndarray::array![0u8, 1, 2, 3]).unwrap();
+        let set_level = |level| {
+            move |_: &mut schema::ArrayHeader, b: &mut schema::BlockTableHeader| {
+                b.codec = Some(schema::Codec {
+                    kind: Some(schema::codec::Kind::Zstd(schema::ZstdCodec { level })),
+                });
+            }
+        };
+        assert!(read_edited(&a, set_level(-128)).is_ok());
+        let err = read_edited(&a, set_level(128)).unwrap_err();
+        assert_eq!(err.kind(), crate::error::ErrorKind::InvalidArchive);
     }
 
     #[test]

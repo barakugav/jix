@@ -37,11 +37,14 @@ def load_rows(path: Path) -> list[Row]:
                 old=float(values["old"]) if "old" in values else None,
                 diff_pct=float(change["diff_pct"]) if change else None,
             )
-        rows.append(Row(bench["function_name"], metrics))
+        name = bench["function_name"]
+        if bench.get("id") not in (None, "default"):
+            name += f"::{bench['id']}"
+        rows.append(Row(name, metrics))
     return sorted(rows, key=lambda r: r.name)
 
 
-def render_markdown(rows: list[Row], threshold: float) -> str:
+def render_markdown(rows: list[Row], threshold: float, title: str = "Instruction counts (Valgrind)") -> str:
     metrics = [m for m in METRICS if any(m in r.metrics for r in rows)]
 
     # Only Ir is marked: cache hits on small benches move by a few counts whenever code moves.
@@ -59,7 +62,7 @@ def render_markdown(rows: list[Row], threshold: float) -> str:
 
     changed = sum(1 for r in rows if "Ir" in r.metrics and abs(r.metrics["Ir"].diff_pct or 0) > threshold)
     lines = [
-        "### Instruction counts (Valgrind)",
+        f"### {title}",
         "",
         f"{len(rows)} benchmarks, {changed} changed past +-{threshold:g}% (Ir)",
         "",
@@ -75,11 +78,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("summary", type=Path, help="Valgrind bench JSON-lines output")
     parser.add_argument("--threshold", type=float, default=2.0, help="mark changes past this many percent")
+    parser.add_argument("--title", default="Instruction counts (Valgrind)", help="heading of the table")
     args = parser.parse_args()
     rows = load_rows(args.summary)
     if not rows:
         sys.exit(f"no benchmarks in {args.summary}")
-    print(render_markdown(rows, args.threshold), end="")
+    print(render_markdown(rows, args.threshold, args.title), end="")
 
 
 if __name__ == "__main__":

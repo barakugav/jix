@@ -99,29 +99,11 @@ where
         let specs = (0..narrays).map(|i| arrays.spec(i)).collect::<Vec<_>>();
         // Combine the block layout over the (equal-shape) inputs, then insert the new stack dim:
         // it carries no data of its own, so its block is 1 and non-fixed.
-        let (mut block_shape, mut block_shape_fixed_dims) = {
-            let inputs = specs
-                .iter()
-                .map(|sp| (sp.block_shape().as_slice(), sp.block_shape_fixed_dims()))
-                .collect::<Vec<_>>();
-            combine_block_layout(&inputs)
-        };
+        let (mut block_shape, mut block_shape_fixed_dims) = combine_block_layout(&specs);
         block_shape.insert(dim, 1);
         block_shape_fixed_dims.insert(dim, false);
-        let (element_cost, shared_weight, shared_layout_order) = {
-            let inputs = specs
-                .iter()
-                .map(|sp| {
-                    (
-                        sp.element_cost(),
-                        sp.read_shape_scale_weight(),
-                        sp.read_layout_order(),
-                    )
-                })
-                .collect::<Vec<_>>();
-            let weights = vec![1.0; narrays];
-            combine_select_hints(&inputs, &weights)
-        };
+        let (element_cost, shared_weight, shared_layout_order) =
+            combine_select_hints(&specs, &vec![1.0; narrays]);
         let mut read_shape_scale_weight = shared_weight;
         read_shape_scale_weight.insert(dim, ScaleWeight::NONE);
         let mut read_layout_order = shared_layout_order
@@ -129,20 +111,20 @@ where
             .map(|&d| if d as usize >= dim { d + 1 } else { d })
             .collect::<DimArray<_>>();
         read_layout_order_insert_dont_care_dim(&mut read_layout_order, dim);
-        let encoder_params = specs.iter().find_map(|sp| sp.encoder_params()).cloned();
+        let codec_params = combine_codec_params(&specs);
         let mut spec = ArraySpecDynamic::new(
             block_shape,
             block_shape_fixed_dims,
             element_cost,
             read_shape_scale_weight,
             read_layout_order,
-            encoder_params,
+            codec_params,
         );
         spec.flags = spec
             .flags
-            .with_read_tiling(ReadTiling::pushed_pieces_specs(&specs))
+            .with_read_tiling(ReadTiling::pushed_pieces(&specs))
             .with_may_locks_any_specs(&specs);
-        spec.add_cache_ids_from(specs.as_slice());
+        spec.add_cache_ids_from(&specs);
         let cache_scope = spec.with_cache_scope();
 
         Ok(Self {

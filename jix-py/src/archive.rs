@@ -38,8 +38,9 @@ use crate::util::IntoPyResult;
 ///         the file while the returned array is live has undefined behavior. Not supported for
 ///         file-like objects.
 ///     params: A dictionary with the optional key `read_size`, see
-///         [`jix.compact()`][jix.compact]; other keys raise `TypeError`. The block shape, codec and
-///         filters come from the archive, and arrays later compacted from the result inherit them.
+///         [`jix.compact()`][jix.compact]; other keys raise `TypeError`. The block shape, codec,
+///         compression level and filters come from the archive, and arrays later compacted from
+///         the result inherit them.
 ///     validation: How strictly the archive is validated:
 ///
 ///         - `None` (default): currently the same as `strict`; this may change.

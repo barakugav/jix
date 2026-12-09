@@ -1,10 +1,11 @@
 use super::Array;
-use crate::codec::DecoderCodecConfig;
+use crate::codec::CodecParams;
+use crate::dtype::Dtype;
 use crate::error::{Result, check_region_size};
 use crate::storage::block::{BlockTableBuilder, OwnedBlockTableBuilder};
 use crate::storage::params::ReadTiling;
 use crate::storage::{
-    ArrayBlockTableStorageBase, BlockSize, Compact, CompactParams, Index, StorageExt, StridedBuf,
+    BlockSize, Compact, CompactBase, CompactParams, Index, StorageExt, StridedBuf,
 };
 use crate::util::iter::NdIter;
 use crate::util::{
@@ -91,17 +92,18 @@ impl<S: StorageBase> Array<S> {
         fn builder_init(
             nblocks: u64,
             block_shape: &[BlockSize],
-            decoder_config: DecoderCodecConfig,
+            dtype: &Dtype,
+            codec_params: &CodecParams,
         ) -> Result<OwnedBlockTableBuilder> {
             let block_size = block_shape.iter().cloned().try_shape_product().unwrap();
-            OwnedBlockTableBuilder::start(nblocks, block_size, decoder_config)
+            OwnedBlockTableBuilder::start(nblocks, block_size, dtype.clone(), codec_params.clone())
         }
 
         let builder = self.compact_into_builder(&mut params, builder_init)?;
         let blocks = unsafe { builder.into_table()? };
         let shape = DimDyn::from_slice(self.shape());
         Ok(Array {
-            storage: Compact(ArrayBlockTableStorageBase::new(blocks, shape, params)?),
+            storage: Compact(CompactBase::new(blocks, shape, params)?),
         })
     }
 
@@ -125,7 +127,8 @@ impl<S: StorageBase> Array<S> {
         builder_init: impl FnOnce(
             /* nblocks */ u64,
             /* block_shape */ &[BlockSize],
-            /* decoder_config */ DecoderCodecConfig,
+            &Dtype,
+            &CodecParams,
         ) -> Result<B>,
     ) -> Result<B::Output>
     where
@@ -144,7 +147,8 @@ fn compact_into_builder_dyn_dispatch<B: BlockTableBuilder>(
     builder_init: impl FnOnce(
         /* nblocks */ u64,
         /* block_shape */ &[BlockSize],
-        /* decoder_config */ DecoderCodecConfig,
+        &Dtype,
+        &CodecParams,
     ) -> Result<B>,
 ) -> Result<B::Output> {
     let spec = storage.spec();
@@ -167,7 +171,8 @@ fn compact_into_builder_dyn<B: BlockTableBuilder, D: Dimension>(
     builder_init: impl FnOnce(
         /* nblocks */ u64,
         /* block_shape */ &[BlockSize],
-        /* decoder_config */ DecoderCodecConfig,
+        &Dtype,
+        &CodecParams,
     ) -> Result<B>,
 ) -> Result<B::Output> {
     let spec = storage.spec();
@@ -199,13 +204,8 @@ fn compact_into_builder_dyn<B: BlockTableBuilder, D: Dimension>(
     // index (blocks are produced out of C order, so each one carries its own index).
     let block_grid_lstrides = default_logical_strides(&block_grid_shape);
 
-    let encoder_params = params.encoder_params.clone().unwrap_or_default();
-    let encoder = context.encoder(&encoder_params, dtype);
-    let decoder_cfg = DecoderCodecConfig {
-        codec: encoder_params.codec.clone(),
-        filters: encoder_params.filters.clone(),
-        dtype: dtype.clone(),
-    };
+    let codec_params = params.codec_params.clone().unwrap_or_default();
+    let encoder = context.encoder(&codec_params, dtype);
 
     let itemsize = dtype.itemsize() as usize;
     let alignment = dtype.alignment();
@@ -245,7 +245,7 @@ fn compact_into_builder_dyn<B: BlockTableBuilder, D: Dimension>(
     let mut chunk_pool_buf = context.allocate_buf(max_chunk_bytes, alignment);
     let mut block_plain_pool_buf = context.allocate_buf(block_size_bytes, alignment);
     let mut block_compressed_pool_buf = context.allocate_buf(block_compressed_bound, alignment);
-    let mut builder = builder_init(nblocks, block_shape.as_ref(), decoder_cfg)?;
+    let mut builder = builder_init(nblocks, block_shape.as_ref(), dtype, &codec_params)?;
 
     // Outer loop over chunks. The extension yields each chunk's active element extent, clamped
     // to the array at the high boundary.

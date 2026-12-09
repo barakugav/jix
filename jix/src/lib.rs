@@ -183,9 +183,9 @@
 //! and [`ArrayAnyMut`]. Memory-mapped arrays, borrowed views and lazy operation views are read-only.
 //!
 //! Mutating a region of a compact array decompresses only the blocks the region covers in part,
-//! and re-compresses every block it touches, with the codec and filters of the array. Mutating a
-//! single element re-compresses its whole block, so mutate in bulk where you can, and pick a block
-//! shape that matches how the array is mutated.
+//! and re-compresses every block it touches, with the codec, compression level and filters of the
+//! array. Mutating a single element re-compresses its whole block, so mutate in bulk where you can,
+//! and pick a block shape that matches how the array is mutated.
 //!
 //! ```
 //! use jix::Array;

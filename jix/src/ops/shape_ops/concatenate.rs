@@ -120,46 +120,29 @@ where
         let unit_lengths = borders.iter().enumerate().all(|(i, &b)| b == i as u64 + 1);
 
         let specs = (0..narrays).map(|i| arrays.spec(i)).collect::<Vec<_>>();
-        let (element_cost, read_shape_scale_weight, read_layout_order) = {
-            let inputs = specs
-                .iter()
-                .map(|sp| {
-                    (
-                        sp.element_cost(),
-                        sp.read_shape_scale_weight(),
-                        sp.read_layout_order(),
-                    )
-                })
-                .collect::<Vec<_>>();
-            let weights = (0..narrays)
-                .map(|i| arrays.shape(i)[dim] as f64)
-                .collect::<Vec<_>>();
-            combine_select_hints(&inputs, &weights)
-        };
+        let weights = (0..narrays)
+            .map(|i| arrays.shape(i)[dim] as f64)
+            .collect::<Vec<_>>();
+        let (element_cost, read_shape_scale_weight, read_layout_order) =
+            combine_select_hints(&specs, &weights);
         // Combine the block layout over every input, on all dims including the concat dim (where
         // the inputs' differing lengths naturally leave it non-fixed).
-        let (block_shape, block_shape_fixed_dims) = {
-            let inputs = specs
-                .iter()
-                .map(|sp| (sp.block_shape().as_slice(), sp.block_shape_fixed_dims()))
-                .collect::<Vec<_>>();
-            combine_block_layout(&inputs)
-        };
-        let encoder_params = specs.iter().find_map(|sp| sp.encoder_params()).cloned();
+        let (block_shape, block_shape_fixed_dims) = combine_block_layout(&specs);
+        let codec_params = combine_codec_params(&specs);
         let mut spec = ArraySpecDynamic::new(
             block_shape,
             block_shape_fixed_dims,
             element_cost,
             read_shape_scale_weight,
             read_layout_order,
-            encoder_params,
+            codec_params,
         );
         spec.flags = spec
             .flags
-            .with_read_tiling(ReadTiling::pushed_pieces_specs(&specs))
+            .with_read_tiling(ReadTiling::pushed_pieces(&specs))
             .with_may_locks_any_specs(&specs);
         spec.add_cache_ids_from_impl(
-            specs.iter().map(|sp| sp.dynamic()),
+            &specs,
             // The inputs are read at different regions, so an array reachable from several inputs
             // is not cached - unless they all have length 1, as then each is read at the same
             // region, as in `Stack`.

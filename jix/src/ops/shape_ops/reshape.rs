@@ -124,20 +124,20 @@ impl<S> Reshape<S> {
                 (0..new_shape.len() as DimIdx).collect::<DimArray<_>>()
             }
         };
-        let encoder_params = inner_spec.encoder_params().cloned();
+        let codec_params = inner_spec.codec_params().cloned();
         let mut spec = ArraySpecDynamic::new(
             block_shape,
             block_shape_fixed_dims,
             inner_spec.element_cost(),
             read_shape_scale_weight,
             read_layout_order,
-            encoder_params,
+            codec_params,
         );
         spec.flags = spec
             .flags
-            .with_read_tiling(ReadTiling::pushed_pieces_specs(&[&inner_spec]))
+            .with_read_tiling(ReadTiling::pushed_pieces(&[inner_spec]))
             .with_may_lock(inner_spec.may_lock());
-        spec.add_cache_ids_from([&inner_spec]);
+        spec.add_cache_ids_from(&[inner_spec]);
         let cache_scope = spec.with_cache_scope();
 
         Ok(Self {

@@ -161,9 +161,9 @@ mod write;
 /// The mutable storages are [`Compact`](crate::storage::Compact), [`Plain`](crate::storage::Plain),
 /// and [`ArrayAnyMut`]. Memory-mapped arrays, borrowed views and lazy operation views are read-only.
 /// Mutating a region of a compact array decompresses only the blocks the region covers in part,
-/// and re-compresses every block it touches, with the codec and filters of the array. Mutating a
-/// single element re-compresses its whole block, so mutate in bulk where you can, and pick a block
-/// shape that matches how the array is mutated.
+/// and re-compresses every block it touches, with the codec, compression level and filters of the
+/// array. Mutating a single element re-compresses its whole block, so mutate in bulk where you can,
+/// and pick a block shape that matches how the array is mutated.
 ///
 /// ```
 /// use jix::Array;
@@ -427,10 +427,10 @@ pub(crate) mod tests {
     use ndarray::array;
 
     use super::Array;
-    use crate::codec::EncoderParams;
+    use crate::codec::CodecParams;
     use crate::dtype::Dtyped;
     use crate::storage::block::{BlockSize, BlockTable};
-    use crate::storage::{ArrayBlockTableStorageBase, Compact, CompactParams};
+    use crate::storage::{Compact, CompactBase, CompactParams};
     use crate::util::{DimArray, arr_params, cast_slice};
     use crate::{CompactArray, Dimension, IntoDimension};
 
@@ -463,7 +463,7 @@ pub(crate) mod tests {
             .iter()
             .flat_map(|b| unsafe { cast_slice::<T, u8>(b) }.iter().copied())
             .collect();
-        BlockTable::build_from_data(&data, T::DTYPE, block_len, &EncoderParams::default()).unwrap()
+        BlockTable::build_from_data(&data, T::DTYPE, block_len, &CodecParams::default()).unwrap()
     }
 
     pub(crate) fn array<T>(
@@ -482,7 +482,7 @@ pub(crate) mod tests {
             .collect::<DimArray<_>>();
         let params = CompactParams::default().block_shape(&block_shape).unwrap();
         Array::from_storage(Compact(
-            ArrayBlockTableStorageBase::new(
+            CompactBase::new(
                 make_block_table(blocks),
                 crate::DimDyn::from_slice(&shape),
                 params,

@@ -72,20 +72,20 @@ impl<S: StorageBase> Repeat<S> {
             .saturating_mul(repeats.min(BlockSize::MAX as u64) as BlockSize)
             .min(new_len.min(BlockSize::MAX as u64) as BlockSize)
             .max(1);
-        let encoder_params = inner_spec.encoder_params().cloned();
+        let codec_params = inner_spec.codec_params().cloned();
         let mut spec = ArraySpecDynamic::new(
             block_shape,
             block_shape_fixed_dims,
             inner_spec.element_cost(),
             inner_spec.read_shape_scale_weight().to_dim_vec::<DimDyn>(),
             inner_spec.read_layout_order().to_dim_vec::<DimDyn>(),
-            encoder_params,
+            codec_params,
         );
         spec.flags = spec
             .flags
             .with_read_tiling(inner_spec.read_tiling().pulled_copy())
             .with_may_lock(inner_spec.may_lock());
-        spec.add_cache_ids_from([&inner_spec]);
+        spec.add_cache_ids_from(&[inner_spec]);
         let cache_scope = spec.with_cache_scope();
 
         Ok(Self {

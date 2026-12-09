@@ -16,8 +16,13 @@ pub mod codec {
     #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Oneof)]
     pub enum Kind {
         #[prost(message, tag = "1")]
-        Zstd(()),
+        Zstd(super::ZstdCodec),
     }
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ZstdCodec {
+    #[prost(sint32, tag = "1")]
+    pub level: i32,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct Filter {

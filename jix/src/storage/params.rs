@@ -1,15 +1,13 @@
 use std::sync::{Arc, LazyLock};
 
-use crate::codec::{Codec, EncoderParams, Filter};
+use crate::codec::{Codec, CodecParams, Filter};
 use crate::context::CacheScope;
 use crate::dtype::{Dtype, Itemsize};
 use crate::error::{Result, check_dtype_size_nonzero, check_ndim, check_shape_overflow, ensure};
 use crate::storage::block::BlockSize;
 use crate::storage::cache_id::{ArrayCacheId, ArrayCacheIdSet};
-use crate::util::{
-    DimArray, DimBitmap, DimIdx, Idx, IterExt, ScaleWeight, SliceExt, scale_read_shape,
-};
-use crate::{Array, BLOCK_SIZE_BYTES_MAX, DimDyn, Dimension, StorageBase, dim_arr};
+use crate::util::{DimArray, DimBitmap, DimIdx, Idx, IterExt, ScaleWeight, scale_read_shape};
+use crate::{Array, BLOCK_SIZE_BYTES_MAX, Dimension, StorageBase, dim_arr};
 
 const ELEMENT_COST_MAX: f32 = u64::MAX as f32; // 2^64
 
@@ -154,7 +152,8 @@ impl<S: StorageReadParamsMut> StorageReadParamsMut for Box<S> {
 /// # When are params applied?
 ///
 /// - When a new array is constructed, such as via [`Array::compact_ndarray`]: the data is split
-///   into blocks per the block layout, and each block is compressed with the encoder params.
+///   into blocks per the block layout, and each block is compressed with the codec, level and
+///   filters.
 /// - When an array is copied, such as via [`Array::compact`] or [`Array::compact_with`]: unset
 ///   params are inherited from the source array. A compact source (not a lazy view) keeps its
 ///   block shape and codec. A lazy view (e.g. from `Add`, `Reshape`) takes the codec of the first
@@ -190,7 +189,7 @@ pub struct CompactParams {
     pub(crate) block_shape: Option<DimArray<BlockSize>>,
     pub(crate) block_shape_fixed_dims: Option<DimBitmap>,
     pub(crate) block_size: Option<u64>,
-    pub(crate) encoder_params: Option<EncoderParams>,
+    pub(crate) codec_params: Option<CodecParams>,
     pub(crate) read_params: Option<ReadParams>, // inherited from a source array
 }
 
@@ -263,8 +262,8 @@ impl CompactParams {
     /// the other two to their defaults.
     #[must_use]
     pub fn codec(mut self, codec: Codec) -> Self {
-        self.encoder_params
-            .get_or_insert_with(EncoderParams::default)
+        self.codec_params
+            .get_or_insert_with(CodecParams::default)
             .codec(codec);
         self
     }
@@ -279,8 +278,8 @@ impl CompactParams {
     ///
     /// Fails with `InvalidArgument` if `level` does not fit in an `i8`.
     pub fn level(mut self, level: i32) -> Result<Self> {
-        self.encoder_params
-            .get_or_insert_with(EncoderParams::default)
+        self.codec_params
+            .get_or_insert_with(CodecParams::default)
             .level(level)?;
         Ok(self)
     }
@@ -299,8 +298,8 @@ impl CompactParams {
     ///
     /// Returns `InvalidArgument` if `filters` contains more than 4 elements.
     pub fn filters(mut self, filters: &[Filter]) -> Result<Self> {
-        self.encoder_params
-            .get_or_insert_with(EncoderParams::default)
+        self.codec_params
+            .get_or_insert_with(CodecParams::default)
             .filters(filters)?;
         Ok(self)
     }
@@ -319,8 +318,8 @@ impl CompactParams {
     }
 
     pub(crate) fn inherit_unset_from_spec(&mut self, spec: &ArraySpec<'_>, dtype: &Dtype) {
-        if self.encoder_params.is_none() {
-            self.encoder_params = spec.encoder_params().cloned();
+        if self.codec_params.is_none() {
+            self.codec_params = spec.codec_params().cloned();
         }
 
         if self.block_shape.is_none() {
@@ -582,7 +581,7 @@ impl CompactParams {
             // Only compact arrays have a codec
             flags
                 .is_compact()
-                .then(|| params.encoder_params.unwrap_or_default()),
+                .then(|| params.codec_params.unwrap_or_default()),
             flags,
         );
 
@@ -607,6 +606,7 @@ impl CompactParams {
 
 /// Internal specs of an array.
 #[doc(hidden)]
+#[derive(Clone, Copy)]
 pub struct ArraySpec<'a> {
     shared: &'a Arc<ArraySpecShared>,
     dynamic: &'a ArraySpecDynamic,
@@ -700,7 +700,7 @@ pub(crate) struct ArraySpecDynamic {
 
     /// The codec params of the first compact array reachable from this array, `None` if there is
     /// none. [`Array::compact`](crate::Array::compact) inherits them.
-    pub(crate) encoder_params: Option<EncoderParams>,
+    pub(crate) codec_params: Option<CodecParams>,
 
     /// The set of array IDs reachable more than once from this array, that are accessed with the
     /// same index as this array, e.g. `x` in `x + x`.
@@ -718,7 +718,7 @@ impl ArraySpecOwned {
         block_shape_fixed_dims: DimBitmap,
         block_size: u64,
         read_params: ReadParams,
-        encoder_params: Option<EncoderParams>,
+        codec_params: Option<CodecParams>,
         flags: ArraySpecFlags,
     ) -> Self {
         let shared = ArraySpecShared {
@@ -732,7 +732,7 @@ impl ArraySpecOwned {
             1.0,
             dim_arr(ndim, |_| ScaleWeight::NONE),
             dim_arr(ndim, |i| i as DimIdx), // default to C-order
-            encoder_params,
+            codec_params,
         );
         dynamic.flags = flags;
         Self {
@@ -762,6 +762,7 @@ impl<'a> ArraySpec<'a> {
         Self { dynamic, ..self }
     }
 
+    #[allow(clippy::wrong_self_convention)]
     pub(crate) fn to_owned(&self) -> ArraySpecOwned {
         ArraySpecOwned {
             shared: Arc::clone(self.shared),
@@ -787,8 +788,8 @@ impl<'a> ArraySpec<'a> {
         &self.shared().read_params
     }
     #[inline(always)]
-    pub(crate) fn encoder_params(&self) -> Option<&'a EncoderParams> {
-        self.dynamic().encoder_params.as_ref()
+    pub(crate) fn codec_params(&self) -> Option<&'a CodecParams> {
+        self.dynamic().codec_params.as_ref()
     }
     #[inline(always)]
     pub(crate) fn block_shape(&self) -> &'a DimArray<BlockSize> {
@@ -866,7 +867,7 @@ impl ArraySpecDynamic {
         element_cost: f32,
         read_shape_scale_weight: DimArray<ScaleWeight>,
         read_layout_order: DimArray<DimIdx>,
-        encoder_params: Option<EncoderParams>,
+        codec_params: Option<CodecParams>,
     ) -> Self {
         debug_assert_eq!(read_shape_scale_weight.len(), block_shape.len());
         debug_assert_eq!(read_layout_order.len(), block_shape.len());
@@ -879,7 +880,7 @@ impl ArraySpecDynamic {
             read_shape_scale_weight,
             read_shape_scale_order,
             read_layout_order,
-            encoder_params,
+            codec_params,
 
             arrays_to_cache: None,
             arrays_to_cache_potentially: None,
@@ -932,21 +933,16 @@ impl ArraySpecDynamic {
         }
     }
 
-    #[inline(never)]
-    pub(crate) fn add_cache_ids_from<'s>(
-        &mut self,
-        specs: impl IntoIterator<Item = &'s ArraySpec<'s>>,
-    ) {
-        let specs = specs.into_iter().map(|spec| spec.dynamic());
+    pub(crate) fn add_cache_ids_from(&mut self, specs: &[ArraySpec<'_>]) {
         self.add_cache_ids_from_impl(specs, true);
     }
 
-    pub(crate) fn add_cache_ids_from_impl<'s>(
+    pub(crate) fn add_cache_ids_from_impl(
         &mut self,
-        specs: impl IntoIterator<Item = &'s ArraySpecDynamic>,
+        specs: &[ArraySpec<'_>],
         repeats_across_inners: bool,
     ) {
-        for spec in specs {
+        for spec in specs.iter().map(|spec| spec.dynamic()) {
             let Some(inner_potential_cache) = &spec.arrays_to_cache_potentially else {
                 // spec doesnt cache anything, even potentially, skip it
                 debug_assert!(spec.arrays_to_cache.is_none());
@@ -1011,10 +1007,6 @@ pub(crate) fn read_layout_order_insert_dont_care_dim(order: &mut DimArray<DimIdx
     order.insert(pos, dim as DimIdx);
 }
 
-/// One input of a multi-input op's hint combine:
-/// (element cost, per-dim coverage weight, layout order)
-pub(crate) type HintInput<'a> = (f32, &'a [ScaleWeight], &'a [DimIdx]);
-
 /// Combine the read hints of the inputs of a *selection* op - one where each output element reads
 /// exactly one input (e.g. [`Concatenate`](crate::ops::Concatenate)/[`Stack`](crate::ops::Stack)).
 ///
@@ -1022,72 +1014,84 @@ pub(crate) type HintInput<'a> = (f32, &'a [ScaleWeight], &'a [DimIdx]);
 /// the ratios matter). A selection reads one input per output element, so both the cost and the
 /// weights are the *weighted average* over the inputs, not a sum.
 pub(crate) fn combine_select_hints(
-    inputs: &[HintInput<'_>],
+    specs: &[ArraySpec<'_>],
     weights: &[f64],
 ) -> (f32, DimArray<ScaleWeight>, DimArray<DimIdx>) {
-    debug_assert_eq!(inputs.len(), weights.len());
+    debug_assert_eq!(specs.len(), weights.len());
     let total = weights.iter().sum::<f64>().max(f64::MIN_POSITIVE);
-    combine_hints(inputs, |i| weights[i] / total)
+    combine_hints(specs, |i| weights[i] / total)
 }
 
 /// Combine the read hints of the inputs of an element-wise op (same shape).
 ///
 /// Every output element reads *every* input, so the costs add (weight 1 each).
 pub(crate) fn combine_elementwise_hints(
-    inputs: &[HintInput<'_>],
+    specs: &[ArraySpec<'_>],
 ) -> (f32, DimArray<ScaleWeight>, DimArray<DimIdx>) {
-    combine_hints(inputs, |_| 1.0)
+    combine_hints(specs, |_| 1.0)
 }
 
 fn combine_hints(
-    inputs: &[HintInput<'_>],
+    specs: &[ArraySpec<'_>],
     input_weight: impl Fn(usize) -> f64,
 ) -> (f32, DimArray<ScaleWeight>, DimArray<DimIdx>) {
-    let ndim = inputs[0].1.len();
-    let weighted_cost = |i: usize| input_weight(i) * inputs[i].0 as f64;
-    let element_cost = (0..inputs.len()).map(weighted_cost).sum::<f64>() + 1.0;
+    let ndim = specs[0].block_shape().len();
+    let weighted_cost = |i: usize| input_weight(i) * specs[i].element_cost() as f64;
+    let element_cost = (0..specs.len()).map(weighted_cost).sum::<f64>() + 1.0;
     let weight = dim_arr(ndim, |d| {
-        let duplicated = (0..inputs.len())
-            .map(|i| weighted_cost(i) * inputs[i].1[d].f64())
+        let duplicated = (0..specs.len())
+            .map(|i| weighted_cost(i) * specs[i].read_shape_scale_weight()[d].f64())
             .sum::<f64>();
         ScaleWeight::new(duplicated / element_cost)
     });
-    (element_cost as f32, weight, max_cost_layout_order(inputs))
-}
 
-fn max_cost_layout_order(inputs: &[HintInput<'_>]) -> DimArray<DimIdx> {
-    let max_cost_index = inputs
+    // The layout order of the costliest input, the first one on a tie
+    let max_cost_index = specs
         .iter()
-        .map(|(cost, _, _)| cost)
+        .map(|spec| spec.element_cost())
         .enumerate()
         .max_by(|(i_a, a), (i_b, b)| a.partial_cmp(b).unwrap().then(i_b.cmp(i_a)))
         .unwrap()
         .0;
-    inputs[max_cost_index].2.to_dim_vec::<DimDyn>()
+    let layout_order = specs[max_cost_index].read_layout_order();
+    (
+        element_cost as f32,
+        weight,
+        DimArray::from_slice(layout_order).unwrap(),
+    )
 }
 
 /// Combine the block layout (`block_shape` + `block_shape_fixed_dims`) of several equal-ndim inputs
 /// of an element-wise or selection op (binary, `where`, map-multiple, concatenate, stack).
-pub(crate) fn combine_block_layout(
-    inputs: &[(&[BlockSize], DimBitmap)],
-) -> (DimArray<BlockSize>, DimBitmap) {
-    let ndim = inputs[0].0.len();
+pub(crate) fn combine_block_layout(specs: &[ArraySpec<'_>]) -> (DimArray<BlockSize>, DimBitmap) {
+    let ndim = specs[0].block_shape().len();
     let block_shape = dim_arr(ndim, |d| {
-        inputs.iter().map(|&(bs, _)| bs[d]).max().unwrap_or(1)
+        specs
+            .iter()
+            .map(|spec| spec.block_shape()[d])
+            .max()
+            .unwrap_or(1)
     });
     let block_shape_fixed_dims = (0..ndim)
         .map(|d| {
-            let mut fixed_inputs = inputs.iter().filter(|(_, fixed)| fixed.get(d)).peekable();
-            fixed_inputs.peek().is_some() && fixed_inputs.all(|&(bs, _)| bs[d] == block_shape[d])
+            let mut fixed_inputs = specs
+                .iter()
+                .filter(|spec| spec.block_shape_fixed_dims().get(d))
+                .peekable();
+            fixed_inputs.peek().is_some()
+                && fixed_inputs.all(|spec| spec.block_shape()[d] == block_shape[d])
         })
         .collect::<DimBitmap>();
     (block_shape, block_shape_fixed_dims)
 }
 
+/// The codec params of the first input that has any.
+pub(crate) fn combine_codec_params(specs: &[ArraySpec<'_>]) -> Option<CodecParams> {
+    specs.iter().find_map(|sp| sp.codec_params()).cloned()
+}
+
 pub(crate) use flags::{ArraySpecFlags, ReadTiling};
 pub(crate) mod flags {
-    use std::borrow::Borrow;
-
     use crate::storage::ArraySpec;
 
     #[doc(hidden)]
@@ -1165,12 +1169,8 @@ pub(crate) mod flags {
             }
             self
         }
-        #[inline(never)]
-        pub(crate) fn with_may_locks_any_specs<'a>(
-            self,
-            specs: &[impl Borrow<ArraySpec<'a>>],
-        ) -> Self {
-            self.with_may_lock(specs.iter().any(|spec| spec.borrow().flags().may_lock()))
+        pub(crate) fn with_may_locks_any_specs(self, specs: &[ArraySpec<'_>]) -> Self {
+            self.with_may_lock(specs.iter().any(|spec| spec.flags().may_lock()))
         }
 
         const fn read_tiling_bits(read_tiling: ReadTiling) -> u8 {
@@ -1205,17 +1205,13 @@ pub(crate) mod flags {
 
     impl ReadTiling {
         /// An element-wise op fused into one pipeline with its inputs.
-        pub(crate) fn fused(inputs: impl IntoIterator<Item = Self>) -> Self {
-            let max = inputs.into_iter().max().unwrap_or(Self::ZeroCopy);
-            if max <= Self::Fusable {
+        pub(crate) fn fused(inputs: &[ArraySpec<'_>]) -> Self {
+            let max = inputs.iter().map(|spec| spec.read_tiling()).max();
+            if max.unwrap_or(Self::ZeroCopy) <= Self::Fusable {
                 Self::Fusable
             } else {
                 Self::Tiled
             }
-        }
-        #[inline(never)]
-        pub(crate) fn fused_specs<'a>(inputs: &[impl Borrow<ArraySpec<'a>>]) -> Self {
-            Self::fused(inputs.iter().map(|sp| sp.borrow().read_tiling()))
         }
 
         /// An op that forwards a read to its input, re-strided: a pull it hands back as a view,
@@ -1245,17 +1241,13 @@ pub(crate) mod flags {
         }
 
         /// An op that pushes its inputs' reads into pieces of the destination.
-        pub(crate) fn pushed_pieces(inputs: impl IntoIterator<Item = Self>) -> Self {
-            let max = inputs.into_iter().max().unwrap_or(Self::ZeroCopy);
-            if max <= Self::SinglePass {
+        pub(crate) fn pushed_pieces(inputs: &[ArraySpec<'_>]) -> Self {
+            let max = inputs.iter().map(|spec| spec.read_tiling()).max();
+            if max.unwrap_or(Self::ZeroCopy) <= Self::SinglePass {
                 Self::SinglePass
             } else {
                 Self::Tiled
             }
-        }
-        #[inline(never)]
-        pub(crate) fn pushed_pieces_specs<'a>(inputs: &[impl Borrow<ArraySpec<'a>>]) -> Self {
-            Self::pushed_pieces(inputs.iter().map(|sp| sp.borrow().read_tiling()))
         }
     }
 }
@@ -1267,8 +1259,9 @@ mod tests {
     use super::scale_order_from_weights;
     use crate::storage::CompactParams;
     use crate::storage::params::{
-        ArraySpecFlags, DimBitmap, ELEMENT_COST_MAX, ReadSize, combine_block_layout,
-        combine_elementwise_hints, combine_select_hints,
+        ArraySpecDynamic, ArraySpecFlags, ArraySpecOwned, DimBitmap, DimIdx, ELEMENT_COST_MAX,
+        ReadParams, ReadSize, combine_block_layout, combine_elementwise_hints,
+        combine_select_hints,
     };
     use crate::util::ScaleWeight;
     use crate::{Array, BLOCK_SIZE_BYTES_MAX, CompactArray, StorageBase};
@@ -1303,6 +1296,39 @@ mod tests {
         bm.into_iter().collect()
     }
 
+    /// A spec with the given block layout and read hints.
+    fn spec_with(
+        block_shape: &[BlockSize],
+        fixed: &[bool],
+        element_cost: f32,
+        weight: &[ScaleWeight],
+        layout_order: &[DimIdx],
+    ) -> ArraySpecOwned {
+        let dynamic = ArraySpecDynamic::new(
+            block_shape.iter().copied().collect(),
+            fixed.iter().copied().collect(),
+            element_cost,
+            weight.iter().copied().collect(),
+            layout_order.iter().copied().collect(),
+            None,
+        );
+        let (block_shape, fixed) = (dynamic.block_shape.clone(), dynamic.block_shape_fixed_dims);
+        let flags = ArraySpecFlags::new();
+        let mut spec =
+            ArraySpecOwned::new(block_shape, fixed, 1, ReadParams::default(), None, flags);
+        *spec.dynamic_mut() = dynamic;
+        spec
+    }
+
+    /// A 2-d spec with the given read hints.
+    fn hint_spec(
+        element_cost: f32,
+        weight: [ScaleWeight; 2],
+        layout: [DimIdx; 2],
+    ) -> ArraySpecOwned {
+        spec_with(&[1, 1], &[false, false], element_cost, &weight, &layout)
+    }
+
     /// Assert a weight equals `fraction`, up to the quantization step of [`ScaleWeight`].
     #[track_caller]
     fn assert_weight(weight: ScaleWeight, fraction: f64) {
@@ -1319,10 +1345,9 @@ mod tests {
         let cheap_layout = [0u8, 1];
         let costly_layout = [1u8, 0];
         let full = [ScaleWeight::FULL, ScaleWeight::NONE];
-        let (ec, weight, layout) = combine_elementwise_hints(&[
-            (1.0, &full, &cheap_layout),
-            (1000.0, &[full[1], full[0]], &costly_layout),
-        ]);
+        let cheap = hint_spec(1.0, full, cheap_layout);
+        let costly = hint_spec(1000.0, [full[1], full[0]], costly_layout);
+        let (ec, weight, layout) = combine_elementwise_hints(&[cheap.as_ref(), costly.as_ref()]);
         assert_eq!(ec, 1.0 + 1000.0 + 1.0);
         assert_weight(weight[0], 1.0 / 1002.0);
         assert_weight(weight[1], 1000.0 / 1002.0);
@@ -1340,13 +1365,9 @@ mod tests {
         // average* over the inputs - here the costly input supplies three quarters of the output.
         let layout = [0u8, 1];
         let full = [ScaleWeight::FULL, ScaleWeight::NONE];
-        let (ec, weight, _) = combine_select_hints(
-            &[
-                (1.0, &full, &layout),
-                (1000.0, &[full[1], full[0]], &layout),
-            ],
-            &[1.0, 3.0],
-        );
+        let cheap = hint_spec(1.0, full, layout);
+        let costly = hint_spec(1000.0, [full[1], full[0]], layout);
+        let (ec, weight, _) = combine_select_hints(&[cheap.as_ref(), costly.as_ref()], &[1.0, 3.0]);
         let expected_ec = 0.25 * 1.0 + 0.75 * 1000.0 + 1.0;
         assert_eq!(ec, expected_ec as f32);
         assert_weight(weight[0], 0.25 / expected_ec);
@@ -1358,8 +1379,8 @@ mod tests {
         let first = [1u8, 0];
         let second = [0u8, 1];
         let none = [ScaleWeight::NONE; 2];
-        let (_, _, layout) =
-            combine_elementwise_hints(&[(8.0, &none, &first), (8.0, &none, &second)]);
+        let (a, b) = (hint_spec(8.0, none, first), hint_spec(8.0, none, second));
+        let (_, _, layout) = combine_elementwise_hints(&[a.as_ref(), b.as_ref()]);
         assert_eq!(layout.as_slice(), &first);
     }
 
@@ -1541,7 +1562,7 @@ mod tests {
         let bit = Array::compact_ndarray_with(&nd, params).unwrap();
         let byte = Array::compact_ndarray(&nd).unwrap();
         let plain = Array::plain_ndarray(nd.clone()).unwrap();
-        assert!(plain.storage().spec().encoder_params().is_none());
+        assert!(plain.storage().spec().codec_params().is_none());
 
         let c = (plain.view() + bit.view()).compact().unwrap();
         assert!(matches!(c.compression_filters(), [Filter::BitShuffle]));
@@ -1785,15 +1806,21 @@ mod tests {
 
     #[test]
     fn combine_block_layout_takes_max_and_fixes_on_agreement() {
-        let a_fixed: DimBitmap = [true, false, true, false].iter().copied().collect();
-        let b_fixed: DimBitmap = [false, true, false, false].iter().copied().collect();
         // dim 0: `a` fixes it at the max len (4) -> fixed. dim 1: `b` fixes it at the max len (8),
         // the shorter `a` does not fix it -> fixed. dim 2: `a` fixes it at 2, below `b`'s 5 -> not
         // fixed. dim 3: equal len (5) but neither fixed -> not fixed.
-        let (bs, fx) = combine_block_layout(&[
-            (&[4u32, 2, 2, 5][..], a_fixed),
-            (&[4u32, 8, 5, 5][..], b_fixed),
-        ]);
+        let layout_spec = |block_shape: &[BlockSize], fixed: &[bool]| {
+            spec_with(
+                block_shape,
+                fixed,
+                1.0,
+                &[ScaleWeight::NONE; 4],
+                &[0, 1, 2, 3],
+            )
+        };
+        let a = layout_spec(&[4, 2, 2, 5], &[true, false, true, false]);
+        let b = layout_spec(&[4, 8, 5, 5], &[false, true, false, false]);
+        let (bs, fx) = combine_block_layout(&[a.as_ref(), b.as_ref()]);
         assert_eq!(bs.as_slice(), &[4, 8, 5, 5]);
         assert_eq!(bits(fx), [true, true, false, false]);
     }
@@ -2068,7 +2095,7 @@ mod tests {
         use crate::codec::{Codec, Filter};
 
         // Unset by default -> getters return None.
-        assert!(CompactParams::new().encoder_params.is_none());
+        assert!(CompactParams::new().codec_params.is_none());
 
         let params = CompactParams::new()
             .codec(Codec::Zstd)
@@ -2077,11 +2104,11 @@ mod tests {
             .filters(&[Filter::ByteShuffle, Filter::BitShuffle])
             .unwrap();
 
-        let encoder_params = params.encoder_params.as_ref().unwrap();
-        assert!(matches!(encoder_params.codec, Codec::Zstd));
-        assert_eq!(encoder_params.level, 7);
-        assert_eq!(encoder_params.filters.len(), 2);
-        assert_eq!(encoder_params.filters.len(), 2);
+        let codec_params = params.codec_params.as_ref().unwrap();
+        assert!(matches!(codec_params.codec, Codec::Zstd));
+        assert_eq!(codec_params.level, 7);
+        assert_eq!(codec_params.filters.len(), 2);
+        assert_eq!(codec_params.filters.len(), 2);
     }
 
     #[test]

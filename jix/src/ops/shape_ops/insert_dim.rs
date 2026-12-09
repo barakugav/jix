@@ -112,20 +112,20 @@ where
                 read_layout_order_insert_dont_care_dim(&mut read_layout_order, d);
             }
         }
-        let encoder_params = orig_spec.encoder_params().cloned();
+        let codec_params = orig_spec.codec_params().cloned();
         let mut spec = ArraySpecDynamic::new(
             block_shape,
             block_shape_fixed_dims,
             orig_spec.element_cost(),
             read_shape_scale_weight,
             read_layout_order,
-            encoder_params,
+            codec_params,
         );
         spec.flags = spec
             .flags
             .with_read_tiling(orig_spec.read_tiling().forwarded())
             .with_may_lock(orig_spec.may_lock());
-        spec.add_cache_ids_from([&orig_spec]);
+        spec.add_cache_ids_from(&[orig_spec]);
         // Dims inserted in front keep the inner dims aligned to the last ones, as broadcasting
         // aligns the operands of element-wise ops, so the inner storages are read at the region
         // other paths of element-wise ops, broadcasts and dims inserted in front read them at.

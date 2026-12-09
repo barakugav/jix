@@ -78,7 +78,7 @@ impl<S: StorageBase> PermuteDims<S> {
         let inner_spec = array.spec();
         let block_shape = dim_arr(ndim, |i| inner_spec.block_shape()[dims[i]]);
         let inner_block_shape_fixed_dims = inner_spec.block_shape_fixed_dims();
-        let encoder_params = inner_spec.encoder_params().cloned();
+        let codec_params = inner_spec.codec_params().cloned();
         let mut spec = ArraySpecDynamic::new(
             block_shape,
             (0..ndim)
@@ -91,13 +91,13 @@ impl<S: StorageBase> PermuteDims<S> {
                 .iter()
                 .map(|&old| inv_dims[old as usize])
                 .collect(),
-            encoder_params,
+            codec_params,
         );
         spec.flags = spec
             .flags
             .with_read_tiling(inner_spec.read_tiling().forwarded())
             .with_may_lock(inner_spec.may_lock());
-        spec.add_cache_ids_from([&inner_spec]);
+        spec.add_cache_ids_from(&[inner_spec]);
         let cache_scope = spec.with_cache_scope();
         let dims = dim_arr(ndim, |i| dims[i] as DimIdx);
         Ok(Self {

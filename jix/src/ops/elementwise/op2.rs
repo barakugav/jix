@@ -59,39 +59,29 @@ impl<S1, S2, K> Op2<S1, S2, K> {
                 b_shape
             );
             check_shape_overflow(a_shape, output_dtype.itemsize() as _)?;
-            let cache_id = ArrayCacheId::new();
+
+            let specs = [a_spec, b_spec];
             let (element_cost, read_shape_scale_weight, read_layout_order) =
-                combine_elementwise_hints(&[
-                    (
-                        a_spec.element_cost(),
-                        a_spec.read_shape_scale_weight(),
-                        a_spec.read_layout_order(),
-                    ),
-                    (
-                        b_spec.element_cost(),
-                        b_spec.read_shape_scale_weight(),
-                        b_spec.read_layout_order(),
-                    ),
-                ]);
-            let (block_shape, block_shape_fixed_dims) = combine_block_layout(&[
-                (a_spec.block_shape(), a_spec.block_shape_fixed_dims()),
-                (b_spec.block_shape(), b_spec.block_shape_fixed_dims()),
-            ]);
-            let encoder_params = a_spec.encoder_params().or(b_spec.encoder_params()).cloned();
+                combine_elementwise_hints(&specs);
+            let (block_shape, block_shape_fixed_dims) = combine_block_layout(&specs);
+            let codec_params = combine_codec_params(&specs);
             let mut spec = ArraySpecDynamic::new(
                 block_shape,
                 block_shape_fixed_dims,
                 element_cost,
                 read_shape_scale_weight,
                 read_layout_order,
-                encoder_params,
+                codec_params,
             );
             spec.flags = spec
                 .flags
-                .with_read_tiling(ReadTiling::fused_specs(&[&a_spec, &b_spec]))
-                .with_may_locks_any_specs(&[&a_spec, &b_spec]);
-            spec.add_cache_ids_from([&a_spec, &b_spec]);
+                .with_read_tiling(ReadTiling::fused(&specs))
+                .with_may_locks_any_specs(&specs);
+
+            let cache_id = ArrayCacheId::new();
+            spec.add_cache_ids_from(&specs);
             spec.add_cache_id(cache_id);
+
             Ok((cache_id, spec))
         }
         let (cache_id, spec) = new_impl(
