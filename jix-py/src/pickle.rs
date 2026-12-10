@@ -19,10 +19,10 @@ use crate::util::IntoPyResult;
 const PICKLE_VERSION: u32 = 1;
 
 pub(crate) fn reduce_array<'py>(
-    array: &Bound<'py, PyArray>,
+    slf: &Bound<'py, PyArray>,
 ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyTuple>)> {
-    let py = array.py();
-    let array = array.get();
+    let py = slf.py();
+    let array = slf.get();
     let arr = &array.arr;
 
     let params = PyDict::new(py);
@@ -56,9 +56,7 @@ pub(crate) fn reduce_array<'py>(
         if np_dtype.has_subarray() {
             params.set_item("dtype", np_dtype)?;
         }
-        // TODO: `array.numpy` allocate a new numpy array, we can avoid this copy by creating
-        // a numpy array which directly views the underlying storage
-        ("Plain", array.numpy(py, None, None)?.0.into_any())
+        ("Plain", PyArray::numpy(slf, None, None, None)?.0.into_any())
     } else {
         return Err(PyTypeError::new_err(format!(
             "Can't pickle jix array with storage `{}`, consider calling .compact() or .plain() first",

@@ -102,6 +102,10 @@ fn warm_up(code: &CStr) -> &'static Call {
 #[library_benchmark]
 #[bench::asarray(setup = warm_up, args = (c"f, args = jix.asarray, (data((256, 256), 1),)"))]
 #[bench::plain_to_numpy(setup = warm_up, args = (c"f, args = a.numpy, ()"))]
+#[bench::plain_to_numpy_view(
+    setup = warm_up,
+    args = (c"f, args = functools.partial(a.numpy, copy=False), ()")
+)]
 #[bench::compact_to_numpy(setup = warm_up, args = (c"f, args = c.numpy, ()"))]
 #[bench::compact(setup = warm_up, args = (c"f, args = jix.compact, (a,)"))]
 fn numpy_io(call: &'static Call) -> Py<PyAny> {

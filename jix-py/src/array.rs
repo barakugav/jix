@@ -7,6 +7,7 @@ use jix_core::storage::{
     Codec, CompactParams, CompactStorageMethods, Filter, StorageAnyMut, StorageRwLock, StridedBuf,
 };
 use jix_core::{Array, ArrayAny, ArrayAnyMut, StorageBase, StorageMut, TypeDyn};
+use numpy::npyffi::npy_intp;
 use numpy::{PyArrayDescr, PyArrayDescrMethods, PyUntypedArray, PyUntypedArrayMethods};
 use pyo3::exceptions::{
     PyIndexError, PyNotImplementedError, PyOverflowError, PyTypeError, PyValueError,
@@ -23,8 +24,8 @@ use crate::type_hint::{
     Dim, ItemOrTuple, NumpyArray, NumpyDtype, Shape, ShapeLen, ValueOrUnimplemented,
 };
 use crate::util::{
-    DimArray, IntoPyResult, StorageFormatter, dim_arr, maybe_detach, numpy_empty_ordered,
-    numpy_items, strided_span_bytes,
+    DimArray, IntoPyResult, NumpyDimArray, StorageFormatter, dim_arr, maybe_detach,
+    numpy_empty_ordered, numpy_items, strided_span_bytes,
 };
 
 /// A multi-dimensional compressed array.
@@ -351,6 +352,84 @@ impl PyArray {
         Ok(())
     }
 
+    /// A read-only NumPy view of the region `index` of `slf`, without a copy, or `None` if `slf` is
+    /// not a plain array that is not mutable. The view keeps `slf` alive as its base.
+    fn numpy_view<'py>(
+        slf: &Bound<'py, Self>,
+        index: &[Range<u64>],
+        drop_dims: &[bool],
+        np_dtype: &Bound<'py, PyArrayDescr>,
+    ) -> PyResult<Option<Bound<'py, PyUntypedArray>>> {
+        let py = slf.py();
+        let storage = slf.get().arr.storage();
+        // A mutable array sits behind a lock, so its data may change under the view. Checking
+        // first also means `downcast_variant_ref` below never waits for a lock with the GIL held.
+        if storage.spec().flags().may_lock() {
+            return Ok(None);
+        }
+        let variant = storage.downcast_variant_ref();
+        let Some(plain) = variant.as_ref().and_then(|v| v.as_plain()) else {
+            return Ok(None);
+        };
+        let plain = Array::from_storage(plain);
+
+        let offset = if index.iter().any(|r| r.is_empty()) {
+            0
+        } else {
+            (index.iter().zip(plain.strides()))
+                .map(|(r, &stride)| r.start as usize * stride)
+                .sum::<usize>()
+        };
+        let data = plain.data_ptr().wrapping_add(offset);
+        let mut dims = NumpyDimArray::<npy_intp>::new();
+        let mut strides = NumpyDimArray::<npy_intp>::new();
+        for (dim, r) in index.iter().enumerate() {
+            if !drop_dims[dim] {
+                dims.push((r.end - r.start) as npy_intp);
+                strides.push(plain.strides()[dim] as npy_intp);
+            }
+        }
+        // NumPy expands an inner shape of the dtype into trailing C-contiguous dims of its base
+        let base_dtype = np_dtype.base();
+        let n_outer = dims.len();
+        dims.extend(np_dtype.shape().into_iter().map(|d| d as npy_intp));
+        strides.extend(dims[n_outer..].iter().map(|_| 0));
+        let mut inner_stride = base_dtype.itemsize() as npy_intp;
+        for dim in (n_outer..dims.len()).rev() {
+            strides[dim] = inner_stride;
+            inner_stride *= dims[dim];
+        }
+
+        let view = unsafe {
+            let ptr = numpy::PY_ARRAY_API.PyArray_NewFromDescr(
+                py,
+                numpy::npyffi::get_type_object(py, numpy::npyffi::NpyTypes::PyArray_Type),
+                base_dtype.into_dtype_ptr(),
+                dims.len() as std::ffi::c_int,
+                dims.as_mut_ptr(),
+                strides.as_mut_ptr(),
+                data.cast_mut().cast(),
+                0, // readonly
+                std::ptr::null_mut(),
+            );
+            Bound::from_owned_ptr_or_err(py, ptr)?.cast_into_unchecked::<PyUntypedArray>()
+        };
+
+        // Set the base object of the view to keep `self` alive.
+        let res = unsafe {
+            numpy::PY_ARRAY_API.PyArray_SetBaseObject(
+                py,
+                view.as_array_ptr(),
+                slf.clone().into_any().into_ptr(),
+            )
+        };
+        if res != 0 {
+            return Err(PyErr::fetch(py));
+        }
+
+        Ok(Some(view))
+    }
+
     pub(crate) fn numpy_dtype<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArrayDescr>> {
         if let Some(dtype) = self.numpy_dtype.get() {
             return Ok(dtype.bind(py).clone());
@@ -501,7 +580,8 @@ impl PyArray {
     /// This is the primary way to materialize a [`jix.Array`][jix.Array] into a form that ordinary
     /// Python and NumPy code can consume. It decodes the compressed block data, copies it into a
     /// NumPy array - freshly allocated unless you pass `out` - and returns that array. Mutations to
-    /// the result do not affect this array.
+    /// the result do not affect this array. With `copy=None` or `copy=False`, a plain array that
+    /// is not mutable is instead returned as a read-only view of its data, without a copy.
     ///
     /// Args:
     ///     index: Selects a sub-region to read. Accepts the same syntax Python uses inside
@@ -548,6 +628,11 @@ impl PyArray {
     ///         and another thread must not modify it during the call. If the call raises, the
     ///         contents of `out` are unspecified.
     ///
+    ///     copy: Whether to copy the data into a new NumPy array. Defaults to `True`. `None` means
+    ///         copy if necessary, `False` means never copy (raise if can't return a view).
+    ///         The view is read-only and keeps this array alive (it is the view's `base`).
+    ///         With `out`, the data is always copied, so `copy=False` raises.
+    ///
     /// Warning:
     ///     **`out` must not overlap memory the array itself reads from.** jix does not check for
     ///     this, and the result is undefined behavior - corrupted values, or a crash.
@@ -584,7 +669,8 @@ impl PyArray {
     ///     ValueError: Slice step other than 1. Or `out` has the wrong dtype or shape, is not
     ///         writeable, is not aligned to the dtype, has a negative or zero stride on a dim
     ///         longer than 1, has non-C-contiguous inner (dtype) dims, or has overlapping
-    ///         elements.
+    ///         elements. Or `copy=False` and the array can't be viewed without a copy, or `out`
+    ///         is given.
     ///     TypeError: `out` is not a NumPy array.
     ///
     /// ```python
@@ -600,26 +686,54 @@ impl PyArray {
     /// # The destination may be a strided view of a larger array.
     /// big = np.zeros((3, 8), dtype=np.int32)
     /// a.numpy(out=big[:, ::2])
+    ///
+    /// # View the data of a plain array without a copy.
+    /// p = a.plain()
+    /// v = p.numpy(copy=False)
+    /// assert v.base is p and not v.flags.writeable
     /// ```
-    #[pyo3(signature = (index=None, *, out=None))]
+    #[pyo3(signature = (index=None, *, out=None, copy=true))]
     #[inline]
     pub fn numpy<'py>(
-        &self,
-        py: Python<'py>,
+        slf: &Bound<'py, Self>,
         index: Option<&Bound<'py, PyAny>>,
         out: Option<NumpyArray<'py>>,
+        copy: Option<bool>,
     ) -> PyResult<NumpyArray<'py>> {
+        if copy == Some(false) && out.is_some() {
+            return Err(PyValueError::new_err(
+                "copy=False can't be used with out, which is always copied into",
+            ));
+        }
+
+        let py = slf.py();
+        let this = slf.get();
         let out = out.map(|out| out.0);
-        let (index, out_shape, drop_dims) = self.parse_index(index)?;
+        let (index, out_shape, drop_dims) = this.parse_index(index)?;
         // NumPy expands an inner shape of the dtype into trailing dims of its base dtype.
-        let np_dtype = self.numpy_dtype(py)?;
+        let np_dtype = this.numpy_dtype(py)?;
+
+        if copy != Some(true) {
+            if out.is_none()
+                && let Some(view) = Self::numpy_view(slf, &index, &drop_dims, &np_dtype)?
+            {
+                return Ok(NumpyArray(view));
+            }
+            if copy == Some(false) {
+                return Err(PyValueError::new_err(format!(
+                    "copy=False, but only a plain array that is not mutable can be viewed without \
+                    a copy, got storage `{}`",
+                    this.storage_str(py)
+                )));
+            }
+        }
         let np_shape = out_shape
             .iter()
             .copied()
             .chain(np_dtype.shape().into_iter().map(|d| d as u64))
             .collect::<Vec<_>>();
 
-        let itemsize = self.arr.dtype().itemsize() as usize;
+        let itemsize = this.arr.dtype().itemsize() as usize;
         let ndim = index.len();
         let read_shape = dim_arr(ndim, |d| (index[d].end - index[d].start) as usize);
 
@@ -634,7 +748,7 @@ impl PyArray {
                     n_dims += !drop_dims[dim] as usize;
                 }
 
-                let order = self
+                let order = this
                     .arr
                     .storage()
                     .spec()
@@ -647,7 +761,7 @@ impl PyArray {
                 numpy_empty_ordered(np_dtype.base(), &np_shape, &order)?
             }
             Some(np_arr) => {
-                self.check_output_array(&np_arr, &np_dtype, &np_shape)?;
+                this.check_output_array(&np_arr, &np_dtype, &np_shape)?;
                 np_arr
             }
         };
@@ -704,7 +818,7 @@ impl PyArray {
         };
 
         let should_detach = {
-            let spec = self.arr.storage().spec();
+            let spec = this.arr.storage().spec();
             let single_read = spec.flags().read_tiling() <= ReadTiling::SinglePass;
             let read_cost = (nitems * itemsize) as f32 * spec.element_cost().max(1.0);
             !single_read || read_cost > 4096.0 || spec.flags().may_lock()
@@ -718,7 +832,7 @@ impl PyArray {
                     itemsize,
                 )
             };
-            self.arr
+            this.arr
                 .to_buf_strided_into(&index, &mut out, None)
                 .into_py_result()
         })?;
@@ -745,19 +859,20 @@ impl PyArray {
     /// assert a.sum().item() == 10
     /// assert isinstance(a.sum().item(), int)
     /// ```
-    pub fn item<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        if self.ndim() != 0 {
+    pub fn item<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        let this = slf.get();
+        if this.ndim() != 0 {
             return Err(PyValueError::new_err(format!(
                 "item() requires a zero-dimensional array, got an array with ndim {}",
-                self.ndim()
+                this.ndim()
             )));
         }
-        if !self.arr.dtype().shape().is_empty() {
+        if !this.arr.dtype().shape().is_empty() {
             return Err(PyValueError::new_err(
                 "item() does not support a dtype with an inner shape, use numpy() instead",
             ));
         }
-        self.numpy(py, None, None)?.call_method0("item")
+        Self::numpy(slf, None, None, None)?.call_method0("item")
     }
 
     /// Read the array into a new plain (uncompressed) jix array.
@@ -800,8 +915,11 @@ impl PyArray {
 
     /// Read the array (or a sub-region of it) into a NumPy array: `a[index]` is `a.numpy(index)`.
     #[inline]
-    pub fn __getitem__<'py>(&self, index: &Bound<'py, PyAny>) -> PyResult<NumpyArray<'py>> {
-        self.numpy(index.py(), Some(index), None)
+    pub fn __getitem__<'py>(
+        slf: &Bound<'py, Self>,
+        index: &Bound<'py, PyAny>,
+    ) -> PyResult<NumpyArray<'py>> {
+        Self::numpy(slf, Some(index), None, Some(true))
     }
 
     /// Write `value` into the region `index` of a mutable array: `a[index] = value`.
@@ -915,8 +1033,7 @@ impl PyArray {
     ///     ValueError: `copy=False`.
     #[pyo3(signature = (dtype=None, copy=None))]
     pub fn __array__<'py>(
-        &self,
-        py: Python<'py>,
+        slf: &Bound<'py, Self>,
         dtype: Option<&Bound<'py, PyAny>>,
         copy: Option<bool>,
     ) -> PyResult<NumpyArray<'py>> {
@@ -926,7 +1043,8 @@ impl PyArray {
             ));
         }
 
-        let mut arr = self.numpy(py, None, None)?;
+        let py = slf.py();
+        let mut arr = Self::numpy(slf, None, None, Some(true))?;
 
         if let Some(dtype) = dtype {
             // NumPy appends a subarray dtype's shape itself, so cast only to its base
