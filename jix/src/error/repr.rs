@@ -88,6 +88,7 @@ unsafe fn decode<GenericPtr: Deref<Target = Generic>>(
 }
 
 // Compile-time checks of the assumptions the encoding relies on for soundness.
+#[allow(clippy::absurd_extreme_comparisons)]
 const _: () = {
     // Both pointees leave the tag bits of their address zero.
     assert!(align_of::<Generic>() > TAG_MASK);
