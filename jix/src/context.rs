@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell, UnsafeCell};
 use std::sync::Arc;
 
-use crate::codec::{CodecParams, Decoder, Encoder};
+use crate::codec::{CodecParams, Decoder, Encoder, FilterLayout};
 use crate::dtype::{Alignment, Dtype};
 use crate::error::Result;
 use crate::storage::cache_id::{ArrayCacheId, ArrayCacheIdMap, ArrayCacheIdSet};
@@ -175,13 +175,21 @@ impl Context {
     }
 
     #[inline]
-    pub(crate) fn decoder<'a>(&'a self, params: &'a CodecParams, dtype: &'a Dtype) -> Decoder<'a> {
-        Decoder::new(self, params, dtype)
+    pub(crate) fn decoder<'a>(
+        &'a self,
+        params: &'a CodecParams,
+        filters_input_layout: &'a [FilterLayout<'a>],
+    ) -> Decoder<'a> {
+        Decoder::new(self, params, filters_input_layout)
     }
 
     #[inline]
-    pub(crate) fn encoder<'a>(&'a self, params: &'a CodecParams, dtype: &'a Dtype) -> Encoder<'a> {
-        Encoder::new(self, params, dtype)
+    pub(crate) fn encoder<'a>(
+        &'a self,
+        params: &'a CodecParams,
+        filters_input_layout: &'a [FilterLayout<'a>],
+    ) -> Encoder<'a> {
+        Encoder::new(self, params, filters_input_layout)
     }
 
     #[inline]

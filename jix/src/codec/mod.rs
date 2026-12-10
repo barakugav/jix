@@ -9,7 +9,7 @@ mod bit_shuffle;
 mod byte_shuffle;
 
 use crate::Context;
-use crate::dtype::{Alignment, Dtype};
+use crate::dtype::Alignment;
 #[allow(unused_imports)]
 use crate::error::{Result, ensure, error};
 use crate::util::AlternatingBuffers;
@@ -109,26 +109,32 @@ impl CodecParams {
 pub(crate) struct Encoder<'a> {
     context: &'a Context,
 
-    dtype: &'a Dtype,
     filters: &'a [Filter],
+    filters_input_layout: &'a [FilterLayout<'a>],
     level: i32,
 }
 impl<'a> Encoder<'a> {
     #[inline]
-    pub(crate) fn new(context: &'a Context, params: &'a CodecParams, dtype: &'a Dtype) -> Self {
+    pub(crate) fn new(
+        context: &'a Context,
+        params: &'a CodecParams,
+        filters_input_layout: &'a [FilterLayout<'a>],
+    ) -> Self {
         match params.codec {
             Codec::Zstd => {}
         }
+        let filters = params.filters.as_slice();
+        debug_assert_eq!(filters_input_layout.len(), filters.len().max(1));
         Self {
             context,
-            dtype,
-            filters: &params.filters,
+            filters,
+            filters_input_layout,
             level: params.level as i32,
         }
     }
 
     pub(crate) fn encode(&self, data: &[u8], dst: &mut [u8]) -> Result<usize> {
-        let itemsize = self.dtype.itemsize() as usize;
+        let itemsize = self.filters_input_layout[0].dtype.itemsize() as usize;
         ensure!(
             data.len().is_multiple_of(itemsize),
             InvalidArgument,
@@ -143,16 +149,16 @@ impl<'a> Encoder<'a> {
             let tmp_buf1 = tmp_buf1.insert(buf_pool.allocate(data.len(), Alignment::cache_line()));
             let tmp_buf1 = &mut tmp_buf1.as_mut_slice()[..data.len()];
             if self.filters.len() == 1 {
-                self.filters[0].encode(data, tmp_buf1, self.dtype, buf_pool);
+                self.filters[0].encode(data, tmp_buf1, &self.filters_input_layout[0], buf_pool);
                 tmp_buf1
             } else {
                 let tmp_buf2 =
                     tmp_buf2.insert(buf_pool.allocate(data.len(), Alignment::cache_line()));
                 let tmp_buf2 = &mut tmp_buf2.as_mut_slice()[..data.len()];
                 let mut buffers = AlternatingBuffers::with_const_src(data, tmp_buf1, tmp_buf2);
-                for filter in self.filters {
+                for (filter, layout) in self.filters.iter().zip(self.filters_input_layout) {
                     let (data, buf) = buffers.edit();
-                    filter.encode(data, buf, self.dtype, buf_pool);
+                    filter.encode(data, buf, layout, buf_pool);
                 }
                 buffers.into_data()
             }
@@ -207,19 +213,25 @@ pub(crate) const MAX_FILTERS: usize = 4;
 pub(crate) struct Decoder<'a> {
     context: &'a Context,
 
-    dtype: &'a Dtype,
     filters: &'a [Filter],
+    filters_input_layout: &'a [FilterLayout<'a>],
 }
 impl<'a> Decoder<'a> {
     #[inline]
-    pub(crate) fn new(context: &'a Context, params: &'a CodecParams, dtype: &'a Dtype) -> Self {
+    pub(crate) fn new(
+        context: &'a Context,
+        params: &'a CodecParams,
+        filters_input_layout: &'a [FilterLayout<'a>],
+    ) -> Self {
         match params.codec {
             Codec::Zstd => {}
         }
+        let filters = params.filters.as_slice();
+        debug_assert_eq!(filters_input_layout.len(), filters.len().max(1));
         Self {
             context,
-            dtype,
-            filters: &params.filters,
+            filters,
+            filters_input_layout,
         }
     }
 
@@ -274,9 +286,9 @@ impl<'a> Decoder<'a> {
         );
 
         // Apply filters in reverse order
-        for filter in self.filters.iter().rev() {
+        for (filter, layout) in self.filters.iter().zip(self.filters_input_layout).rev() {
             let (data, buf) = buffers.as_mut().unwrap().edit();
-            filter.decode(data, buf, self.dtype, &self.context.buffer_pool);
+            filter.decode(data, buf, layout, &self.context.buffer_pool);
         }
         if let Some(tmp_buf) = tmp_buf {
             self.context.return_buf(tmp_buf);
@@ -289,7 +301,7 @@ impl<'a> Decoder<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::ErrorKind;
+    use crate::{dtype::Dtype, error::ErrorKind};
 
     #[test]
     fn level_out_of_i8_range_errors() {
@@ -320,7 +332,11 @@ mod tests {
                 .filters(&vec![Filter::ByteShuffle; nfilters])
                 .unwrap();
             let mut dst = [0xEEu8; 64];
-            let decoder = ctx.decoder(&params, Dtype::new_ref::<u8>());
+            let layout =
+                compute_filters_input_layout(&params.filters, Dtype::new_ref::<u8>(), &[64]);
+            let layout = layout.unwrap();
+            let layout = layout.layouts();
+            let decoder = ctx.decoder(&params, &layout);
             let err = decoder.decode(&src, &mut dst).unwrap_err();
             assert_eq!(err.kind(), ErrorKind::InvalidArchive);
             assert!(dst[8..].iter().all(|&b| b == 0xEE));
@@ -359,7 +375,9 @@ mod tests {
             params
                 .filters(&vec![Filter::ByteShuffle; nfilters])
                 .unwrap();
-            let encoder = context.encoder(&params, &dtype);
+            let layout = compute_filters_input_layout(&params.filters, &dtype, &[4096]).unwrap();
+            let layout = layout.layouts();
+            let encoder = context.encoder(&params, &layout);
             let mut dst = vec![0u8; encoder.encode_bound(data.len())];
             let len = encoder.encode(&data, &mut dst).unwrap();
             dst.truncate(len);

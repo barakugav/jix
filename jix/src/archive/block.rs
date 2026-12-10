@@ -496,7 +496,7 @@ mod tests {
     use crate::codec::CodecParams;
     use crate::dtype::Dtyped;
     use crate::storage::ArchiveValidation;
-    use crate::storage::compact::tests::build_from_items;
+    use crate::storage::compact::tests::{build_from_items, filters_layout_1d};
     use crate::storage::compact::{BlockSize, BlockTable, Owned};
     use crate::util::cast_slice;
 
@@ -523,7 +523,9 @@ mod tests {
         let mut buf = vec![0u8; table.nitems as usize * itemsize];
         let block_bytes = table.block_size as usize * itemsize;
         let context = Context::default();
-        let decoder = table.decoder(&context);
+        let filters_input_layout = filters_layout_1d(table);
+        let filters_input_layout = filters_input_layout.layouts();
+        let decoder = table.decoder(&context, &filters_input_layout);
         for (i, block) in buf.chunks_mut(block_bytes).enumerate() {
             table.read_block(i as u64, block, &decoder).unwrap();
         }

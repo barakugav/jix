@@ -1,5 +1,5 @@
 use super::Array;
-use crate::codec::CodecParams;
+use crate::codec::{CodecParams, compute_filters_input_layout};
 use crate::dtype::Dtype;
 use crate::error::{Result, check_region_size};
 use crate::storage::compact::{BlockTableBuilder, OwnedBlockTableBuilder};
@@ -205,7 +205,10 @@ fn compact_into_builder_dyn<B: BlockTableBuilder, D: Dimension>(
     let block_grid_lstrides = default_logical_strides(&block_grid_shape);
 
     let codec_params = params.codec_params.clone().unwrap_or_default();
-    let encoder = context.encoder(&codec_params, dtype);
+    let filters_input_layout =
+        compute_filters_input_layout(&codec_params.filters, dtype, block_shape.as_ref())?;
+    let filters_input_layout = filters_input_layout.layouts();
+    let encoder = context.encoder(&codec_params, &filters_input_layout);
 
     let itemsize = dtype.itemsize() as usize;
     let alignment = dtype.alignment();

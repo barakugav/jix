@@ -1,4 +1,4 @@
-use crate::codec::Decoder;
+use crate::codec::{Decoder, FilterLayout, FiltersLayoutOwned};
 use crate::dimension::dim_arr;
 use crate::dtype::Dtype;
 use crate::error::{Result, ensure, error};
@@ -120,7 +120,9 @@ where
             })
         });
 
-        let decoder = self.blocks.decoder(context);
+        let stored = self.filters_input_layout.as_deref();
+        let filters_input_layout = FiltersLayoutOwned::get(stored, dtype, block_shape);
+        let decoder = self.blocks.decoder(context, &filters_input_layout);
         // Fast path for an aligned single-block read into a contiguous destination
         if let Some(single_block_idx) = single_block_idx
             && is_block_aligned
@@ -308,8 +310,12 @@ where
         })
     }
 
-    pub(crate) fn decoder<'a>(&'a self, context: &'a Context) -> Decoder<'a> {
-        context.decoder(&self.codec_params, &self.dtype)
+    pub(crate) fn decoder<'a>(
+        &'a self,
+        context: &'a Context,
+        filters_input_layout: &'a [FilterLayout<'a>],
+    ) -> Decoder<'a> {
+        context.decoder(&self.codec_params, filters_input_layout)
     }
 
     /// Decompress one block into `buf`.
@@ -357,7 +363,7 @@ mod tests {
     use crate::context::tests::context_read_cache_len;
     use crate::scalar::bool8;
     use crate::storage::cache_id::{ArrayCacheId, ArrayCacheIdSet};
-    use crate::storage::compact::tests::build_from_items;
+    use crate::storage::compact::tests::{build_from_items, filters_layout_1d};
     use crate::storage::compact::{BlockLocation, BlockTable, View};
     use crate::storage::{
         ArraySpec, CompactParams, Index, OutBuf, StorageExt, StridedBuf, split_ranges,
@@ -1180,7 +1186,9 @@ mod tests {
         assert!(bad.block_bytes(0).is_err());
         let mut buf = [0u8; 4];
         let context = Context::default();
-        let decoder = bad.decoder(&context);
+        let filters_input_layout = filters_layout_1d(&bad);
+        let filters_input_layout = filters_input_layout.layouts();
+        let decoder = bad.decoder(&context, &filters_input_layout);
         assert!(bad.read_block(0, &mut buf, &decoder).is_err());
     }
 
@@ -1190,7 +1198,9 @@ mod tests {
         let s = build_from_items(&items, 4, &CodecParams::default());
         let mut buf = vec![0u8; 3]; // one byte short
         let context = Context::default();
-        let decoder = s.decoder(&context);
+        let filters_input_layout = filters_layout_1d(&s);
+        let filters_input_layout = filters_input_layout.layouts();
+        let decoder = s.decoder(&context, &filters_input_layout);
         assert!(s.read_block(0, &mut buf, &decoder).is_err());
     }
 }
