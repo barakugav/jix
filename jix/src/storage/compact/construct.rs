@@ -327,7 +327,8 @@ pub(crate) mod tests {
     {
         let block_bytes = table.block_size as usize * table.dtype().itemsize() as usize;
         let mut buf = vec![0u8; block_bytes];
-        table.read_block(idx as u64, &mut buf, context).unwrap();
+        let decoder = table.decoder(context);
+        table.read_block(idx as u64, &mut buf, &decoder).unwrap();
         buf
     }
 
@@ -405,7 +406,8 @@ pub(crate) mod tests {
         let mut buf =
             AlignedBytes::with_capacity_exact(T::DTYPE.alignment().as_usize(), block_bytes);
         unsafe { buf.set_len(block_bytes) };
-        storage.read_block(idx as u64, &mut buf, &context).unwrap();
+        let decoder = storage.decoder(&context);
+        storage.read_block(idx as u64, &mut buf, &decoder).unwrap();
         unsafe { cast_slice::<u8, T>(&buf) }.to_vec()
     }
 

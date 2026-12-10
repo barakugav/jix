@@ -66,8 +66,9 @@ unsafe fn write_data_impl<'a, D: Dimension>(
     let block_len = block_shape.as_ref().iter().product::<u64>() as usize * itemsize;
     let copier = NdCopier::new(&dtype);
 
-    // Encode with the params of the stored blocks
+    // Decode and encode with the params of the stored blocks
     let codec_params = blocks.codec_params().clone();
+    let decoder = context.decoder(&codec_params, &dtype);
     let encoder = context.encoder(&codec_params, &dtype);
     let compressed_bound = encoder.encode_bound(block_len);
     let mut compressed_buf = context.allocate_buf(compressed_bound, dtype.alignment());
@@ -178,10 +179,10 @@ unsafe fn write_data_impl<'a, D: Dimension>(
             let block_in_chunk = &mut chunk[chunk_offset..];
             if !full && in_place {
                 let block = &mut block_in_chunk[..block_len];
-                blocks.read_block(block_global_id, block, context)?;
+                blocks.read_block(block_global_id, block, &decoder)?;
             } else if !full {
                 let block = &mut block_buf.as_mut_slice()[..block_len];
-                blocks.read_block(block_global_id, block, context)?;
+                blocks.read_block(block_global_id, block, &decoder)?;
                 unsafe {
                     copier.copy(
                         PtrNoalias::from_slice(block),

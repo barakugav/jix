@@ -522,10 +522,10 @@ mod tests {
         let itemsize = table.dtype().itemsize() as usize;
         let mut buf = vec![0u8; table.nitems as usize * itemsize];
         let block_bytes = table.block_size as usize * itemsize;
+        let context = Context::default();
+        let decoder = table.decoder(&context);
         for (i, block) in buf.chunks_mut(block_bytes).enumerate() {
-            table
-                .read_block(i as u64, block, &Context::default())
-                .unwrap();
+            table.read_block(i as u64, block, &decoder).unwrap();
         }
         buf
     }
