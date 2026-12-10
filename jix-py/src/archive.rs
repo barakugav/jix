@@ -1,5 +1,6 @@
+use std::borrow::Cow;
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
-use std::path::PathBuf;
+use std::path::Path;
 
 use jix_core::Array;
 use jix_core::StorageBase;
@@ -111,7 +112,7 @@ pub fn read_array(
         ));
     }
 
-    if let Ok(path) = path_or_reader.extract::<PathBuf>() {
+    if let Ok(path) = path_or_reader.extract::<Cow<'_, Path>>() {
         py.detach(|| {
             let offset = offset.unwrap_or(0);
             let len = match len {
@@ -279,7 +280,7 @@ pub fn write_array(
     )?
     .params;
 
-    if let Ok(path) = path_or_writer.extract::<PathBuf>() {
+    if let Ok(path) = path_or_writer.extract::<Cow<'_, Path>>() {
         py.detach(|| {
             let path = std::path::absolute(&path)?;
             let (file, original_file_size) = match std::fs::File::create_new(&path) {
