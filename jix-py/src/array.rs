@@ -12,6 +12,7 @@ use pyo3::exceptions::{
     PyIndexError, PyNotImplementedError, PyOverflowError, PyTypeError, PyValueError,
 };
 use pyo3::prelude::*;
+use pyo3::pybacked::PyBackedStr;
 use pyo3::types::{PyAnyMethods, PyComplex, PyDict, PyFloat, PyInt, PyString, PyTuple};
 
 use crate::dtype::dtype_to_numpy;
@@ -1976,11 +1977,11 @@ pub(crate) fn resolve_array_params(
         return Ok(resolved);
     };
 
-    let mut kwargs = kwargs.extract::<BTreeMap<String, Py<PyAny>>>()?;
+    let mut kwargs = kwargs.extract::<BTreeMap<PyBackedStr, Py<PyAny>>>()?;
     let unexpected = kwargs
         .keys()
-        .filter(|key| !allowed.contains(&key.as_str()))
-        .cloned()
+        .map(|key| &**key)
+        .filter(|key| !allowed.contains(key))
         .collect::<Vec<_>>();
     if !unexpected.is_empty() {
         return Err(PyTypeError::new_err(format!(
@@ -1989,7 +1990,7 @@ pub(crate) fn resolve_array_params(
         )));
     }
     macro_rules! extract_arg {
-        ($key:expr, $T:ty) => {
+        ($key:expr, $T:ty, $type_name:expr) => {
             kwargs
                 .remove($key)
                 .and_then(|v| {
@@ -1998,8 +1999,7 @@ pub(crate) fn resolve_array_params(
                         v.extract::<$T>().map_err(|e| {
                             PyTypeError::new_err(format!(
                                 "{} must be of type {}: {e}",
-                                $key,
-                                stringify!($T)
+                                $key, $type_name
                             ))
                         })
                     })
@@ -2007,12 +2007,12 @@ pub(crate) fn resolve_array_params(
                 .transpose()
         };
     }
-    let block_shape = extract_arg!("block_shape", Vec<u32>)?;
-    let block_size = extract_arg!("block_size", u64)?;
-    let read_size = extract_arg!("read_size", ItemOrTuple<u64>)?;
-    let codec = extract_arg!("codec", String)?;
-    let compression_level = extract_arg!("compression_level", i32)?;
-    let filters = extract_arg!("filters", Vec<String>)?;
+    let block_shape = extract_arg!("block_shape", Vec<u32>, "list[int]")?;
+    let block_size = extract_arg!("block_size", u64, "int")?;
+    let read_size = extract_arg!("read_size", ItemOrTuple<u64>, "int or tuple[int]")?;
+    let codec = extract_arg!("codec", PyBackedStr, "str")?;
+    let compression_level = extract_arg!("compression_level", i32, "int")?;
+    let filters = extract_arg!("filters", Vec<PyBackedStr>, "list[str]")?;
 
     let mut params = CompactParams::default();
     if let Some(block_shape) = block_shape {
@@ -2037,7 +2037,7 @@ pub(crate) fn resolve_array_params(
     }
 
     if let Some(codec) = codec {
-        match codec.as_str() {
+        match &*codec {
             "zstd" => params = params.codec(Codec::Zstd),
             _ => {
                 return Err(PyValueError::new_err(format!("Unsupported codec: {codec}")));
@@ -2050,7 +2050,7 @@ pub(crate) fn resolve_array_params(
     if let Some(filters) = filters {
         let filters = filters
             .into_iter()
-            .map(|filter| match filter.as_str() {
+            .map(|filter| match &*filter {
                 "byte-shuffle" => Ok(Filter::ByteShuffle),
                 "bit-shuffle" => Ok(Filter::BitShuffle),
                 _ => Err(PyValueError::new_err(format!(

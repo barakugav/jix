@@ -22,3 +22,4 @@
 - add Filter::DimPermute
 - add Filter::Delta
 - consider removing the `params` arg, use kwrgs instead
+- support reading mmap-like from borrowed buf

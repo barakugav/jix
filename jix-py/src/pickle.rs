@@ -6,6 +6,7 @@ use jix_core::{Array, StorageBase};
 use numpy::{PyArrayDescr, PyArrayDescrMethods, PyUntypedArray, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::pybacked::PyBackedStr;
 use pyo3::types::{PyBytes, PyDict, PyTuple};
 
 use crate::PyArray;
@@ -99,8 +100,8 @@ pub fn _unpickle_array(args: &Bound<'_, PyTuple>) -> PyResult<PyArray> {
         Ok(mutable.transpose()?.unwrap_or(false))
     };
 
-    let (_, kind, kind_args) = args.extract::<(u32, String, Bound<'_, PyAny>)>()?;
-    match kind.as_str() {
+    let (_, kind, kind_args) = args.extract::<(u32, PyBackedStr, Bound<'_, PyAny>)>()?;
+    match &*kind {
         "Compact" => {
             let (bytes, params) = kind_args.extract::<(Bound<'_, PyBytes>, Bound<'_, PyDict>)>()?;
             let mutable = mutable(&params)?;

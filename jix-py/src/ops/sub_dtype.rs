@@ -47,11 +47,11 @@ use crate::util::IntoPyResult;
 #[pyfunction]
 pub fn dtype_sub_field<'py>(
     array: &Bound<'py, PyAny>,
-    sub_field: String,
+    sub_field: &str,
 ) -> PyResult<Bound<'py, PyArray>> {
     let py = array.py();
     let array = crate::ops::as_array::any_to_core_array(array)?;
     let res =
-        jix_core::ops::SubDtype::<_, TypeDyn>::new_array(array, &sub_field).into_py_result()?;
+        jix_core::ops::SubDtype::<_, TypeDyn>::new_array(array, sub_field).into_py_result()?;
     Bound::new(py, PyArray::new(res.into_any()))
 }
