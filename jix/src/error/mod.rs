@@ -31,6 +31,12 @@ impl Error {
         })
     }
 
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn new_fmt(kind: ErrorKind, args: fmt::Arguments<'_>) -> Self {
+        Self::new(kind, std::fmt::format(args))
+    }
+
     fn new_generic(generic: Generic) -> Self {
         Self {
             repr: Repr::new_generic(Box::new(generic)),
@@ -142,7 +148,7 @@ pub(crate) type Result<T, E = Error> = std::result::Result<T, E>;
 macro_rules! error {
     ($Kind:ident, $msg:literal $(,)?) => {
         if const { !crate::error::is_plain_message($msg) } {
-            crate::Error::new(crate::error::ErrorKind::$Kind, format!($msg))
+            crate::Error::new_fmt(crate::error::ErrorKind::$Kind, format_args!($msg))
         } else {
             crate::Error::new_simple_message(const {
                 &crate::error::SimpleMessage::new(crate::error::ErrorKind::$Kind, $msg)
@@ -150,7 +156,7 @@ macro_rules! error {
         }
     };
     ($Kind:ident, $($arg:tt)*) => {
-        crate::Error::new(crate::error::ErrorKind::$Kind, format!($($arg)*))
+        crate::Error::new_fmt(crate::error::ErrorKind::$Kind, format_args!($($arg)*))
     };
 }
 macro_rules! bail {
