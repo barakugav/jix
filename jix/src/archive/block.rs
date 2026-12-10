@@ -136,6 +136,7 @@ where
                 kind: Some(match codec_params.codec {
                     Codec::Zstd => schema::codec::Kind::Zstd(schema::ZstdCodec {
                         level: codec_params.level as i32,
+                        split_byte_planes: codec_params.split_byte_planes,
                     }),
                 }),
             }),
@@ -273,9 +274,10 @@ where
             .codec
             .and_then(|c| c.kind)
             .ok_or_else(|| error!(InvalidArchive, "unknown or missing codec in header"))?;
-        let (codec, level) = match codec {
+        let (codec, level, split_byte_planes) = match codec {
             schema::codec::Kind::Zstd(zstd) => {
-                (Codec::Zstd, NonZero::new(zstd.level).map(NonZero::get))
+                let level = NonZero::new(zstd.level).map(NonZero::get);
+                (Codec::Zstd, level, zstd.split_byte_planes)
             }
         };
         let level = level
@@ -381,6 +383,7 @@ where
             level: level.unwrap_or(CodecParams::default_level(&codec)),
             codec,
             filters,
+            split_byte_planes,
         };
 
         Self::new(

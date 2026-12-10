@@ -12,6 +12,10 @@ message Codec {
 
 message ZstdCodec {
   sint32 level = 1;
+  // Each slice along dim 0 of the data Zstd gets, the output of the last filter, ends a Zstd block
+  // of its own, in the one Zstd frame of the block. Data of one dim or of more than 65535 slices
+  // is not split. Decoding does not depend on it.
+  bool split_byte_planes = 2;
 }
 
 message Filter {

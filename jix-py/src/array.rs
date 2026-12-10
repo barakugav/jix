@@ -1957,10 +1957,10 @@ impl PyArray {
 ///     params: A dictionary of block layout, codec and read settings, with the optional keys
 ///         below; other keys raise `TypeError`. Unset keys are inherited from `array` if it is a
 ///         jix array (a lazy one takes the codec of the first compact array it reads), and chosen
-///         automatically otherwise, except that setting any of `codec`, `compression_level` or
-///         `filters` resets the other two to their defaults. The block layout is critical for
-///         performance and should match your access pattern; the codec defaults suit most
-///         workloads.
+///         automatically otherwise, except that setting any of `codec`, `compression_level`,
+///         `filters` or `split_byte_planes` resets the others to their defaults. The block layout
+///         is critical for performance and should match your access pattern; the codec defaults
+///         suit most workloads.
 ///
 ///         - `block_shape`: The block shape, as a list of integers (one per dimension), each
 ///             clamped to the array boundary. For example, if you always read row slices,
@@ -2006,6 +2006,14 @@ impl PyArray {
 ///             Filters improve the compression ratio for typed numeric data: `"byte-shuffle"`
 ///             groups bytes by significance (e.g. all high bytes together, then all low bytes);
 ///             `"bit-shuffle"` groups bits across elements. Defaults to `["byte-shuffle"]`.
+///         - `split_byte_planes`: If `True`, each plane of a block, a slice along dim 0 of the
+///             output of the last filter, is compressed on its own, with its own Zstd tables. After
+///             `"byte-shuffle"` there is a plane per byte of the element (e.g. the first byte of
+///             all elements), and with no filters a plane per index of the first block dim. Data
+///             of one dim, such as the output of `"bit-shuffle"`, or of more than 65535 planes is
+///             not split. Often compresses better, mainly when the planes are smaller than
+///             128 KiB, but many tiny planes compress worse. Usually encoding is slower and
+///             decoding is unaffected. Defaults to `False`.
 ///     mutable: If `True`, the result can be mutated with `a[index] = value`. Reads and
 ///         writes of a mutable array take a lock, so they cost a little more. Defaults to
 ///         `False`.
@@ -2062,6 +2070,7 @@ pub fn compact<'py>(
             "codec",
             "compression_level",
             "filters",
+            "split_byte_planes",
         ],
     )?;
 
@@ -2131,6 +2140,7 @@ pub(crate) fn resolve_array_params(
     let codec = extract_arg!("codec", PyBackedStr, "str")?;
     let compression_level = extract_arg!("compression_level", i32, "int")?;
     let filters = extract_arg!("filters", Vec<PyBackedStr>, "list[str]")?;
+    let split_byte_planes = extract_arg!("split_byte_planes", bool, "bool")?;
 
     let mut params = CompactParams::default();
     if let Some(block_shape) = block_shape {
@@ -2177,6 +2187,9 @@ pub(crate) fn resolve_array_params(
             })
             .collect::<Result<Vec<_>, _>>()?;
         params = params.filters(&filters).into_py_result()?;
+    }
+    if let Some(split_byte_planes) = split_byte_planes {
+        params = params.split_byte_planes(split_byte_planes);
     }
 
     resolved.params = params;

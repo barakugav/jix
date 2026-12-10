@@ -60,9 +60,9 @@ impl<S: StorageBase> Array<S> {
     /// Compress the data of this array into a new `Array<Compact>` with explicit [`CompactParams`].
     ///
     /// Like [`compact`](Array::compact). Fields not set in `params` are inherited from the source
-    /// storage, except that setting any of the codec, level or filters resets the other two to
-    /// their defaults. The [read size](Array::read_params) of `self` sets how much of it is read at
-    /// a time.
+    /// storage, except that setting any of the codec, level, filters or byte plane split resets the
+    /// others to their defaults. The [read size](Array::read_params) of `self` sets how much of it
+    /// is read at a time.
     ///
     /// # Errors
     ///

@@ -674,11 +674,11 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)] // zstd
-    fn read_keeps_the_file_level() {
+    fn read_keeps_the_file_codec_params() {
         let src = ndarray::Array1::from_shape_fn(4096, |i| (i * i % 251) as u32);
-        let compact = |level: i32| {
-            let params = CompactParams::new().block_shape(&[1024]).unwrap();
-            Array::compact_ndarray_with(&src, params.level(level).unwrap()).unwrap()
+        let compact = |params: CompactParams| {
+            let params = params.block_shape(&[1024]).unwrap();
+            Array::compact_ndarray_with(&src, params).unwrap()
         };
         let blocks = |a: &CompactArray<u32>| {
             let blocks = &a.storage().0.blocks;
@@ -693,18 +693,23 @@ mod tests {
             let b = Array::read_from(bytes, None, ArchiveValidation::Strict).unwrap();
             b.into_typed::<u32>().unwrap()
         }
-        let a = compact(19);
-        // The levels compress differently, so the blocks show which one was used
-        assert_ne!(blocks(&a), blocks(&compact(3)));
+        for params in [
+            CompactParams::new().level(19).unwrap(),
+            CompactParams::new().split_byte_planes(true),
+        ] {
+            let a = compact(params);
+            // Each changes how the blocks compress, so the blocks show which params were used
+            assert_ne!(blocks(&a), blocks(&compact(CompactParams::new())));
 
-        // Both from a compact array and from a lazy view over it
-        let mut b = write_read(&a);
-        assert_eq!(blocks(&write_read(&(a.clone() + 0u32))), blocks(&a));
+            // Both from a compact array and from a lazy view over it
+            let mut b = write_read(&a);
+            assert_eq!(blocks(&write_read(&(a.clone() + 0u32))), blocks(&a));
 
-        // Compactions and mutations use the level too
-        assert_eq!(blocks(&b.compact().unwrap()), blocks(&a));
-        b.assign_ndarray(&[0], &src).unwrap();
-        assert_eq!(blocks(&b), blocks(&a));
+            // Compactions and mutations use the params too
+            assert_eq!(blocks(&b.compact().unwrap()), blocks(&a));
+            b.assign_ndarray(&[0], &src).unwrap();
+            assert_eq!(blocks(&b), blocks(&a));
+        }
     }
 
     #[test]
@@ -713,7 +718,10 @@ mod tests {
         let set_level = |level| {
             move |_: &mut schema::ArrayHeader, b: &mut schema::BlockTableHeader| {
                 b.codec = Some(schema::Codec {
-                    kind: Some(schema::codec::Kind::Zstd(schema::ZstdCodec { level })),
+                    kind: Some(schema::codec::Kind::Zstd(schema::ZstdCodec {
+                        level,
+                        ..Default::default()
+                    })),
                 });
             }
         };

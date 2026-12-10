@@ -23,6 +23,11 @@ pub mod codec {
 pub struct ZstdCodec {
     #[prost(sint32, tag = "1")]
     pub level: i32,
+    /// Each slice along dim 0 of the data Zstd gets, the output of the last filter, ends a Zstd block
+    /// of its own, in the one Zstd frame of the block. Data of one dim or of more than 65535 slices
+    /// is not split. Decoding does not depend on it.
+    #[prost(bool, tag = "2")]
+    pub split_byte_planes: bool,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct Filter {

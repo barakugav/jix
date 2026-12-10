@@ -226,7 +226,7 @@ impl<'a, 'py> FromPyObject<'a, 'py> for ArchiveValidation {
 ///         When `True`, the array is appended to an existing file (or a new one is created).
 ///         Ignored when `path_or_writer` is a file-like object.
 ///     params: A dictionary with the optional keys `block_shape`, `block_size`, `codec`,
-///         `compression_level` and `filters`, see
+///         `compression_level`, `filters` and `split_byte_planes`, see
 ///         [`jix.compact()`][jix.compact]; other keys raise `TypeError` (`read_size` too, as it is
 ///         not stored in the file). Unset keys are inherited from the source array. Ignored when
 ///         the source is already compact.
@@ -276,6 +276,7 @@ pub fn write_array(
             "codec",
             "compression_level",
             "filters",
+            "split_byte_planes",
         ],
     )?
     .params;

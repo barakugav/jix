@@ -468,6 +468,25 @@ def test_pickle_roundtrip(protocol):
     assert b.__reduce__()[1] == a.__reduce__()[1]
 
 
+def test_split_byte_planes():
+    # Noisy low bytes and skewed high bytes, which code best with a table per plane
+    rng = np.random.default_rng(0x204DDE0B6E4FE574)
+    data = (rng.integers(0, 1 << 16, 4096) | rng.integers(0, 4, 4096) << 16).astype(np.uint32)
+
+    def file_bytes(array):
+        buf = io.BytesIO()
+        jix.write_array(array, buf)
+        return buf.getvalue()
+
+    split = file_bytes(jix.compact(data, params={"split_byte_planes": True}))
+    assert len(split) < len(file_bytes(jix.compact(data)))
+
+    # The file keeps the setting, so compacting what is read back writes the same file
+    back = jix.read_array(io.BytesIO(split))
+    np.testing.assert_array_equal(back.numpy(), data)
+    assert file_bytes(jix.compact(back)) == split
+
+
 def test_pickle_struct_dtype():
     dt = np.dtype([("x", np.int16), ("y", np.float64, (2,))])
     data = np.zeros(5, dtype=dt)

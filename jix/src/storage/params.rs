@@ -258,8 +258,8 @@ impl CompactParams {
     ///
     /// Defaults to [`Codec::Zstd`] when not set.
     ///
-    /// The codec, level and filters are inherited only as a group: setting any of them resets
-    /// the other two to their defaults.
+    /// The codec, level, filters and [byte plane split](Self::split_byte_planes) are inherited
+    /// only as a group: setting any of them resets the others to their defaults.
     #[must_use]
     pub fn codec(mut self, codec: Codec) -> Self {
         self.codec_params
@@ -273,8 +273,8 @@ impl CompactParams {
     /// Higher levels trade CPU time for better compression ratios. For zstd, level 3 is the
     /// default.
     ///
-    /// The codec, level and filters are inherited only as a group: setting any of them resets
-    /// the other two to their defaults.
+    /// The codec, level, filters and [byte plane split](Self::split_byte_planes) are inherited
+    /// only as a group: setting any of them resets the others to their defaults.
     ///
     /// Fails with `InvalidArgument` if `level` does not fit in an `i8`.
     pub fn level(mut self, level: i32) -> Result<Self> {
@@ -291,8 +291,8 @@ impl CompactParams {
     /// cost; [`Filter::BitShuffle`] can do better on low-entropy data at higher CPU cost. Pass an
     /// empty slice to disable filtering.
     ///
-    /// The codec, level and filters are inherited only as a group: setting any of them resets
-    /// the other two to their defaults.
+    /// The codec, level, filters and [byte plane split](Self::split_byte_planes) are inherited
+    /// only as a group: setting any of them resets the others to their defaults.
     ///
     /// # Errors
     ///
@@ -302,6 +302,30 @@ impl CompactParams {
             .get_or_insert_with(CodecParams::default)
             .filters(filters)?;
         Ok(self)
+    }
+
+    /// Sets whether to compress each plane of a block on its own. Off by default.
+    ///
+    /// The planes are the slices along dim 0 of the data Zstd gets, the output of the last filter:
+    /// one per byte of the element after a [`Filter::ByteShuffle`], or one per index of the first
+    /// block dim with no filters. Data of one dim, such as the output of a [`Filter::BitShuffle`],
+    /// or of more than 65535 planes is not split.
+    ///
+    /// The planes can have very different stats, such as the skewed high bytes and the noisy low
+    /// bytes of floats. Zstd codes the literals of up to 128 KiB with one table, so it shares a
+    /// table between the planes of a block unless they are split. Splitting often compresses
+    /// better, mainly when the planes are smaller than 128 KiB, but each plane costs a few bytes
+    /// of its own, so many tiny planes compress worse. Encoding may be slower, decoding is usually
+    /// the same.
+    ///
+    /// The codec, level, filters and byte plane split are inherited only as a group: setting any
+    /// of them resets the others to their defaults.
+    #[must_use]
+    pub fn split_byte_planes(mut self, split: bool) -> Self {
+        self.codec_params
+            .get_or_insert_with(CodecParams::default)
+            .split_byte_planes(split);
+        self
     }
 
     /// Fills in any unset fields in `self` from `array`'s storage spec.

@@ -4,14 +4,17 @@
 //! [`CompactParams`](crate::storage::CompactParams).
 
 mod filter;
+
 pub use filter::*;
 mod bit_shuffle;
 mod byte_shuffle;
 
+use std::num::NonZero;
+
 use crate::Context;
 use crate::dtype::Alignment;
-#[allow(unused_imports)]
 use crate::error::{Result, ensure, error};
+use crate::storage::BlockSize;
 use crate::util::AlternatingBuffers;
 use crate::util::arrayvec::ArrayVec;
 
@@ -41,6 +44,7 @@ pub(crate) struct CodecParams {
     pub(crate) codec: Codec,
     pub(crate) level: i8,
     pub(crate) filters: ArrayVec<Filter, MAX_FILTERS>,
+    pub(crate) split_byte_planes: bool,
 }
 impl Default for CodecParams {
     fn default() -> Self {
@@ -50,6 +54,7 @@ impl Default for CodecParams {
             codec,
             level,
             filters: ArrayVec::from_slice([Filter::ByteShuffle].as_slice()).unwrap(),
+            split_byte_planes: false,
         }
     }
 }
@@ -104,6 +109,13 @@ impl CodecParams {
         self.filters = ArrayVec::from_slice(filters).unwrap();
         Ok(self)
     }
+
+    /// Set whether to compress each plane, a slice along dim 0 of the data Zstd gets, on its own,
+    /// see [`CompactParams::split_byte_planes`](crate::storage::CompactParams::split_byte_planes).
+    pub fn split_byte_planes(&mut self, split: bool) -> &mut Self {
+        self.split_byte_planes = split;
+        self
+    }
 }
 
 pub(crate) struct Encoder<'a> {
@@ -112,6 +124,9 @@ pub(crate) struct Encoder<'a> {
     filters: &'a [Filter],
     filters_input_layout: &'a [FilterLayout<'a>],
     level: i32,
+    /// The number of planes, the slices along dim 0 of the data Zstd gets, compressed each on its
+    /// own, see [`Self::compress`]; 1 to compress the data as a whole
+    n_planes: NonZero<u16>,
 }
 impl<'a> Encoder<'a> {
     #[inline]
@@ -123,13 +138,34 @@ impl<'a> Encoder<'a> {
         match params.codec {
             Codec::Zstd => {}
         }
+
         let filters = params.filters.as_slice();
         debug_assert_eq!(filters_input_layout.len(), filters.len().max(1));
+
+        let mut n_planes = const { NonZero::new(1).unwrap() };
+        if params.split_byte_planes {
+            // The shape of the data Zstd gets, the output of the last filter
+            let last_layout = filters_input_layout.last().unwrap();
+            let (itemsize, shape) = (last_layout.dtype.itemsize(), last_layout.shape);
+            let (ndim, dim0) = match filters.last() {
+                Some(Filter::ByteShuffle) => (shape.len() + 1, itemsize as BlockSize),
+                Some(Filter::BitShuffle) => (1, 0),
+                _ => (shape.len(), shape.first().copied().unwrap_or(0)),
+            };
+            // A 1-d block would split into single items, and too many planes are not split at all
+            if ndim >= 2
+                && let Some(new_n_planes) = u16::try_from(dim0).ok().and_then(NonZero::new)
+            {
+                n_planes = new_n_planes;
+            }
+        }
+
         Self {
             context,
             filters,
             filters_input_layout,
             level: params.level as i32,
+            n_planes,
         }
     }
 
@@ -194,14 +230,65 @@ impl<'a> Encoder<'a> {
                 .map_err(|e| error!(CodecError, "Failed to set the Zstd level: {e}"))?;
             *level = self.level;
         }
-        compressor
-            .compress_to_buffer(data, dst)
-            .map_err(|e| error!(CodecError, "Failed to compress data with Zstd: {e}"))
+        if self.n_planes.get() == 1 {
+            compressor
+                .compress_to_buffer(data, dst)
+                .map_err(|e| error!(CodecError, "Failed to compress data with Zstd: {e}"))
+        } else {
+            let cctx = compressor.context_mut();
+            Self::compress_planes(cctx, data, dst, self.n_planes.get() as usize).inspect_err(|_| {
+                // A failed stream leaves its frame open, so abandon it for the next block
+                let _ = cctx.reset(zstd::zstd_safe::ResetDirective::SessionOnly);
+            })
+        }
+    }
+
+    /// Compresses `data` into one Zstd frame, flushed at the end of each of its `nplanes` equal parts.
+    fn compress_planes(
+        cctx: &mut zstd::zstd_safe::CCtx<'_>,
+        data: &[u8],
+        dst: &mut [u8],
+        nplanes: usize,
+    ) -> Result<usize> {
+        use zstd::zstd_safe::zstd_sys::ZSTD_EndDirective::{ZSTD_e_end, ZSTD_e_flush};
+        use zstd::zstd_safe::{InBuffer, OutBuffer, get_error_name};
+
+        let zstd_err = |code| {
+            let name = get_error_name(code);
+            error!(CodecError, "Failed to compress data with Zstd: {name}")
+        };
+
+        cctx.set_pledged_src_size(Some(data.len() as u64))
+            .map_err(zstd_err)?;
+        let dst_len = dst.len();
+        let mut out = OutBuffer::around(dst);
+        let plane_len = data.len() / nplanes;
+        for i in 0..nplanes {
+            let mut input = InBuffer::around(&data[i * plane_len..(i + 1) * plane_len]);
+            let end = if i + 1 == nplanes {
+                ZSTD_e_end
+            } else {
+                ZSTD_e_flush
+            };
+            loop {
+                let left = cctx.compress_stream2(&mut out, &mut input, end);
+                if left.map_err(zstd_err)? == 0 {
+                    break;
+                }
+                ensure!(
+                    out.pos() < dst_len,
+                    CodecError,
+                    "Failed to compress data with Zstd: the destination is too small"
+                );
+            }
+        }
+        Ok(out.pos())
     }
 
     pub(crate) fn encode_bound(&self, src_size: usize) -> usize {
         if !cfg!(miri) {
-            zstd::zstd_safe::compress_bound(src_size)
+            let n_planes = self.n_planes.get() as usize;
+            n_planes * zstd::zstd_safe::compress_bound(src_size.div_ceil(n_planes))
         } else {
             src_size
         }
@@ -341,6 +428,70 @@ mod tests {
             assert_eq!(err.kind(), ErrorKind::InvalidArchive);
             assert!(dst[8..].iter().all(|&b| b == 0xEE));
         }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // zstd
+    fn split_byte_planes_splits_along_dim_0() {
+        use crate::dtype::Dtyped;
+        use Filter::{BitShuffle, ByteShuffle};
+
+        // Noisy low bytes and skewed high bytes, which code best with a table per plane
+        let mut x = 0xe05431c3107381a9u64;
+        let data = (0..4096)
+            .flat_map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                ((x as u32 & 0xffff) | ((x >> 32) as u32 % 4) << 16).to_le_bytes()
+            })
+            .collect::<Vec<_>>();
+        let dtype = u32::DTYPE;
+        let ctx = Context::default();
+        // Whether the data Zstd gets has 2+ dims to split along dim 0
+        for (block_shape, filters, splits) in [
+            (&[4096][..], vec![ByteShuffle], true),
+            (&[4096], vec![BitShuffle], false),
+            (&[4096], vec![ByteShuffle, BitShuffle], false),
+            (&[4096], vec![], false),
+            (&[64, 64], vec![], true),
+            (&[64, 64], vec![BitShuffle], false),
+        ] {
+            let encoded = [false, true].map(|split| {
+                let mut params = CodecParams::default();
+                params.filters(&filters).unwrap().split_byte_planes(split);
+                let layout = compute_filters_input_layout(&params.filters, &dtype, block_shape);
+                let layout = layout.unwrap();
+                let layout = layout.layouts();
+                let encoder = ctx.encoder(&params, &layout);
+                let mut encoded = vec![0u8; encoder.encode_bound(data.len())];
+                let len = encoder.encode(&data, &mut encoded).unwrap();
+                encoded.truncate(len);
+
+                // Always one frame
+                let frame_len = zstd::zstd_safe::find_frame_compressed_size(&encoded);
+                assert_eq!(frame_len, Ok(len), "{filters:?}");
+
+                let mut decoded = vec![0u8; data.len()];
+                let decoder = ctx.decoder(&params, &layout);
+                decoder.decode(&encoded, &mut decoded).unwrap();
+                assert_eq!(decoded, data, "{filters:?}");
+                encoded
+            });
+            assert_eq!(encoded[0] != encoded[1], splits, "{filters:?}");
+        }
+
+        // A table per plane codes the skewed plane in fewer bits
+        let size = |split| {
+            let mut params = CodecParams::default();
+            params.split_byte_planes(split);
+            let layout = compute_filters_input_layout(&params.filters, &dtype, &[4096]).unwrap();
+            let layout = layout.layouts();
+            let encoder = ctx.encoder(&params, &layout);
+            let mut encoded = vec![0u8; encoder.encode_bound(data.len())];
+            encoder.encode(&data, &mut encoded).unwrap()
+        };
+        assert!(size(true) < size(false), "{} {}", size(true), size(false));
     }
 
     #[test]
