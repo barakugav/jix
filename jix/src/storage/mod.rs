@@ -52,7 +52,7 @@ pub(crate) use core_trait::StorageExt;
 pub use core_trait::StorageVariantRef; // StorageVariantRef is doc(hidden), keep in a separate `pub use`
 pub use core_trait::{Storage, StorageBase, StorageMut};
 
-mod compact;
+pub(crate) mod compact;
 pub use compact::*;
 
 pub(crate) mod plain;
@@ -69,9 +69,6 @@ mod any;
 pub use any::*;
 
 pub use crate::util::{ArraySequence, ArraySequenceElementType, ArraySequenceTyped};
-
-pub(crate) mod block;
-pub use block::BlockSize;
 
 pub(crate) mod cache_id;
 

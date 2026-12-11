@@ -2,7 +2,7 @@ use super::Array;
 use crate::codec::CodecParams;
 use crate::dtype::Dtype;
 use crate::error::{Result, check_region_size};
-use crate::storage::block::{BlockTableBuilder, OwnedBlockTableBuilder};
+use crate::storage::compact::{BlockTableBuilder, OwnedBlockTableBuilder};
 use crate::storage::params::ReadTiling;
 use crate::storage::{
     BlockSize, Compact, CompactBase, CompactParams, Index, StorageExt, StridedBuf,

@@ -4,8 +4,8 @@ use crate::codec::{Codec, CodecParams, Filter};
 use crate::context::CacheScope;
 use crate::dtype::{Dtype, Itemsize};
 use crate::error::{Result, check_dtype_size_nonzero, check_ndim, check_shape_overflow, ensure};
-use crate::storage::block::BlockSize;
 use crate::storage::cache_id::{ArrayCacheId, ArrayCacheIdSet};
+use crate::storage::compact::BlockSize;
 use crate::util::{DimArray, DimBitmap, DimIdx, Idx, IterExt, ScaleWeight, scale_read_shape};
 use crate::{Array, BLOCK_SIZE_BYTES_MAX, Dimension, StorageBase, dim_arr};
 
@@ -2143,7 +2143,7 @@ mod tests {
     // and clamped to `[1, shape[d]]`. Because the heuristics only approximate the target, the
     // budget assertions below check "not wildly over", not a strict ceiling.
 
-    use crate::storage::block::BlockSize;
+    use crate::storage::compact::BlockSize;
 
     fn sbs(
         block_shape: &[BlockSize],

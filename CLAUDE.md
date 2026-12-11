@@ -169,7 +169,7 @@ Nothing runs until you materialize via `.to_ndarray()`, `.compact()`, or `.write
 ### Block storage & codec pipeline
 
 Arrays are an n-d grid of fixed-size blocks, each compressed independently; `BlockTable`
-(`jix/src/storage/block.rs`) tracks per-block offsets for random access, and a `Context` carries
+(`jix/src/storage/compact/mod.rs`) tracks per-block offsets for random access, and a `Context` carries
 scratch buffers, a zstd decompressor, the read params and a read cache. `StorageBase::read_data`
 takes one explicitly; the `to_buf_*` methods take an `Option<&Context>`, and with `None` (as do
 all other `Array` read/compact/write methods) create one per call that borrows a thread-local

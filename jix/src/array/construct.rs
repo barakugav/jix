@@ -315,7 +315,7 @@ mod tests {
     use crate::array::tests::*;
     use crate::dtype::Dtyped;
     use crate::storage::CompactParams;
-    use crate::storage::block::BlockSize;
+    use crate::storage::compact::BlockSize;
     use crate::storage::params::{ReadParams, ReadSize};
     use crate::util::arr_params;
 

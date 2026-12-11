@@ -1,0 +1,1188 @@
+use crate::dimension::dim_arr;
+use crate::dtype::Dtype;
+use crate::error::{Result, ensure, error};
+use crate::storage::compact::{BlockSize, BlockTable, BlockTableStorage, CompactBase};
+use crate::storage::{Index, OutBuf, StridedBuf, check_out_buf};
+use crate::util::iter::NdIter;
+use crate::util::{Func, NdCopier, PtrMutNoalias, PtrNoalias, calc_block_end, default_strides};
+use crate::{Context, Dim, DimDyn, DimVec, Dimension, ElementType};
+
+impl<S, ET> CompactBase<S, ET>
+where
+    S: BlockTableStorage,
+{
+    #[inline]
+    pub(super) fn read_data<'rd>(
+        &'rd self,
+        index: &Index<'_>,
+        context: &Context,
+        out: OutBuf<'_, 'rd>,
+    ) -> Result<()>
+    where
+        ET: ElementType,
+    {
+        context.read_cached(self.cache_id, index, self.blocks.dtype(), out, |out| {
+            self.read_data_uncached(index, context, out)
+        })
+    }
+
+    /// Read a rectangular sub-region of the nd-array into `buf`.
+    ///
+    /// Identifies which nd-blocks overlap `index`, decompresses each in turn, and copies the
+    /// relevant portion of each block into the correct position in `buf`.
+    ///
+    /// ## Algorithm
+    ///
+    /// 1. For each dimension, compute the range of block indices that overlap `index`, and track
+    ///    two flags across all dimensions:
+    ///    `b_begin[d] = index.start()[d] / block_shape[d]`,
+    ///    `b_end[d]   = ceil(index.end(d) / block_shape[d])`;
+    ///    `is_single_block` - every dimension touches exactly one block
+    ///    (`b_begin[d] + 1 == b_end[d]`);
+    ///    `is_aligned` - the region starts and ends on block boundaries in every dimension.
+    ///
+    /// 2. **Fast path (aligned single block)** - if `is_single_block && is_aligned` and `buf` is
+    ///    contiguous, the requested region *is* one whole block, so compute the 1D block index via
+    ///    row-major flattening and call
+    ///    [`BlockTable::read_block`](crate::storage::compact::BlockTable::read_block) directly into
+    ///    `buf`. No temporary buffer and no copy needed.
+    ///
+    /// 3. **Fast path (single block)** - otherwise, if `is_single_block`, decompress the block once
+    ///    into `tmp_buf`, then do a single strided `NdCopier` copy of the requested sub-region into
+    ///    `buf`, skipping the `NdIter` setup below.
+    ///
+    /// 4. **General path** - iterate over every nd-block in the touched range using `NdIter`,
+    ///    extended with two side-cars:
+    ///    - `nd_iter_ext_logical_global_index` - yields the 1D `BlockTable` index for each
+    ///      block (row-major flattening of the nd block index within `block_grid_shape`).
+    ///    - `NdIterExtBlockOffsetSize` - yields `(block_inner_offset, block_size)`: the
+    ///      element-space start offset within the block and the active nd extent, both clipped
+    ///      to the requested `index` at the array boundaries.
+    ///
+    ///    \
+    ///    For each block:
+    ///    - Compute `out_start`: byte offset into `buf` where this region's first element
+    ///      belongs, using the strides of `buf` and the element-space position of the active
+    ///      region relative to `index`.
+    ///    - If the block is full, `buf` is C-contiguous and the block is one contiguous run in
+    ///      it, decompress the block straight into `buf` at `out_start` and skip the steps below.
+    ///    - Otherwise decompress the full block into `tmp_buf` (a scratch buffer from `context`,
+    ///      sized for one full block, reused across iterations).
+    ///    - Compute `active_start`: byte offset into `tmp_buf` of the active region's first
+    ///      element, using the block's row-major strides and `block_inner_offset`.
+    ///    - Copy the active sub-region from `tmp_buf` into `buf` with `NdCopier`, respecting
+    ///      both strides.
+    #[inline(always)]
+    fn read_data_uncached<'rd>(
+        &'rd self,
+        index: &Index<'_>,
+        context: &Context,
+        out: OutBuf<'_, 'rd>,
+    ) -> Result<()>
+    where
+        ET: ElementType,
+    {
+        let shape = self.shape();
+        let dtype = self.blocks.dtype();
+        check_out_buf(&out, shape, index, dtype.itemsize() as usize)?;
+        let out_shape = index.size();
+        debug_assert!(!out_shape.contains(&0));
+        let out = out.materialize(
+            context,
+            out_shape,
+            dtype,
+            self.spec.as_ref().read_layout_order(),
+        );
+        let is_contiguous = out.is_contiguous(out_shape, dtype);
+
+        let ndim = index.ndim();
+        let block_shape = self.block_shape();
+        assert!(shape.len() == ndim && block_shape.len() == ndim);
+
+        let mut b_range = dim_arr(ndim, |_| 0..0);
+        let mut is_single_block = true; // every dimension touches exactly one block.
+        let mut is_block_aligned = true; // the requested region starts and ends on block boundaries in every dimension.
+        for dim in 0..ndim {
+            let b = block_shape[dim] as u64;
+            let (i_start, i_end) = (index.start()[dim], index.end(dim));
+            let (b_begin, b_end) = (i_start / b, calc_block_end(i_start, i_end, b));
+            b_range[dim] = b_begin..b_end;
+            is_single_block &= b_begin + 1 == b_end;
+            is_block_aligned &= i_start.is_multiple_of(b) && i_end.is_multiple_of(b);
+        }
+
+        // Row-major-flattened 1D block index
+        let single_block_idx = is_single_block.then(|| {
+            (0..ndim).fold(0u64, |blk_idx, dim| {
+                let block_grid_len = shape[dim].div_ceil(block_shape[dim] as u64);
+                blk_idx * block_grid_len + b_range[dim].start
+            })
+        });
+
+        // Fast path for an aligned single-block read into a contiguous destination
+        if let Some(single_block_idx) = single_block_idx
+            && is_block_aligned
+            && is_contiguous
+        {
+            let nitems = out_shape.iter().product::<usize>();
+            let (out_buf, _out_strides) = out.data_mut();
+            let buf = &mut out_buf[..nitems * dtype.itemsize() as usize];
+            self.blocks.read_block(single_block_idx, buf, context)?;
+            return Ok(());
+        }
+
+        let read_fn = match self.shape().len() {
+            1 => read_data_slow::<Dim<1>>,
+            2 => read_data_slow::<Dim<2>>,
+            3 => read_data_slow::<Dim<3>>,
+            4 => read_data_slow::<Dim<4>>,
+            _ => read_data_slow::<DimDyn>,
+        };
+        read_fn(
+            &DynStorage {
+                shape: self.shape(),
+                dtype: self.blocks.dtype(),
+                block_shape: self.block_shape(),
+                read_block_fn: &|block_idx: u64, dst: &mut [u8]| {
+                    self.blocks.read_block(block_idx, dst, context)
+                },
+            },
+            index,
+            out,
+            context,
+            single_block_idx,
+        )?;
+
+        Ok(())
+    }
+}
+
+struct DynStorage<'a> {
+    shape: &'a [u64],
+    dtype: &'a Dtype,
+    block_shape: &'a [BlockSize],
+    read_block_fn: &'a dyn for<'b> Func<(u64, &'b mut [u8]), Output = Result<()>>,
+}
+#[inline(never)]
+fn read_data_slow<ActualD: Dimension>(
+    storage: &DynStorage<'_>,
+    index: &Index<'_>,
+    out: &mut StridedBuf<'_>,
+    context: &Context,
+    single_block_idx: Option<u64>,
+) -> Result<()> {
+    let shape = storage.shape;
+    let dtype = storage.dtype;
+    let block_shape = storage.block_shape;
+    let (buf, out_strides) = out.data_mut();
+    let ndim = index.ndim();
+    assert!(shape.len() == ndim && block_shape.len() == ndim);
+    let itemsize = dtype.itemsize() as usize;
+    let out_shape = ActualD::vec(ndim, |dim| index.size()[dim]);
+    let block_shape_u64 = ActualD::vec(ndim, |dim| block_shape[dim] as u64);
+    let block_strides = default_strides(&block_shape_u64, itemsize);
+    let copier = NdCopier::new(dtype);
+
+    // Pre-allocate a buffer large enough for a full block.
+    let full_buf_len =
+        block_shape_u64.as_ref().iter().copied().product::<u64>() as usize * itemsize;
+    let mut tmp_pool_buf = context.allocate_buf(full_buf_len, dtype.alignment());
+    let tmp_buf = &mut tmp_pool_buf.as_mut_slice()[..full_buf_len];
+
+    // Fast path for (unaligned) single-block read
+    if let Some(single_block_idx) = single_block_idx {
+        storage.read_block_fn.call((single_block_idx, tmp_buf))?;
+
+        // Byte offset into `tmp_buf` of the requested region's first element.
+        let active_start = (0..ndim)
+            .map(|dim| {
+                let inner_offset = index.start()[dim] % block_shape_u64[dim];
+                inner_offset as usize * block_strides[dim]
+            })
+            .sum::<usize>();
+        let src = unsafe { tmp_buf.get_unchecked(active_start..) };
+
+        unsafe {
+            copier.copy(
+                PtrNoalias::from_slice(src),
+                PtrMutNoalias::from_slice(buf),
+                out_shape.as_ref(),
+                block_strides.as_ref(),
+                out_strides,
+                dtype,
+            )
+        };
+        context.return_buf(tmp_pool_buf);
+        return Ok(());
+    }
+
+    // A block can be decoded straight into `buf` - skipping `tmp_buf` and the
+    // `NdCopier` scatter - when the destination is C-contiguous and the block is a single
+    // contiguous run
+    let read_into_out = {
+        let c_strides = default_strides(&out_shape, itemsize);
+        let out_buf_contiguous =
+            (0..ndim).all(|d| out_shape[d] == 1 || out_strides[d] == c_strides[d]);
+        let lead_dim = (0..ndim).find(|&d| block_shape[d] > 1);
+        let inner_full_width =
+            lead_dim.is_none_or(|k| (k + 1..ndim).all(|d| out_shape[d] == block_shape[d] as usize));
+        out_buf_contiguous && inner_full_width
+    };
+
+    // Block-space begin/end for NdIter.
+    let block_begin = ActualD::vec(ndim, |dim| index.start()[dim] / block_shape_u64[dim]);
+    let block_end = ActualD::vec(ndim, |dim| {
+        calc_block_end(index.start()[dim], index.end(dim), block_shape_u64[dim])
+    });
+    let block_grid_shape = ActualD::vec(ndim, |dim| shape[dim].div_ceil(block_shape[dim] as u64));
+
+    let block_iter = NdIter::builder_with_begin(block_begin, block_end)
+        .with_logical_global_index_ext(block_grid_shape.as_ref())
+        .with_block_offset_size_ext(
+            &ActualD::vec(ndim, |dim| index.start()[dim]),
+            &ActualD::vec(ndim, |dim| index.end(dim)),
+            block_shape_u64.clone(),
+        )
+        .build();
+    for (block_idx, (block_global_id, (block_inner_offset, block_size))) in block_iter {
+        // Map the active region's start to its position in the output array.
+        let out_start = (0..ndim)
+            .map(|dim| {
+                let full_idx = block_idx[dim] * block_shape_u64[dim] + block_inner_offset[dim];
+                let out_idx = full_idx - index.start()[dim];
+                out_idx as usize * out_strides[dim]
+            })
+            .sum::<usize>();
+
+        let direct = read_into_out && (0..ndim).all(|d| block_size[d] == block_shape_u64[d]);
+        let read_dst = if direct {
+            &mut buf[out_start..out_start + full_buf_len]
+        } else {
+            &mut tmp_buf[..]
+        };
+
+        storage.read_block_fn.call((block_global_id, read_dst))?;
+
+        if !direct {
+            let active_start = (0..ndim)
+                .map(|dim| block_inner_offset[dim] as usize * block_strides[dim])
+                .sum::<usize>();
+            let src = unsafe { tmp_buf.get_unchecked(active_start..) };
+            let dst = unsafe { buf.get_unchecked_mut(out_start..) };
+
+            unsafe {
+                copier.copy(
+                    PtrNoalias::from_slice(src),
+                    PtrMutNoalias::from_slice(dst),
+                    ActualD::vec(ndim, |dim| block_size[dim] as usize).as_ref(),
+                    block_strides.as_ref(),
+                    out_strides,
+                    dtype,
+                )
+            };
+        }
+    }
+    context.return_buf(tmp_pool_buf);
+
+    Ok(())
+}
+
+impl<S> BlockTable<S>
+where
+    S: BlockTableStorage,
+{
+    /// Compressed bytes of block `block_idx`
+    #[inline]
+    pub(crate) fn block_bytes(&self, block_idx: u64) -> Result<&[u8]> {
+        let (offset, len) = self.block_location(block_idx);
+        let offset = usize::try_from(offset).ok();
+        let bytes =
+            offset.and_then(|offset| self.block_data.as_ref().get(offset..)?.get(..len as usize));
+        bytes.ok_or_else(|| {
+            error!(
+                InvalidArchive,
+                "Block {block_idx} is out of the data bounds"
+            )
+        })
+    }
+
+    /// Decompress one block into `buf`.
+    ///
+    /// # Arguments
+    ///
+    /// - `block_idx` - zero-based block index in `0..(nitems / block_size)`.
+    ///   **Panics** if out of range.
+    /// - `buf` - destination buffer. Must be exactly `block_size * dtype.itemsize()` bytes.
+    /// - `context` - context carrying reusable buffers and decoder state.
+    ///
+    /// # Errors
+    ///
+    /// Returns `InvalidBufferSize` if `buf` has the wrong length, and `InvalidArchive` if the
+    /// block lies outside `block_data`. Propagates any codec error.
+    #[inline]
+    pub(crate) fn read_block(
+        &self,
+        block_idx: u64,
+        buf: &mut [u8],
+        context: &Context,
+    ) -> Result<()> {
+        let b_size_bytes = self.block_size as usize * self.dtype().itemsize() as usize;
+        ensure!(
+            buf.len() == b_size_bytes,
+            InvalidBufferSize,
+            "Buffer size does not match block size: got {}, expected {b_size_bytes}",
+            buf.len()
+        );
+
+        let block_data = self.block_bytes(block_idx)?;
+        let decoder = context.decoder(&self.codec_params, &self.dtype);
+        decoder.decode(block_data, buf)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::single_range_in_vec_init)]
+mod tests {
+    use std::collections::HashSet;
+    use std::ops::Range;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::codec::CodecParams;
+    use crate::context::tests::context_read_cache_len;
+    use crate::scalar::bool8;
+    use crate::storage::cache_id::{ArrayCacheId, ArrayCacheIdSet};
+    use crate::storage::compact::tests::build_from_items;
+    use crate::storage::compact::{BlockLocation, BlockTable, View};
+    use crate::storage::{
+        ArraySpec, CompactParams, Index, OutBuf, StorageExt, StridedBuf, split_ranges,
+    };
+    use crate::util::DimArray;
+    use crate::{Array, Context, Storage, StorageBase};
+
+    /// Read `index` from a compact `i32` array both into a plain contiguous buffer and into a
+    /// *strided* destination whose inner spacing is doubled (a one-element gap between consecutive
+    /// slots, propagated outward). Assert the strided slots match the contiguous read exactly and
+    /// that the gap elements are left untouched - i.e. `read_data` scatters straight into the
+    /// caller's byte-strides instead of staging through a contiguous scratch and scattering at the
+    /// end.
+    fn check_strided_matches_contiguous(
+        shape: &[usize],
+        block_shape: &[u32],
+        index: &[Range<u64>],
+    ) {
+        let n: usize = shape.iter().product();
+        let nd = ndarray::ArrayD::from_shape_vec(
+            shape.to_vec(),
+            (0..n as i32).map(|x| x * 7 - 11).collect(),
+        )
+        .unwrap();
+        let params = CompactParams::new().block_shape(block_shape).unwrap();
+        let za = Array::compact_ndarray_with(&nd, params).unwrap();
+        let ctx = Context::new_for_array(&za).unwrap();
+        let storage = za.into_storage();
+
+        let ndim = index.len();
+        let out_shape = index
+            .iter()
+            .map(|r| (r.end - r.start) as usize)
+            .collect::<Vec<_>>();
+        let nitems: usize = out_shape.iter().product();
+
+        // Reference: a plain contiguous read.
+        let mut expected = vec![0i32; nitems.max(1)];
+        {
+            let bytes = unsafe {
+                std::slice::from_raw_parts_mut(expected.as_mut_ptr().cast::<u8>(), nitems * 4)
+            };
+            let c = crate::util::default_strides_slice(&out_shape, 4);
+            let mut out = unsafe { StridedBuf::from_slice_mut(bytes, c) };
+            let (start, size) = split_ranges(index);
+            storage
+                .read_data_push(&Index::new(&start, &size).unwrap(), &ctx, &mut out)
+                .unwrap();
+        }
+
+        // Strided destination: element strides with a doubled inner spacing so every other element
+        // is an untouched gap. Backed by a `Vec<i32>` for 4-alignment.
+        let mut el_strides = vec![0usize; ndim];
+        if ndim > 0 {
+            el_strides[ndim - 1] = 2;
+            for d in (0..ndim - 1).rev() {
+                el_strides[d] = el_strides[d + 1] * out_shape[d + 1];
+            }
+        }
+        let span = (0..ndim)
+            .map(|d| out_shape[d].saturating_sub(1) * el_strides[d])
+            .sum::<usize>()
+            + 1;
+        const SENTINEL: i32 = i32::MIN;
+        let mut backing = vec![SENTINEL; span.max(1)];
+        let byte_strides = el_strides.iter().map(|&s| s * 4).collect::<Vec<_>>();
+        {
+            let bytes = unsafe {
+                std::slice::from_raw_parts_mut(backing.as_mut_ptr().cast::<u8>(), backing.len() * 4)
+            };
+            let mut out = unsafe {
+                StridedBuf::from_slice_mut(bytes, DimArray::from_slice(&byte_strides).unwrap())
+            };
+            let (start, size) = split_ranges(index);
+            storage
+                .read_data_push(&Index::new(&start, &size).unwrap(), &ctx, &mut out)
+                .unwrap();
+        }
+
+        // Compare every logical output element to its strided slot, tracking which backing
+        // elements are slots so the rest can be asserted untouched.
+        let mut is_slot = vec![false; backing.len()];
+        let mut coord = vec![0usize; ndim];
+        for (flat, &want) in expected[..nitems].iter().enumerate() {
+            let mut rem = flat;
+            for d in (0..ndim).rev() {
+                coord[d] = rem % out_shape[d];
+                rem /= out_shape[d];
+            }
+            let slot = (0..ndim).map(|d| coord[d] * el_strides[d]).sum::<usize>();
+            assert_eq!(backing[slot], want, "coord {coord:?}");
+            is_slot[slot] = true;
+        }
+        for (i, &v) in backing.iter().enumerate() {
+            if !is_slot[i] {
+                assert_eq!(v, SENTINEL, "gap at element {i} was overwritten");
+            }
+        }
+    }
+
+    #[test]
+    fn read_into_strided_output_multi_block() {
+        // A full read spanning many blocks -> the general (multi-block) path scatters each block
+        // into the strided destination at its own `out_start`.
+        check_strided_matches_contiguous(&[6, 8], &[3, 2], &[0..6, 0..8]);
+    }
+
+    #[test]
+    fn read_into_strided_output_unaligned_single_block() {
+        // A sub-region inside a single block -> the single-block slow branch scatters once.
+        check_strided_matches_contiguous(&[4, 4], &[4, 4], &[1..3, 1..3]);
+    }
+
+    #[test]
+    fn read_into_strided_output_aligned_single_block() {
+        // An aligned single block whose destination is strided: the direct `read_block` fast path
+        // (which needs a contiguous buffer) is skipped and the slow branch scatters instead.
+        check_strided_matches_contiguous(&[4, 4], &[2, 2], &[0..2, 0..2]);
+    }
+
+    #[test]
+    fn read_into_strided_output_3d_multi_block() {
+        check_strided_matches_contiguous(&[4, 4, 4], &[2, 2, 2], &[0..4, 0..4, 0..4]);
+    }
+
+    /// Read `index` from a compact `i32` array into a plain *contiguous* destination and compare to
+    /// the source values over that range. This drives `read_data_slow`'s direct-into-`buf` path
+    /// (for full blocks spanning the full output width in the inner dims) and its `tmp_buf` +
+    /// `NdCopier` fallback (for clipped/boundary blocks) - the result must be identical either way.
+    fn check_contiguous_read(shape: &[usize], block_shape: &[u32], index: &[Range<u64>]) {
+        let n: usize = shape.iter().product();
+        let nd = ndarray::ArrayD::from_shape_vec(
+            shape.to_vec(),
+            (0..n as i32).map(|x| x * 13 - 7).collect(),
+        )
+        .unwrap();
+        let params = CompactParams::new().block_shape(block_shape).unwrap();
+        let za = Array::compact_ndarray_with(&nd, params).unwrap();
+        let ctx = Context::new_for_array(&za).unwrap();
+        let storage = za.into_storage();
+
+        let ndim = index.len();
+        let out_shape = index
+            .iter()
+            .map(|r| (r.end - r.start) as usize)
+            .collect::<Vec<_>>();
+        let nitems: usize = out_shape.iter().product();
+
+        let mut got = vec![0i32; nitems.max(1)];
+        {
+            let bytes = unsafe {
+                std::slice::from_raw_parts_mut(got.as_mut_ptr().cast::<u8>(), nitems * 4)
+            };
+            let c = crate::util::default_strides_slice(&out_shape, 4);
+            let mut out = unsafe { StridedBuf::from_slice_mut(bytes, c) };
+            let (start, size) = split_ranges(index);
+            storage
+                .read_data_push(&Index::new(&start, &size).unwrap(), &ctx, &mut out)
+                .unwrap();
+        }
+
+        // Expected: the source values over `index`, in row-major order.
+        let mut coord = vec![0usize; ndim];
+        for (flat, &g) in got[..nitems].iter().enumerate() {
+            let mut rem = flat;
+            for d in (0..ndim).rev() {
+                coord[d] = rem % out_shape[d];
+                rem /= out_shape[d];
+            }
+            let nd_idx = (0..ndim)
+                .map(|d| coord[d] + index[d].start as usize)
+                .collect::<Vec<_>>();
+            assert_eq!(g, nd[ndarray::IxDyn(&nd_idx)], "coord {coord:?}");
+        }
+    }
+
+    #[test]
+    fn contiguous_read_multi_block_dim0_full_inner() {
+        // Blocks stack only along dim 0 and each spans the full inner width -> every block is read
+        // straight into `buf` (the direct path), no scratch/copy.
+        check_contiguous_read(&[8, 4], &[2, 4], &[0..8, 0..4]);
+    }
+
+    #[test]
+    fn contiguous_read_clipped_dim0_boundaries() {
+        // `index[0]` is not block-aligned, so the first/last dim-0 blocks are clipped (partial) and
+        // must use the `tmp_buf` fallback, while the full interior blocks are read directly. Mixed.
+        check_contiguous_read(&[8, 4], &[2, 4], &[1..7, 0..4]);
+    }
+
+    #[test]
+    fn contiguous_read_multi_inner_blocks_uses_tmp() {
+        // The output is several blocks wide in the inner dim, so no block spans the full inner
+        // width -> the direct path is disabled entirely and every block goes through `tmp_buf`.
+        check_contiguous_read(&[4, 8], &[4, 2], &[0..4, 0..8]);
+    }
+
+    #[test]
+    fn contiguous_read_unaligned_inner_dim_uses_tmp() {
+        // The output is exactly one block wide in the inner dim (`out_shape[1] == block_shape[1]`),
+        // yet `index[1]` is block-*unaligned*, so the inner dim is split across two clipped blocks.
+        // The per-block full check (all dims, not just the leading one) must reject them and fall
+        // back to `tmp_buf`; a leading-dim-only check would corrupt here.
+        check_contiguous_read(&[4, 8], &[4, 4], &[0..4, 1..5]);
+    }
+
+    #[test]
+    fn contiguous_read_3d_full_blocks_direct() {
+        // 3D: dim 0 stacks full blocks, inner dims span the full output width -> direct path.
+        check_contiguous_read(&[4, 3, 2], &[2, 3, 2], &[0..4, 0..3, 0..2]);
+    }
+
+    #[test]
+    fn contiguous_read_leading_size1_dim_direct() {
+        // A leading dim of extent 1 (block extent 1 there too): the first dim with block extent > 1
+        // is dim 1, so dim 0 is ignored and dim 1 becomes the stacking dim. Each full block is a
+        // contiguous run -> the direct path applies even though `out_shape[0] != ...` for dim 0.
+        check_contiguous_read(&[1, 8, 4], &[1, 2, 4], &[0..1, 0..8, 0..4]);
+    }
+
+    #[test]
+    fn contiguous_read_inner_size1_wider_output_uses_tmp() {
+        // A block that is extent-1 in an *inner* dim whose output is wider (`block_shape[1] == 1`
+        // but `out_shape[1] == 3`) is NOT a contiguous run - blindly ignoring the size-1 dim would
+        // corrupt. The inner-full-width gate rejects it, so every block uses `tmp_buf`.
+        check_contiguous_read(&[8, 3, 4], &[2, 1, 4], &[0..8, 0..3, 0..4]);
+    }
+
+    #[test]
+    fn read_into_c_contiguous_strided_ignoring_size1_dim() {
+        // A strided destination whose only non-C-contiguous stride is on a length-1 dim (dim 0)
+        // still counts as contiguous - that stride never steps - so the direct-into-`buf` path
+        // applies. Result must match a plain read.
+
+        let nd = ndarray::ArrayD::from_shape_vec(
+            vec![1usize, 8, 4],
+            (0..32i32).map(|x| x * 3 - 5).collect(),
+        )
+        .unwrap();
+        let params = CompactParams::new().block_shape(&[1, 2, 4]).unwrap();
+        let za = Array::compact_ndarray_with(&nd, params).unwrap();
+        let ctx = Context::new_for_array(&za).unwrap();
+        let storage = za.into_storage();
+
+        // C-order byte strides for [1, 8, 4] i32 are [128, 16, 4]; give dim 0 (length 1) a bogus
+        // large stride that must be ignored. The footprint is unaffected (dim 0 has one element).
+        let byte_strides = [4000usize, 16, 4];
+        let mut backing = vec![i32::MIN; 32];
+        {
+            let bytes = unsafe {
+                std::slice::from_raw_parts_mut(backing.as_mut_ptr().cast::<u8>(), 32 * 4)
+            };
+            let mut out = unsafe {
+                StridedBuf::from_slice_mut(bytes, DimArray::from_slice(&byte_strides).unwrap())
+            };
+            storage
+                .read_data_push(&Index::new(&[0, 0, 0], &[1, 8, 4]).unwrap(), &ctx, &mut out)
+                .unwrap();
+        }
+        let expected: Vec<i32> = (0..32).map(|x| x * 3 - 5).collect();
+        assert_eq!(backing, expected);
+    }
+
+    #[test]
+    fn single_block_read_into_misaligned_contiguous_buf() {
+        // Block decoding is byte-level, so a packed destination that is *not* aligned to the dtype
+        // still takes the direct `read_block` fast path. Miri checks the accesses.
+
+        let nd =
+            ndarray::ArrayD::from_shape_vec(vec![2usize, 3], (0..6i32).map(|x| x + 1).collect())
+                .unwrap();
+        // Single block covering the whole array.
+        let params = CompactParams::new().block_shape(&[2, 3]).unwrap();
+        let za = Array::compact_ndarray_with(&nd, params).unwrap();
+        let ctx = Context::new_for_array(&za).unwrap();
+        let storage = za.into_storage();
+
+        // Byte buffer whose window starts one byte past a 4-aligned address.
+        let mut backing = [0u8; 6 * 4 + 4];
+        let off = backing.as_ptr().align_offset(4) + 1;
+        {
+            let bytes = &mut backing[off..off + 6 * 4];
+            let mut out = unsafe {
+                StridedBuf::from_slice_mut(bytes, DimArray::from_slice(&[12, 4]).unwrap())
+            };
+            storage
+                .read_data_push(&Index::new(&[0, 0], &[2, 3]).unwrap(), &ctx, &mut out)
+                .unwrap();
+        }
+        let got = (0..6)
+            .map(|i| unsafe {
+                backing
+                    .as_ptr()
+                    .add(off + i * 4)
+                    .cast::<i32>()
+                    .read_unaligned()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(got, [1, 2, 3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn aligned_single_block_c_contiguous_strided_ok() {
+        // An aligned single block with a *strided* destination whose strides happen to be exactly
+        // C-contiguous. `read_data` routes it to `read_data_slow` (strided); the direct-into-`buf`
+        // path is nd-loop-only, so this takes the single-block `tmp_buf` + scatter path. The
+        // backing buffer has trailing slack that must be left untouched.
+
+        let nd =
+            ndarray::ArrayD::from_shape_vec(vec![2usize, 3], (0..6i32).map(|x| x + 1).collect())
+                .unwrap();
+        // Single block covering the whole array.
+        let params = CompactParams::new().block_shape(&[2, 3]).unwrap();
+        let za = Array::compact_ndarray_with(&nd, params).unwrap();
+        let ctx = Context::new_for_array(&za).unwrap();
+        let storage = za.into_storage();
+
+        // C-contiguous byte strides for [2, 3] i32: [3*4, 4] = [12, 4]. Backing has trailing slack.
+        const SENTINEL: i32 = i32::MIN;
+        let mut backing = vec![SENTINEL; 6 + 2];
+        let byte_strides = [12usize, 4];
+        {
+            let bytes = unsafe {
+                std::slice::from_raw_parts_mut(backing.as_mut_ptr().cast::<u8>(), backing.len() * 4)
+            };
+            let mut out = unsafe {
+                StridedBuf::from_slice_mut(bytes, DimArray::from_slice(&byte_strides).unwrap())
+            };
+            storage
+                .read_data_push(&Index::new(&[0, 0], &[2, 3]).unwrap(), &ctx, &mut out)
+                .unwrap();
+        }
+        assert_eq!(&backing[..6], &[1, 2, 3, 4, 5, 6]);
+        assert_eq!(&backing[6..], &[SENTINEL, SENTINEL], "wrote past the block");
+    }
+
+    fn read_i32s(buf: &StridedBuf<'_>, len: usize) -> Vec<i32> {
+        let stride = buf.strides()[0];
+        (0..len)
+            .map(|i| unsafe {
+                buf.data_ptr()
+                    .add(i * stride)
+                    .cast::<i32>()
+                    .read_unaligned()
+            })
+            .collect()
+    }
+
+    /// A compact `0..64` i32 array with blocks of 8.
+    fn arange64() -> Array<crate::storage::Compact<i32>> {
+        let nd = ndarray::Array1::from_iter(0..64i32);
+        let params = CompactParams::new().block_shape(&[8]).unwrap();
+        Array::compact_ndarray_with(&nd, params).unwrap()
+    }
+
+    #[test]
+    fn read_cache_reuses_repeated_pull_reads() {
+        let index = Index::new(&[4], &[16]).unwrap();
+        let za = arange64();
+        let ctx = Context::new_for_array(&za).unwrap();
+        // `x` is reached twice from `x + x`, so it is cached.
+        let xx = za.view() + za.view();
+        let storage = za.storage();
+
+        {
+            let _scope = ctx.cache_scope(&xx.storage().spec().dynamic().arrays_to_cache);
+            let a = storage.read_data_pull(&index, &ctx).unwrap();
+            let b = storage.read_data_pull(&index, &ctx).unwrap();
+            assert_eq!(
+                a.data_ptr(),
+                b.data_ptr(),
+                "the second read should hit the cache"
+            );
+
+            // Reading another region evicts the entry, but must leave the live views intact.
+            let c = storage
+                .read_data_pull(&Index::new(&[20], &[16]).unwrap(), &ctx)
+                .unwrap();
+            assert_eq!(read_i32s(&a, 16), (4..20).collect::<Vec<_>>());
+            assert_eq!(read_i32s(&b, 16), (4..20).collect::<Vec<_>>());
+            assert_eq!(read_i32s(&c, 16), (20..36).collect::<Vec<_>>());
+        }
+
+        // Outside of a top level read nothing is cached.
+        let a = storage.read_data_pull(&index, &ctx).unwrap();
+        let b = storage.read_data_pull(&index, &ctx).unwrap();
+        assert_ne!(a.data_ptr(), b.data_ptr());
+    }
+
+    #[test]
+    fn read_cache_different_regions_of_same_array() {
+        let za = arange64();
+        let sum = (za.view().slice((0..32,)) + za.view().slice((32..64,)))
+            .to_ndarray::<ndarray::Ix1>()
+            .unwrap();
+        let expected = ndarray::Array1::from_iter((0..32).map(|i| i + (i + 32)));
+        assert_eq!(sum.as_slice().unwrap(), expected.as_slice().unwrap());
+    }
+
+    #[test]
+    fn arrays_to_cache_are_reachable_more_than_once() {
+        type Ids = HashSet<ArrayCacheId>;
+        // The arrays to cache potentially and the arrays to cache.
+        let ids = |spec: ArraySpec<'_>| -> (Ids, Ids) {
+            let dynamic = spec.dynamic();
+            let set = |s: &Option<Arc<ArrayCacheIdSet>>| s.iter().flat_map(|s| s.iter()).collect();
+            (
+                set(&dynamic.arrays_to_cache_potentially),
+                set(&dynamic.arrays_to_cache),
+            )
+        };
+        // The id of an op: the one id it reaches that its inputs do not.
+        let own_id = |spec: ArraySpec<'_>, inputs: &Ids| {
+            let own = ids(spec).0.difference(inputs).copied().collect::<Vec<_>>();
+            assert_eq!(own.len(), 1);
+            own[0]
+        };
+        let (x, y) = (arange64(), arange64());
+        let (x_id, y_id) = (x.storage().0.cache_id, y.storage().0.cache_id);
+        let none = Ids::new();
+
+        assert_eq!(ids(x.storage().spec()), (Ids::from([x_id]), none.clone()));
+        let xy = x.view() + y.view();
+        let xy_id = own_id(xy.storage().spec(), &Ids::from([x_id, y_id]));
+        let xy_ids = Ids::from([x_id, y_id, xy_id]);
+        assert_eq!(ids(xy.storage().spec()), (xy_ids.clone(), none.clone()));
+        let xx = x.view() + x.view();
+        let xx_id = own_id(xx.storage().spec(), &Ids::from([x_id]));
+        assert_eq!(
+            ids(xx.storage().spec()),
+            (Ids::from([x_id, xx_id]), Ids::from([x_id]))
+        );
+        // A repeated op is cached, as are the storages it reaches.
+        let sq = xy.view() * xy.view();
+        let sq_id = own_id(sq.storage().spec(), &xy_ids);
+        let mut sq_ids = xy_ids.clone();
+        sq_ids.insert(sq_id);
+        assert_eq!(ids(sq.storage().spec()), (sq_ids, xy_ids.clone()));
+
+        // Broadcasts and dims inserted in front keep the ids, as they read their input at the
+        // region other such paths read it at.
+        let bcast = xy.view().insert_dim([0, 1]).broadcast(&[2, 3, 64]);
+        assert_eq!(ids(bcast.storage().spec()), (xy_ids.clone(), none.clone()));
+        // Other shape ops read their input at other regions: they clear the ids, and cache the
+        // arrays their input reaches more than once in a scope of their own.
+        let sliced = xx.view().slice((0..8,));
+        assert_eq!(ids(sliced.storage().spec()), (none.clone(), none.clone()));
+        let inserted = xx.view().insert_dim(1);
+        assert_eq!(ids(inserted.storage().spec()), (none.clone(), none.clone()));
+        // `x` is reached twice, but each time in a scope of its own.
+        let outer = inserted.view() + x.view().insert_dim(1);
+        let outer_id = own_id(outer.storage().spec(), &none);
+        assert_eq!(
+            ids(outer.storage().spec()),
+            (Ids::from([outer_id]), none.clone())
+        );
+
+        // Reductions too, but they keep their own id.
+        let sum = xx.view().sum(0);
+        let sum_id = own_id(sum.storage().spec(), &none);
+        assert_eq!(
+            ids(sum.storage().spec()),
+            (Ids::from([sum_id]), none.clone())
+        );
+
+        // A stack reads its inputs at the same region, a concatenation at different ones.
+        let stacked = crate::ops::stack([x.view(), y.view(), x.view()], 0);
+        assert_eq!(ids(stacked.storage().spec()), (none.clone(), none.clone()));
+        let cat = crate::ops::concatenate([x.view(), y.view(), x.view()], 0);
+        assert_eq!(ids(cat.storage().spec()), (none.clone(), none.clone()));
+        let cat = crate::ops::concatenate((xx.view(), y.view()), 0);
+        assert_eq!(ids(cat.storage().spec()), (none.clone(), none));
+    }
+
+    #[test]
+    fn read_cache_reuses_repeated_op_reads() {
+        let index = Index::new(&[4], &[16]).unwrap();
+        let (x, y) = (arange64(), arange64());
+        let xy = x.view() + y.view();
+        let sq = xy.view() * xy.view();
+        let ctx = Context::new_for_array(&x).unwrap();
+        {
+            let _scope = ctx.cache_scope(&sq.storage().spec().dynamic().arrays_to_cache);
+            let a = xy.storage().read_data_pull(&index, &ctx).unwrap();
+            let b = xy.storage().read_data_pull(&index, &ctx).unwrap();
+            assert_eq!(a.data_ptr(), b.data_ptr());
+            assert_eq!(
+                read_i32s(&b, 16),
+                (4..20).map(|i| 2 * i).collect::<Vec<_>>()
+            );
+            // `x` and `y` are reached twice too, through `xy`.
+            assert_eq!(context_read_cache_len(&ctx), 3);
+        }
+        assert_eq!(context_read_cache_len(&ctx), 0);
+    }
+
+    #[test]
+    fn reduction_reads_do_not_evict_other_entries() {
+        let index = Index::new(&[4], &[16]).unwrap();
+        let x = arange64();
+        let max = x.view().max(0);
+        // `x` is reached twice, but not from the reduction.
+        let expr = (x.view() + max.view().insert_dim(0).broadcast(&[64])) * x.view();
+        let ctx = Context::new_for_array(&x).unwrap();
+        {
+            let _scope = ctx.cache_scope(&expr.storage().spec().dynamic().arrays_to_cache);
+            let a = x.storage().read_data_pull(&index, &ctx).unwrap();
+            max.storage()
+                .read_data_pull(&Index::new(&[], &[]).unwrap(), &ctx)
+                .unwrap();
+            let b = x.storage().read_data_pull(&index, &ctx).unwrap();
+            assert_eq!(a.data_ptr(), b.data_ptr());
+        }
+        let expected = (0..64).map(|i| (i + 63) * i).collect::<Vec<_>>();
+        assert_eq!(
+            expr.to_ndarray::<ndarray::Ix1>().unwrap().to_vec(),
+            expected
+        );
+    }
+
+    #[test]
+    fn reduction_drops_its_entries() {
+        let x = arange64();
+        let max = (x.view() * x.view()).max(0);
+        let ctx = Context::new_for_array(&x).unwrap();
+        {
+            let _scope = ctx.cache_scope(&max.storage().spec().dynamic().arrays_to_cache);
+            let max = max
+                .storage()
+                .read_data_pull(&Index::new(&[], &[]).unwrap(), &ctx)
+                .unwrap();
+            assert_eq!(
+                unsafe { max.data_ptr().cast::<i32>().read_unaligned() },
+                63 * 63
+            );
+            // The reads of `x` within the reduction were cached, but are dropped after it.
+            assert_eq!(context_read_cache_len(&ctx), 0);
+        }
+    }
+
+    #[test]
+    fn shape_op_reads_do_not_evict_other_entries() {
+        let index = Index::new(&[4], &[16]).unwrap();
+        let x = arange64();
+        // `x` is reached twice outside of the flip, which reads it at another region.
+        let flipped = x.view().flip(0);
+        let expr = (x.view() + flipped.view()) * x.view();
+        let ctx = Context::new_for_array(&x).unwrap();
+        {
+            let _scope = ctx.cache_scope(&expr.storage().spec().dynamic().arrays_to_cache);
+            let a = x.storage().read_data_pull(&index, &ctx).unwrap();
+            let f = flipped.storage().read_data_pull(&index, &ctx).unwrap();
+            assert_eq!(read_i32s(&f, 16), (44..60).rev().collect::<Vec<_>>());
+            let b = x.storage().read_data_pull(&index, &ctx).unwrap();
+            assert_eq!(a.data_ptr(), b.data_ptr());
+        }
+        let expected = (0..64).map(|i| (i + 63 - i) * i).collect::<Vec<_>>();
+        assert_eq!(
+            expr.to_ndarray::<ndarray::Ix1>().unwrap().to_vec(),
+            expected
+        );
+    }
+
+    #[test]
+    fn nested_top_level_read_restores_the_cache() {
+        let index = Index::new(&[4], &[16]).unwrap();
+        let x = arange64();
+        let xx = x.view() + x.view();
+        let ctx = Context::new_for_array(&x).unwrap();
+        let scope = ctx.cache_scope(&xx.storage().spec().dynamic().arrays_to_cache);
+        let a = x.storage().read_data_pull(&index, &ctx).unwrap();
+        // The nested read caches `x` at another region, replacing the entry until it ends.
+        let sq = x.view() * x.view();
+        let mut nested = [0i32; 16];
+        let bytes = unsafe { std::slice::from_raw_parts_mut(nested.as_mut_ptr().cast::<u8>(), 64) };
+        sq.to_buf_slice(&[20..36], bytes, Some(&ctx)).unwrap();
+        assert_eq!(nested.to_vec(), (20..36).map(|i| i * i).collect::<Vec<_>>());
+        let b = x.storage().read_data_pull(&index, &ctx).unwrap();
+        assert_eq!(a.data_ptr(), b.data_ptr());
+        assert_eq!(context_read_cache_len(&ctx), 1);
+        drop(scope);
+        assert_eq!(context_read_cache_len(&ctx), 0);
+    }
+
+    #[test]
+    fn cache_scope_is_isolated() {
+        let x = arange64();
+        let xx = x.view() + x.view();
+        let to_cache = &xx.storage().spec().dynamic().arrays_to_cache;
+        let ctx = Context::new_for_array(&x).unwrap();
+        let _scope = ctx.cache_scope(to_cache);
+        let read = || {
+            x.storage()
+                .read_data_pull(&Index::new(&[4], &[16]).unwrap(), &ctx)
+                .unwrap()
+        };
+        let a = read();
+        for inner_to_cache in [to_cache, &None] {
+            // A scope does not see the entries of the enclosing one, whether it caches or not.
+            let inner = ctx.cache_scope(inner_to_cache);
+            assert_ne!(read().data_ptr(), a.data_ptr());
+            drop(inner);
+            // They are restored when it ends.
+            assert_eq!(read().data_ptr(), a.data_ptr());
+        }
+    }
+
+    #[test]
+    fn read_cache_shares_views_of_cached_reads() {
+        let index = Index::new(&[4], &[16]).unwrap();
+        let x = arange64();
+        let ctx = Context::new_for_array(&x).unwrap();
+        // A storage whose read passes the read of `x` through, as a shape op would.
+        let pass_id = ArrayCacheId::new();
+        let mut ids = ArrayCacheIdSet::default();
+        ids.insert(x.storage().0.cache_id);
+        ids.insert(pass_id);
+        let _scope = ctx.cache_scope(&Some(Arc::new(ids)));
+        let a = x.storage().read_data_pull(&index, &ctx).unwrap();
+        let mut b = None;
+        ctx.read_cached(pass_id, &index, x.dtype(), OutBuf::pull(&mut b), |out| {
+            x.storage().read_data(&index, &ctx, out)
+        })
+        .unwrap();
+        let b = b.unwrap();
+        // The read of `x` is a view of its cached buffer, which is cached for the storage too.
+        assert_eq!(b.data_ptr(), a.data_ptr());
+        assert_eq!(context_read_cache_len(&ctx), 2);
+    }
+
+    /// A reduction of `0..64` to its max, counting the calls of its reduce function in `calls`,
+    /// and the number of calls a read of it makes.
+    fn counted_max(
+        calls: &'static AtomicUsize,
+    ) -> (Array<impl Storage<Item = i32> + use<>>, usize) {
+        let max = arange64().reduce_unordered(0, |a: i32, b: i32| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            a.max(b)
+        });
+        calls.store(0, Ordering::Relaxed);
+        assert_eq!(max.to_ndarray::<ndarray::Ix0>().unwrap()[()], 63);
+        let per_read = calls.swap(0, Ordering::Relaxed);
+        assert!(per_read > 0);
+        (max, per_read)
+    }
+
+    /// The max of each row of an 8x8 array, counting the calls of its reduce function in `calls`,
+    /// and the number of calls a read of it makes.
+    fn counted_row_max(
+        calls: &'static AtomicUsize,
+    ) -> (Array<impl Storage<Item = i32> + use<>>, usize) {
+        let nd = ndarray::Array2::from_shape_fn((8, 8), |(i, j)| (8 * i + j) as i32);
+        let params = CompactParams::new().block_shape(&[4, 4]).unwrap();
+        let x = Array::compact_ndarray_with(&nd, params).unwrap();
+        let max = x.reduce_unordered(1, |a: i32, b: i32| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            a.max(b)
+        });
+        calls.store(0, Ordering::Relaxed);
+        let expected = (0..8).map(|i| 8 * i + 7).collect::<Vec<_>>();
+        assert_eq!(max.to_ndarray::<ndarray::Ix1>().unwrap().to_vec(), expected);
+        let per_read = calls.swap(0, Ordering::Relaxed);
+        assert!(per_read > 0);
+        (max, per_read)
+    }
+
+    #[test]
+    fn read_cache_serves_push_reads() {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        let index = Index::new(&[2], &[4]).unwrap();
+        let (max, per_read) = counted_row_max(&CALLS);
+        let twice = max.view() + max.view();
+        let ctx = Context::new_for_array(&max).unwrap();
+        const SENTINEL: i32 = -1;
+        let mut backing = [SENTINEL; 16];
+        {
+            let _scope = ctx.cache_scope(&twice.storage().spec().dynamic().arrays_to_cache);
+            max.storage().read_data_pull(&index, &ctx).unwrap();
+            assert_eq!(CALLS.load(Ordering::Relaxed), per_read / 2);
+            // A push read of the cached region copies it into `out`, at the strides of `out`.
+            let mut out = unsafe {
+                StridedBuf::from_raw_parts_mut(backing.as_mut_ptr().cast(), &[4], &[8], 4)
+            };
+            max.storage()
+                .read_data_push(&index, &ctx, &mut out)
+                .unwrap();
+            assert_eq!(CALLS.load(Ordering::Relaxed), per_read / 2);
+            // A push read is not added to the cache: the entry is still the pull read.
+            assert_eq!(context_read_cache_len(&ctx), 1);
+        }
+        let expected = [23, SENTINEL, 31, SENTINEL, 39, SENTINEL, 47, SENTINEL];
+        assert_eq!(&backing[..8], &expected);
+        assert!(backing[8..].iter().all(|&v| v == SENTINEL));
+    }
+
+    #[test]
+    fn read_cache_checks_push_reads() {
+        let index = Index::new(&[4], &[16]).unwrap();
+        let x = arange64();
+        let xx = x.view() + x.view();
+        let ctx = Context::new_for_array(&x).unwrap();
+        let _scope = ctx.cache_scope(&xx.storage().spec().dynamic().arrays_to_cache);
+        x.storage().read_data_pull(&index, &ctx).unwrap();
+        // A push read of the cached region into a too small `out` fails, as an uncached one does.
+        let mut backing = [0i32; 16];
+        let mut out =
+            unsafe { StridedBuf::from_raw_parts_mut(backing.as_mut_ptr().cast(), &[8], &[4], 4) };
+        let res = x.storage().read_data_push(&index, &ctx, &mut out);
+        assert!(res.is_err());
+    }
+
+    #[test]
+    fn select_push_read_is_cached() {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        let (max, per_read) = counted_row_max(&CALLS);
+        let nd = ndarray::Array1::from_iter((0..8).map(|i| bool8::from(i % 2 == 0)));
+        let cond = Array::compact_ndarray(&nd).unwrap();
+        // `select` reads `y` in pull mode, then `x` in push mode into its output.
+        let expr = cond.select(max.view(), max.view());
+        let expected = (0..8).map(|i| 8 * i + 7).collect::<Vec<_>>();
+        assert_eq!(
+            expr.to_ndarray::<ndarray::Ix1>().unwrap().to_vec(),
+            expected
+        );
+        assert_eq!(CALLS.load(Ordering::Relaxed), per_read);
+    }
+
+    #[test]
+    fn broadcast_reads_are_cached() {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        let (max, per_read) = counted_max(&CALLS);
+        let x = arange64();
+        // Each operand broadcasts the max on its own, as Python broadcasting does.
+        let centered = || x.view() - max.view().insert_dim(0).broadcast(&[64]);
+        let expr = centered() * centered();
+        let expected = (0..64).map(|i| (i - 63) * (i - 63)).collect::<Vec<_>>();
+        assert_eq!(
+            expr.to_ndarray::<ndarray::Ix1>().unwrap().to_vec(),
+            expected
+        );
+        assert_eq!(CALLS.load(Ordering::Relaxed), per_read);
+    }
+
+    #[test]
+    fn shape_op_caches_repeats_of_its_input() {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        let (max, per_read) = counted_max(&CALLS);
+        let twice = max.view().insert_dim(0) + max.view().insert_dim(0);
+        // Inserting a dim at the end reads the input at another region, in a scope of its own.
+        let expr = twice.insert_dim(1);
+        assert!(expr.storage().spec().dynamic().arrays_to_cache.is_none());
+        assert_eq!(expr.to_ndarray::<ndarray::Ix2>().unwrap()[[0, 0]], 126);
+        assert_eq!(CALLS.load(Ordering::Relaxed), per_read);
+    }
+
+    #[test]
+    fn unit_length_concat_caches_repeats_of_its_inputs() {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        let (max, per_read) = counted_max(&CALLS);
+        // Every input has length 1, so each is read at the same region, as in a stack. The maps
+        // pull `max`, as a push read is not cached.
+        let expr = crate::ops::concatenate(
+            (
+                max.view().map(|x| x + 1).insert_dim(0),
+                max.view().map(|x| x * 2).insert_dim(0),
+            ),
+            0,
+        );
+        assert_eq!(
+            expr.to_ndarray::<ndarray::Ix1>().unwrap().to_vec(),
+            [64, 126]
+        );
+        assert_eq!(CALLS.load(Ordering::Relaxed), per_read);
+    }
+
+    /// Arrays reached through shape ops at different regions.
+    #[test]
+    fn read_cache_through_shape_ops() {
+        let nd = ndarray::Array2::from_shape_fn((8, 8), |(i, j)| (8 * i + j) as i32);
+        let params = CompactParams::new().block_shape(&[4, 4]).unwrap();
+        let x = Array::compact_ndarray_with(&nd, params).unwrap();
+        let t = || x.view().permute_dims(&[1, 0]);
+        let check = |a: ndarray::Array2<i32>, b: ndarray::Array2<i32>| assert_eq!(a, b);
+
+        check((x.view() + t()).to_ndarray().unwrap(), &nd + &nd.t());
+        check(
+            (x.view() + t() + x.view()).to_ndarray().unwrap(),
+            &nd + &nd.t() + &nd,
+        );
+        check(
+            ((x.view() + x.view()).permute_dims(&[1, 0]) + x.view())
+                .to_ndarray()
+                .unwrap(),
+            (&nd + &nd).t().to_owned() + &nd,
+        );
+        let s = |r: Range<u64>| x.view().slice((r, 0..8));
+        check(
+            (s(1..8) - s(0..7)).to_ndarray().unwrap(),
+            &nd.slice(ndarray::s![1.., ..]) - &nd.slice(ndarray::s![..7, ..]),
+        );
+        check(
+            crate::ops::concatenate((x.view() + t(), x.view() * x.view()), 0)
+                .to_ndarray()
+                .unwrap(),
+            ndarray::concatenate![ndarray::Axis(0), &nd + &nd.t(), &nd * &nd],
+        );
+        let stacked = crate::ops::stack((x.view() + t(), x.view() + x.view()), 0);
+        let expected = ndarray::stack![ndarray::Axis(0), &nd + &nd.t(), &nd + &nd];
+        assert_eq!(stacked.to_ndarray::<ndarray::Ix3>().unwrap(), expected);
+    }
+
+    #[test]
+    fn out_of_bounds_block_location_is_an_error() {
+        let table = build_from_items(&[0u8; 4], 4, &CodecParams::default());
+        let locs = [BlockLocation::new(0, u32::MAX)];
+        let (dtype, params) = (table.dtype.clone(), table.codec_params.clone());
+        let data = table.block_data.as_ref();
+        let bad = BlockTable::<View<'_>>::new(data, &locs, 1, 4, dtype, params);
+        let bad = bad.unwrap();
+        assert!(bad.block_bytes(0).is_err());
+        let mut buf = [0u8; 4];
+        assert!(bad.read_block(0, &mut buf, &Context::default()).is_err());
+    }
+
+    #[test]
+    fn buffer_too_small_returns_error() {
+        let items: Vec<u8> = (0..4).collect();
+        let s = build_from_items(&items, 4, &CodecParams::default());
+        let mut buf = vec![0u8; 3]; // one byte short
+        let context = Context::default();
+        assert!(s.read_block(0, &mut buf, &context).is_err());
+    }
+}

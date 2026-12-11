@@ -6,7 +6,7 @@ use std::ptr::NonNull;
 use ndarray::IxDyn;
 
 use crate::dtype::Dtyped;
-use crate::storage::block::BlockSize;
+use crate::storage::compact::BlockSize;
 use crate::storage::params::{ReadParams, ReadSize};
 use crate::storage::{Compact, CompactParams, Index, StorageExt};
 use crate::util::{AlignedBytes, DimArray};

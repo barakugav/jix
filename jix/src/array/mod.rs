@@ -429,9 +429,10 @@ pub(crate) mod tests {
     use super::Array;
     use crate::codec::CodecParams;
     use crate::dtype::Dtyped;
-    use crate::storage::block::{BlockSize, BlockTable};
+    use crate::storage::compact::tests::build_from_items;
+    use crate::storage::compact::{BlockSize, BlockTable};
     use crate::storage::{Compact, CompactBase, CompactParams};
-    use crate::util::{DimArray, arr_params, cast_slice};
+    use crate::util::{DimArray, arr_params};
     use crate::{CompactArray, Dimension, IntoDimension};
 
     // -----------------------------------------------------------------------
@@ -457,13 +458,9 @@ pub(crate) mod tests {
 
     pub(crate) fn make_block_table<T: Dtyped>(
         blocks: &[&[T]],
-    ) -> BlockTable<crate::storage::block::Owned> {
+    ) -> BlockTable<crate::storage::compact::Owned> {
         let block_len = blocks[0].len() as BlockSize;
-        let data: Vec<u8> = blocks
-            .iter()
-            .flat_map(|b| unsafe { cast_slice::<T, u8>(b) }.iter().copied())
-            .collect();
-        BlockTable::build_from_data(&data, T::DTYPE, block_len, &CodecParams::default()).unwrap()
+        build_from_items(&blocks.concat(), block_len, &CodecParams::default())
     }
 
     pub(crate) fn array<T>(

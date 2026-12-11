@@ -8,7 +8,7 @@ use crate::codec::{Codec, CodecParams, Filter, MAX_FILTERS};
 use crate::dtype::{DTYPE_NESTING_MAX, Dtype};
 use crate::error::{Error, Result, bail, ensure, error};
 use crate::storage::ArchiveValidation;
-use crate::storage::block::{
+use crate::storage::compact::{
     BlockLocation, BlockSize, BlockTable, BlockTableBuilder, BlockTableStorage, Mmap, MmapData,
     Owned,
 };
@@ -496,7 +496,8 @@ mod tests {
     use crate::codec::CodecParams;
     use crate::dtype::Dtyped;
     use crate::storage::ArchiveValidation;
-    use crate::storage::block::{BlockSize, BlockTable, Owned};
+    use crate::storage::compact::tests::build_from_items;
+    use crate::storage::compact::{BlockSize, BlockTable, Owned};
     use crate::util::cast_slice;
 
     /// Build a table from `items`, write it into `stream` and read it back.
@@ -505,13 +506,7 @@ mod tests {
         block_size: BlockSize,
         mut stream: impl Read + Write + Seek,
     ) -> BlockTable<Owned> {
-        let table = BlockTable::<Owned>::build_from_data(
-            unsafe { cast_slice::<T, u8>(items) },
-            T::DTYPE,
-            block_size,
-            &CodecParams::default(),
-        )
-        .unwrap();
+        let table = build_from_items(items, block_size, &CodecParams::default());
         let mut writer = ArchiveWriter::new(&mut stream, schema::ArchiveType::BlockTable).unwrap();
         table.write_content(&mut writer).unwrap();
         stream.rewind().unwrap();
