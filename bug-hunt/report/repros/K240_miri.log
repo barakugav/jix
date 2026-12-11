@@ -1,0 +1,62 @@
+   Compiling jix v0.1.1 (/home/user/jix/jix)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.14s
+     Running tests/repro_k240.rs (target/miri/x86_64-unknown-linux-gnu/debug/build/jix/177e3c6806bfd1d9/out/repro_k240-177e3c6806bfd1d9)
+
+running 2 tests
+test failed_read_leaves_buffer_initialized ... error: Undefined Behavior: reading memory at alloc65429[0x6..0x7], but memory is uninitialized at [0x6..0x7], and this operation requires initialized memory
+  --> tests/repro_k240.rs:49:22
+   |
+49 |     buf.iter().map(|&b| b as u32).sum()
+   |                      ^ Undefined Behavior occurred here
+   |
+   = help: this indicates a bug in the program: it performed an invalid operation, and caused Undefined Behavior
+   = help: see https://doc.rust-lang.org/nightly/reference/behavior-considered-undefined.html for further information
+   = note: this is on thread `failed_read_lea`
+   = note: stack backtrace:
+           0: read_all::{closure#0}
+               at tests/repro_k240.rs:49:22: 49:23
+           1: std::iter::adapters::map::map_fold::<&u8, u32, u32, {closure@tests/repro_k240.rs:49:20: 49:24}, {closure@<u32 as std::iter::Sum>::sum<std::iter::Map<std::slice::Iter<'_, u8>, {closure@tests/repro_k240.rs:49:20: 49:24}>>::{closure#0}}>::{closure#0}
+               at /root/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/iter/adapters/map.rs:88:28: 88:34
+           2: <std::slice::Iter<'_, u8> as std::iter::Iterator>::fold::<u32, {closure@std::iter::adapters::map::map_fold<&u8, u32, u32, {closure@tests/repro_k240.rs:49:20: 49:24}, {closure@<u32 as std::iter::Sum>::sum<std::iter::Map<std::slice::Iter<'_, u8>, {closure@tests/repro_k240.rs:49:20: 49:24}>>::{closure#0}}>::{closure#0}}>
+               at /root/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/slice/iter/macros.rs:274:27: 274:85
+           3: <std::iter::Map<std::slice::Iter<'_, u8>, {closure@tests/repro_k240.rs:49:20: 49:24}> as std::iter::Iterator>::fold::<u32, {closure@<u32 as std::iter::Sum>::sum<std::iter::Map<std::slice::Iter<'_, u8>, {closure@tests/repro_k240.rs:49:20: 49:24}>>::{closure#0}}>
+               at /root/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/iter/adapters/map.rs:130:9: 130:50
+           4: <u32 as std::iter::Sum>::sum::<std::iter::Map<std::slice::Iter<'_, u8>, {closure@tests/repro_k240.rs:49:20: 49:24}>>
+               at /root/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/iter/traits/accum.rs:52:17: 56:18
+           5: <std::iter::Map<std::slice::Iter<'_, u8>, {closure@tests/repro_k240.rs:49:20: 49:24}> as std::iter::Iterator>::sum::<u32>
+               at /root/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/iter/traits/iterator.rs:3694:9: 3694:23
+           6: read_all
+               at tests/repro_k240.rs:49:5: 49:40
+           7: failed_read_leaves_buffer_initialized
+               at tests/repro_k240.rs:68:13: 68:26
+           8: failed_read_leaves_buffer_initialized::{closure#0}
+               at tests/repro_k240.rs:53:43: 53:43
+
+Uninitialized memory occurred at alloc65429[0x6..0x7], in this allocation:
+alloc65429 (stack variable, size: 8, align: 8) {
+    02 00 00 00 00 00 __ __                         | ......##
+}
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+
+error: test failed, to rerun pass `--test repro_k240`
+
+Caused by:
+  process didn't exit successfully: `/root/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu/bin/cargo-miri runner /home/user/jix/jix/target/miri/x86_64-unknown-linux-gnu/debug/build/jix/177e3c6806bfd1d9/out/repro_k240-177e3c6806bfd1d9` (exit status: 1)
+note: test exited abnormally; to see the full output pass --no-capture to the harness.
+Traceback (most recent call last):
+  File "/home/user/jix/jix/run_miri.py", line 10, in <module>
+    subprocess.check_call(
+    ~~~~~~~~~~~~~~~~~~~~~^
+        ["cargo", "+nightly", "miri", "test", *sys.argv[1:]],
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    ...<5 lines>...
+        cwd=Path(__file__).parent.resolve(),
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/usr/local/lib/python3.13/subprocess.py", line 420, in check_call
+    raise CalledProcessError(retcode, cmd)
+subprocess.CalledProcessError: Command '['cargo', '+nightly', 'miri', 'test', '--all-features', '--test', 'repro_k240']' returned non-zero exit status 1.

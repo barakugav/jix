@@ -1,0 +1,32 @@
+shape [2, 3] strides [8, 4]: as_ndarray_mut -> Err(InvalidArgument), assign_ndarray -> Ok(()), data = [1, 3, 2, 4, 6, 0]
+
+thread 'write_into_overlapping_plain_destination_is_rejected' (1002) panicked at tests/repro_k208.rs:62:5:
+shape [3, 2] strides [4, 8]: expected Err(InvalidArgument) like as_ndarray_mut, got Ok(()), data = [1, 3, 2, 4, 6, 0]
+shape [3, 2] strides [0, 4]: expected Err(InvalidArgument) like as_ndarray_mut, got Ok(()), data = [5, 6, 0, 0, 0, 0]
+shape [2, 3] strides [8, 4]: expected Err(InvalidArgument) like as_ndarray_mut, got Ok(()), data = [1, 3, 2, 4, 6, 0]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+note: in Miri, you may have to set `MIRIFLAGS=-Zmiri-env-forward=RUST_BACKTRACE` for the environment variable to have an effect
+
+
+failures:
+    write_into_overlapping_plain_destination_is_rejected
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.04s
+
+error: test failed, to rerun pass `--test repro_k208`
+Traceback (most recent call last):
+  File "/home/user/jix/jix/run_miri.py", line 10, in <module>
+    subprocess.check_call(
+    ~~~~~~~~~~~~~~~~~~~~~^
+        ["cargo", "+nightly", "miri", "test", *sys.argv[1:]],
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    ...<5 lines>...
+        cwd=Path(__file__).parent.resolve(),
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/usr/local/lib/python3.13/subprocess.py", line 420, in check_call
+    raise CalledProcessError(retcode, cmd)
+subprocess.CalledProcessError: Command '['cargo', '+nightly', 'miri', 'test', '--all-features', '--test', 'repro_k208']' returned non-zero exit status 101.
+
+[exited with code 0]

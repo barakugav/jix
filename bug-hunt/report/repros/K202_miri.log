@@ -1,0 +1,73 @@
+   Compiling jix v0.1.1 (/home/user/jix/jix)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.10s
+     Running tests/repro_k202.rs (target/miri/x86_64-unknown-linux-gnu/debug/build/jix/cbdf5d8757a2bdc3/out/repro_k202-cbdf5d8757a2bdc3)
+
+running 1 test
+test assign_ndarray_from_left_half_while_right_half_is_written ... error: Undefined Behavior: Data race detected between (1) non-atomic write on thread `unnamed-2` and (2) retag read of type `[u8]` on thread `assign_ndarray_` at alloc39914+0x8
+  --> src/storage/buf.rs:76:30
+   |
+76 |         let slice = unsafe { std::slice::from_raw_parts(data, span) };
+   |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ (2) just happened here
+   |
+help: and (1) occurred earlier here
+  --> tests/repro_k202.rs:22:29
+   |
+22 |         scope.spawn(move || right.fill(-1));
+   |                             ^^^^^^^^^^^^^^
+   = help: retags occur on all (re)borrows and as well as when references are copied or moved
+   = help: retags permit optimizations that insert speculative reads or writes
+   = help: therefore from the perspective of data races, a retag has the same implications as a read or write
+   = help: this indicates a bug in the program: it performed an invalid operation, and caused Undefined Behavior
+   = help: see https://doc.rust-lang.org/nightly/reference/behavior-considered-undefined.html for further information
+   = note: this is on thread `assign_ndarray_`
+   = note: stack backtrace:
+           0: jix::storage::StridedBuf::<'_>::from_raw_parts
+               at src/storage/buf.rs:76:30: 76:68
+           1: jix::array::write::<impl jix::Array<jix::storage::PlainBase<jix::storage::PlainDataOwned, i32>>>::assign_ndarray_ptr_unchecked::{closure#0}
+               at src/array/write.rs:135:31: 140:22
+           2: jix::storage::plain::write::<impl jix::StorageMut for jix::storage::PlainBase<jix::storage::PlainDataOwned, i32>>::write_data_fn::<'_, {closure@jix::array::write::<impl jix::Array<jix::storage::PlainBase<jix::storage::PlainDataOwned, i32>>>::assign_ndarray_ptr_unchecked::{closure#0}}>
+               at src/storage/plain/write.rs:24:9: 24:59
+           3: jix::array::write::<impl jix::Array<jix::storage::PlainBase<jix::storage::PlainDataOwned, i32>>>::assign_ndarray_ptr_unchecked
+               at src/array/write.rs:130:13: 142:19
+           4: jix::array::write::<impl jix::Array<jix::storage::PlainBase<jix::storage::PlainDataOwned, i32>>>::assign_ndarray::<ndarray::ViewRepr<&mut i32>, ndarray::Dim<[usize; 2]>>
+               at src/array/write.rs:44:18: 44:86
+           5: assign_ndarray_from_left_half_while_right_half_is_written::{closure#1}
+               at tests/repro_k202.rs:24:9: 24:41
+           6: std::thread::scope::<'_, {closure@tests/repro_k202.rs:20:24: 20:31}, ()>::{closure#0}
+               at /root/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/thread/scoped.rs:158:51: 158:60
+           7: <std::panic::AssertUnwindSafe<{closure@std::thread::scope<'_, {closure@tests/repro_k202.rs:20:24: 20:31}, ()>::{closure#0}}> as std::ops::FnOnce<()>>::call_once
+               at /root/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/panic/unwind_safe.rs:272:9: 272:19
+           8: std::panicking::catch_unwind::do_call::<std::panic::AssertUnwindSafe<{closure@std::thread::scope<'_, {closure@tests/repro_k202.rs:20:24: 20:31}, ()>::{closure#0}}>, ()>
+               at /root/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/panicking.rs:573:43: 573:46
+           9: std::panicking::catch_unwind::<(), std::panic::AssertUnwindSafe<{closure@std::thread::scope<'_, {closure@tests/repro_k202.rs:20:24: 20:31}, ()>::{closure#0}}>>
+               at /root/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/panicking.rs:541:19: 541:77
+           10: std::panic::catch_unwind::<std::panic::AssertUnwindSafe<{closure@std::thread::scope<'_, {closure@tests/repro_k202.rs:20:24: 20:31}, ()>::{closure#0}}>, ()>
+               at /root/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/panic.rs:359:14: 359:40
+           11: assign_ndarray_from_left_half_while_right_half_is_written
+               at tests/repro_k202.rs:20:5: 25:7
+           12: assign_ndarray_from_left_half_while_right_half_is_written::{closure#0}
+               at tests/repro_k202.rs:14:63: 14:63
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+
+error: test failed, to rerun pass `--test repro_k202`
+
+Caused by:
+  process didn't exit successfully: `/root/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu/bin/cargo-miri runner /home/user/jix/jix/target/miri/x86_64-unknown-linux-gnu/debug/build/jix/cbdf5d8757a2bdc3/out/repro_k202-cbdf5d8757a2bdc3` (exit status: 1)
+note: test exited abnormally; to see the full output pass --no-capture to the harness.
+Traceback (most recent call last):
+  File "/home/user/jix/jix/run_miri.py", line 10, in <module>
+    subprocess.check_call(
+    ~~~~~~~~~~~~~~~~~~~~~^
+        ["cargo", "+nightly", "miri", "test", *sys.argv[1:]],
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    ...<5 lines>...
+        cwd=Path(__file__).parent.resolve(),
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/usr/local/lib/python3.13/subprocess.py", line 420, in check_call
+    raise CalledProcessError(retcode, cmd)
+subprocess.CalledProcessError: Command '['cargo', '+nightly', 'miri', 'test', '--all-features', '--test', 'repro_k202']' returned non-zero exit status 1.
