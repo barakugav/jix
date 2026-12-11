@@ -466,8 +466,7 @@ impl<S: crate::__private::BlockShapeFixedDims> crate::__private::BlockShapeFixed
 ///
 /// The generic parameter `S: `[`BlockTableStorage`] determines how `block_data` and `blocks_loc`
 /// are held in memory:
-/// - [`Owned`] - heap-allocated; produced by [`OwnedBlockTableBuilder`] or
-///   [`Self::build_from_data`].
+/// - [`Owned`] - heap-allocated; produced by [`OwnedBlockTableBuilder`].
 /// - [`View<'a>`] - borrowed slice; zero-copy view into an existing byte buffer.
 /// - [`Mmap`] - memory-mapped file; data is read from disk on demand by the OS.
 ///
@@ -609,9 +608,12 @@ impl BlockTableStorage for Mmap {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use crate::storage::CompactParams;
     use crate::{Array, StorageBase};
+
+    // re-export
+    pub(crate) use super::construct::tests::build_from_items;
 
     #[test]
     fn methods_describe_blocks_and_codec() {

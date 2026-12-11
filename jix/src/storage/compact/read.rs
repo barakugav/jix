@@ -352,7 +352,7 @@ mod tests {
     use crate::context::tests::context_read_cache_len;
     use crate::scalar::bool8;
     use crate::storage::cache_id::{ArrayCacheId, ArrayCacheIdSet};
-    use crate::storage::compact::construct::tests::build_from_items;
+    use crate::storage::compact::tests::build_from_items;
     use crate::storage::compact::{BlockLocation, BlockTable, View};
     use crate::storage::{
         ArraySpec, CompactParams, Index, OutBuf, StorageExt, StridedBuf, split_ranges,
@@ -1166,7 +1166,7 @@ mod tests {
 
     #[test]
     fn out_of_bounds_block_location_is_an_error() {
-        let table = build_from_items(&[0u8; 4], 4, &CodecParams::default()).unwrap();
+        let table = build_from_items(&[0u8; 4], 4, &CodecParams::default());
         let locs = [BlockLocation::new(0, u32::MAX)];
         let (dtype, params) = (table.dtype.clone(), table.codec_params.clone());
         let data = table.block_data.as_ref();
@@ -1180,7 +1180,7 @@ mod tests {
     #[test]
     fn buffer_too_small_returns_error() {
         let items: Vec<u8> = (0..4).collect();
-        let s = build_from_items(&items, 4, &CodecParams::default()).unwrap();
+        let s = build_from_items(&items, 4, &CodecParams::default());
         let mut buf = vec![0u8; 3]; // one byte short
         let context = Context::default();
         assert!(s.read_block(0, &mut buf, &context).is_err());

@@ -11,7 +11,7 @@ use crate::storage::compact::{
     Owned, View,
 };
 use crate::storage::params::{ArraySpecFlags, ReadTiling};
-use crate::{Context, DimDyn, Dimension, ElementType};
+use crate::{DimDyn, Dimension, ElementType};
 
 impl BlockLocation {
     pub(crate) fn alloc_table(nblocks: u64) -> Result<Vec<Self>> {
@@ -199,83 +199,6 @@ impl BlockTableBuilder for OwnedBlockTableBuilder {
     }
 }
 
-impl BlockTable<Owned> {
-    /// Build a `BlockTable` by encoding raw item bytes in one shot.
-    ///
-    /// Splits `data` into blocks of `block_size * dtype.itemsize()` bytes and compresses each with
-    /// `codec_params`. This is the single-call alternative to the incremental
-    /// [`OwnedBlockTableBuilder`].
-    ///
-    /// # Arguments
-    ///
-    /// - `data` - contiguous raw (uncompressed) item bytes.
-    /// - `dtype` - element type of the stored items.
-    /// - `block_size` - number of items per block (must be `> 0`).
-    /// - `codec_params` - codec pipeline (filters + compressor) applied to each block.
-    ///
-    /// # Errors
-    ///
-    /// Returns `InvalidArgument` if:
-    /// - `dtype.itemsize() == 0`
-    /// - `block_size == 0`
-    /// - `data.len()` is not a multiple of `dtype.itemsize()`
-    /// - The resulting `nitems` is not a multiple of `block_size`
-    #[allow(unused)]
-    pub(crate) fn build_from_data(
-        data: &[u8],
-        dtype: Dtype,
-        block_size: BlockSize,
-        codec_params: &CodecParams,
-    ) -> Result<Self> {
-        let itemsize = dtype.itemsize();
-        ensure!(itemsize > 0, InternalError, "itemsize must be > 0");
-        ensure!(block_size > 0, InvalidArgument, "block_size must be > 0");
-        ensure!(
-            data.len().is_multiple_of(itemsize as usize),
-            InvalidArgument,
-            "data length must be a multiple of itemsize"
-        );
-        let nitems = data.len() / itemsize as usize;
-        ensure!(
-            nitems.is_multiple_of(block_size as usize),
-            InvalidArgument,
-            "nitems must be a multiple of block_size"
-        );
-
-        let b_size_bytes = block_size as usize * itemsize as usize;
-        let context = Context::default();
-        let encoder = context.encoder(codec_params, &dtype);
-        let max_blk_cdata_len = encoder.encode_bound(b_size_bytes);
-
-        let nblocks = nitems / block_size as usize;
-        let mut block_data = Vec::<u8>::new();
-        let mut blocks_loc = vec![BlockLocation::default(); nblocks];
-        for (block_idx, plain_data) in data.chunks(b_size_bytes).enumerate() {
-            debug_assert_eq!(plain_data.len(), b_size_bytes);
-            let block_data_len = block_data.len();
-            block_data.reserve(max_blk_cdata_len);
-            #[allow(clippy::uninit_vec)]
-            unsafe {
-                block_data.set_len(block_data_len + max_blk_cdata_len)
-            };
-            let blk_buf = &mut block_data[block_data_len..];
-            let blk_cdata_len = encoder.encode(plain_data, blk_buf)?;
-            debug_assert!(blk_cdata_len <= max_blk_cdata_len);
-            unsafe { block_data.set_len(block_data_len + blk_cdata_len) };
-            blocks_loc[block_idx] = BlockLocation::new(block_data_len as u64, blk_cdata_len as u32);
-        }
-
-        BlockTable::new(
-            block_data,
-            blocks_loc,
-            nblocks as u64,
-            block_size,
-            dtype,
-            codec_params.clone(),
-        )
-    }
-}
-
 impl<S, ET> CompactBase<S, ET>
 where
     S: BlockTableStorage,
@@ -390,10 +313,9 @@ impl<ET> Clone for CompactView<'_, ET> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::{BlockSize, BlockTable};
+    use super::{BlockSize, BlockTable, BlockTableBuilder, OwnedBlockTableBuilder};
     use crate::codec::CodecParams;
     use crate::dtype::Dtyped;
-    use crate::error::Result;
     use crate::storage::CompactParams;
     use crate::storage::compact::{BlockTableStorage, Owned};
     use crate::util::{AlignedBytes, cast_slice};
@@ -409,73 +331,35 @@ pub(crate) mod tests {
         buf
     }
 
-    pub(crate) fn build_from_items<T>(
+    pub(crate) fn build_from_items<T: Dtyped>(
         items: &[T],
         block_size: BlockSize,
         codec_params: &CodecParams,
-    ) -> Result<BlockTable<Owned>>
-    where
-        T: Dtyped,
-    {
-        BlockTable::build_from_data(
-            unsafe { cast_slice::<T, u8>(items) },
-            T::DTYPE,
-            block_size,
-            codec_params,
-        )
-    }
-
-    #[test]
-    fn build_single_block() {
-        let items: Vec<u8> = (0u8..8).collect();
-        let table = build_from_items(&items, 8, &CodecParams::default()).unwrap();
-        assert_eq!(table.nblocks(), 1);
-        assert_eq!(table.nitems, 8);
-        let mut context = Context::default();
-        assert_eq!(decode_block(&table, 0, &mut context), items);
-    }
-
-    #[test]
-    fn build_multiple_blocks_exact_divisor() {
-        let items: Vec<u8> = (0u8..12).collect();
-        let table = build_from_items(&items, 4, &CodecParams::default()).unwrap();
-        assert_eq!(table.nblocks(), 3);
-        assert_eq!(table.nitems, 12);
-        let mut context = Context::default();
-        assert_eq!(decode_block(&table, 0, &mut context), items[0..4]);
-        assert_eq!(decode_block(&table, 1, &mut context), items[4..8]);
-        assert_eq!(decode_block(&table, 2, &mut context), items[8..12]);
-    }
-
-    #[test]
-    fn build_multiple_blocks_non_divisible_panics() {
-        // 10 items, block_size=4 -> not divisible, should panic
-        let items: Vec<u8> = (0u8..10).collect();
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            build_from_items(&items, 4, &CodecParams::default()).unwrap();
-        }));
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn build_with_itemsize_greater_than_one() {
-        let items: Vec<u32> = vec![10, 20, 30, 40];
-        let table = build_from_items(&items, 2, &CodecParams::default()).unwrap();
-        assert_eq!(table.nblocks(), 2);
-        assert_eq!(table.nitems, 4);
-        let mut context = Context::default();
-        assert_eq!(decode_block(&table, 0, &mut context), unsafe {
-            cast_slice::<u32, u8>(&items[0..2])
-        });
-        assert_eq!(decode_block(&table, 1, &mut context), unsafe {
-            cast_slice::<u32, u8>(&items[2..4])
-        });
+    ) -> BlockTable<Owned> {
+        let block_bytes = block_size as usize * T::DTYPE.itemsize() as usize;
+        assert!(items.len().is_multiple_of(block_size as usize));
+        let nblocks = (items.len() / block_size as usize) as u64;
+        let params = codec_params.clone();
+        let builder = OwnedBlockTableBuilder::start(nblocks, block_size, T::DTYPE, params);
+        let mut builder = builder.unwrap();
+        let context = Context::default();
+        let dtype = T::DTYPE;
+        let encoder = context.encoder(codec_params, &dtype);
+        let mut buf = vec![0u8; encoder.encode_bound(block_bytes)];
+        let data = unsafe { cast_slice::<T, u8>(items) };
+        for (i, block) in data.chunks_exact(block_bytes).enumerate() {
+            let len = encoder.encode(block, &mut buf).unwrap();
+            builder
+                .write_compressed_block(i as u64, &buf[..len])
+                .unwrap();
+        }
+        unsafe { builder.into_table() }.unwrap()
     }
 
     #[test]
     fn to_owned_packs_the_blocks_in_order() {
         let items: Vec<u8> = (0..12).collect();
-        let table = build_from_items(&items, 4, &CodecParams::default()).unwrap();
+        let table = build_from_items(&items, 4, &CodecParams::default());
 
         // Lay the blocks out in reverse with a gap after each
         let mut data = Vec::new();
@@ -503,26 +387,12 @@ pub(crate) mod tests {
 
     #[test]
     fn to_owned_out_of_bounds_block_is_an_error() {
-        let table = build_from_items(&[0u8; 4], 4, &CodecParams::default()).unwrap();
+        let table = build_from_items(&[0u8; 4], 4, &CodecParams::default());
         let locs = [super::BlockLocation::new(0, u32::MAX)];
         let (dtype, params) = (table.dtype.clone(), table.codec_params.clone());
         let data = table.block_data.as_ref();
         let bad = BlockTable::<super::View<'_>>::new(data, &locs, 1, 4, dtype, params);
         assert!(bad.unwrap().to_owned().is_err());
-    }
-
-    fn make_storage<T: Dtyped>(
-        items: &[T],
-        block_size: BlockSize,
-        codec_params: &CodecParams,
-    ) -> BlockTable<Owned> {
-        BlockTable::build_from_data(
-            unsafe { cast_slice::<T, u8>(items) },
-            T::DTYPE,
-            block_size,
-            codec_params,
-        )
-        .unwrap()
     }
 
     fn read_block_items<T, S>(storage: &BlockTable<S>, idx: usize) -> Vec<T>
@@ -542,7 +412,7 @@ pub(crate) mod tests {
     #[test]
     fn single_block_u8_round_trips() {
         let items: Vec<u8> = (0..8).collect();
-        let s = make_storage(&items, 8, &CodecParams::default());
+        let s = build_from_items(&items, 8, &CodecParams::default());
         assert_eq!(s.nitems, 8);
         assert_eq!(s.block_size, 8);
         assert_eq!(s.dtype(), &u8::DTYPE);
@@ -552,7 +422,7 @@ pub(crate) mod tests {
     #[test]
     fn two_blocks_i32_round_trips() {
         let items: Vec<i32> = (0..8).collect();
-        let s = make_storage(&items, 4, &CodecParams::default());
+        let s = build_from_items(&items, 4, &CodecParams::default());
         assert_eq!(s.nitems, 8);
         assert_eq!(s.block_size, 4);
         assert_eq!(read_block_items::<i32, _>(&s, 0), items[..4]);
@@ -562,7 +432,7 @@ pub(crate) mod tests {
     #[test]
     fn multiple_blocks_f32_round_trips() {
         let items: Vec<f32> = (0..12).map(|x| x as f32 * 0.5).collect();
-        let s = make_storage(&items, 4, &CodecParams::default());
+        let s = build_from_items(&items, 4, &CodecParams::default());
         assert_eq!(s.nitems, 12);
         assert_eq!(s.block_size, 4);
         for b in 0..3 {
