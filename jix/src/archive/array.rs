@@ -11,7 +11,7 @@ use crate::archive::version::lib_version;
 use crate::codec::CodecParams;
 use crate::dtype::Dtype;
 use crate::error::{Error, Result, check_ndim, ensure, error};
-use crate::storage::block::{BlockSize, BlockTable, BlockTableStorage};
+use crate::storage::compact::{BlockSize, BlockTable, BlockTableStorage};
 use crate::storage::{
     ArchiveValidation, Compact, CompactBase, CompactMmap, CompactParams, CompactStorageMethods,
 };
@@ -142,7 +142,7 @@ impl Array<Compact<TypeDyn>> {
         let storage = CompactBase::read_from(
             reader,
             len,
-            crate::storage::block::Owned(PhantomData),
+            crate::storage::compact::Owned(PhantomData),
             validation,
         )?;
         Ok(Self {
@@ -207,7 +207,7 @@ impl Array<CompactMmap<TypeDyn>> {
         let storage = CompactBase::read_from(
             reader,
             Some(len),
-            crate::storage::block::Mmap {
+            crate::storage::compact::Mmap {
                 mmap: Arc::new(mmap),
                 base_offset: offset,
             },

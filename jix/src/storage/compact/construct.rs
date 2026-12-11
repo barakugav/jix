@@ -1,34 +1,17 @@
 use std::marker::PhantomData;
-use std::sync::Arc;
 
-use crate::Context;
 use crate::codec::CodecParams;
 use crate::dtype::Dtype;
-use crate::error::{Result, ensure, error};
-use crate::util::{SendSync, Unaligned};
-
-const _: () = const {
-    assert!(
-        cfg!(target_endian = "little"),
-        "Only little-endian is supported"
-    );
+use crate::element_type::check_element_type;
+use crate::error::{Result, ensure};
+use crate::storage::CompactParams;
+use crate::storage::cache_id::ArrayCacheId;
+use crate::storage::compact::{
+    BlockLocation, BlockSize, BlockTable, BlockTableStorage, Compact, CompactBase, CompactView,
+    Owned, View,
 };
-
-/// Size of a block along one dimension.
-pub type BlockSize = u32;
-
-/// Location of one block within the compressed data buffer: its compressed bytes are the `len`
-/// bytes starting at `offset`. Block lengths always fit in `u32`. The fields have alignment 1, so
-/// the struct has no padding (12 bytes) and a memory-mapped archive can be read in place at any
-/// file offset.
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub(crate) struct BlockLocation {
-    /// Byte offset into the data buffer where the block's compressed data begins.
-    offset: Unaligned<u64>,
-    /// Byte length of the block's compressed data.
-    len: Unaligned<u32>,
-}
+use crate::storage::params::{ArraySpecFlags, ReadTiling};
+use crate::{Context, DimDyn, Dimension, ElementType};
 
 impl BlockLocation {
     pub(crate) fn alloc_table(nblocks: u64) -> Result<Vec<Self>> {
@@ -43,67 +26,7 @@ impl BlockLocation {
         Ok(table)
     }
 }
-const _: () = assert!(size_of::<BlockLocation>() == 12 && align_of::<BlockLocation>() == 1);
-impl BlockLocation {
-    #[inline]
-    pub(crate) fn new(offset: u64, len: u32) -> Self {
-        Self {
-            offset: Unaligned::new(offset),
-            len: Unaligned::new(len),
-        }
-    }
-    #[inline(always)]
-    pub(crate) fn offset(&self) -> u64 {
-        self.offset.get()
-    }
 
-    #[inline(always)]
-    pub(crate) fn len(&self) -> u32 {
-        self.len.get()
-    }
-}
-
-/// Compressed 1D storage of typed items, divided into independently-encoded fixed-size blocks.
-///
-/// Items are stored as a flat sequence of `nitems` elements of type `dtype`. The sequence is
-/// split into blocks of `block_size` items each; every block is compressed independently using
-/// the codec pipeline described by `codec_params`. All blocks are full - `nitems` must be an
-/// exact multiple of `block_size`.
-///
-/// The compressed bytes of all blocks live in a single byte buffer (`block_data`), in any order.
-/// A parallel array of [`BlockLocation`] entries (`blocks_loc`) gives O(1) random access: block
-/// `i` occupies `blocks_loc[i].len` bytes of `block_data` starting at `blocks_loc[i].offset`.
-///
-/// # Storage backends
-///
-/// The generic parameter `S: `[`BlockTableStorage`] determines how `block_data` and `blocks_loc`
-/// are held in memory:
-/// - [`Owned`] - heap-allocated; produced by [`OwnedBlockTableBuilder`] or
-///   [`Self::build_from_data`].
-/// - [`View<'a>`] - borrowed slice; zero-copy view into an existing byte buffer.
-/// - [`Mmap`] - memory-mapped file; data is read from disk on demand by the OS.
-///
-/// # Invariants
-///
-/// - `block_size > 0`
-/// - `nitems % block_size == 0`
-/// - `blocks_loc.len() == nblocks`
-pub(crate) struct BlockTable<S>
-where
-    S: BlockTableStorage,
-{
-    pub(crate) block_data: S::Data<u8>,
-    pub(crate) blocks_loc: S::Data<BlockLocation>,
-
-    pub(crate) nitems: u64,
-
-    /// The number of items (not bytes) in each block. All blocks are full (nitems is divisible by
-    /// block_size).
-    pub(crate) block_size: BlockSize,
-
-    dtype: Dtype,
-    codec_params: CodecParams, // TODO: CompactBase also hold specs which hold another codec_params
-}
 impl<S> BlockTable<S>
 where
     S: BlockTableStorage,
@@ -145,73 +68,6 @@ where
         })
     }
 
-    /// Get the dtype of items in this storage.
-    #[inline(always)]
-    pub(crate) fn dtype(&self) -> &Dtype {
-        &self.dtype
-    }
-
-    /// Get the number of blocks in this storage.
-    #[inline(always)]
-    pub(crate) fn nblocks(&self) -> u64 {
-        self.nitems / self.block_size as u64
-    }
-
-    /// Byte offset and length of block `block_idx`'s compressed data within `block_data`.
-    #[inline(always)]
-    pub(crate) fn block_location(&self, block_idx: u64) -> (u64, BlockSize) {
-        let loc = &self.blocks_loc.as_ref()[block_idx as usize];
-        (loc.offset(), loc.len())
-    }
-
-    /// Compressed bytes of block `block_idx`
-    #[inline]
-    pub(crate) fn block_bytes(&self, block_idx: u64) -> Result<&[u8]> {
-        let (offset, len) = self.block_location(block_idx);
-        let offset = usize::try_from(offset).ok();
-        let bytes =
-            offset.and_then(|offset| self.block_data.as_ref().get(offset..)?.get(..len as usize));
-        bytes.ok_or_else(|| {
-            error!(
-                InvalidArchive,
-                "Block {block_idx} is out of the data bounds"
-            )
-        })
-    }
-
-    /// Decompress one block into `buf`.
-    ///
-    /// # Arguments
-    ///
-    /// - `block_idx` - zero-based block index in `0..(nitems / block_size)`.
-    ///   **Panics** if out of range.
-    /// - `buf` - destination buffer. Must be exactly `block_size * dtype.itemsize()` bytes.
-    /// - `context` - context carrying reusable buffers and decoder state.
-    ///
-    /// # Errors
-    ///
-    /// Returns `InvalidBufferSize` if `buf` has the wrong length, and `InvalidArchive` if the
-    /// block lies outside `block_data`. Propagates any codec error.
-    #[inline]
-    pub(crate) fn read_block(
-        &self,
-        block_idx: u64,
-        buf: &mut [u8],
-        context: &Context,
-    ) -> Result<()> {
-        let b_size_bytes = self.block_size as usize * self.dtype().itemsize() as usize;
-        ensure!(
-            buf.len() == b_size_bytes,
-            InvalidBufferSize,
-            "Buffer size does not match block size: got {}, expected {b_size_bytes}",
-            buf.len()
-        );
-
-        let block_data = self.block_bytes(block_idx)?;
-        let decoder = context.decoder(&self.codec_params, &self.dtype);
-        decoder.decode(block_data, buf)
-    }
-
     pub(crate) fn as_ref(&self) -> BlockTable<View<'_>> {
         BlockTable {
             block_data: self.block_data.as_ref(),
@@ -246,11 +102,6 @@ where
             dtype: self.dtype.clone(),
             codec_params: self.codec_params.clone(),
         })
-    }
-
-    #[inline(always)]
-    pub(crate) fn codec_params(&self) -> &CodecParams {
-        &self.codec_params
     }
 }
 
@@ -302,7 +153,6 @@ pub(crate) struct OwnedBlockTableBuilder {
     codec_params: CodecParams,
     nblocks: u64,
 }
-
 impl OwnedBlockTableBuilder {
     pub(crate) fn start(
         nblocks: u64,
@@ -424,82 +274,130 @@ impl BlockTable<Owned> {
             codec_params.clone(),
         )
     }
+}
 
-    /// Append the compressed bytes of a block to the data buffer and return their location. No
-    /// block points to them until its entry in `blocks_loc` is set to it, and the bytes it replaces
-    /// stay in the data buffer until [`shrink_data`](Self::shrink_data) drops them.
-    pub(crate) fn append_block_data(&mut self, compressed: &[u8]) -> BlockLocation {
-        let loc = BlockLocation::new(self.block_data.len() as u64, compressed.len() as u32);
-        self.block_data.extend_from_slice(compressed);
-        loc
+impl<S, ET> CompactBase<S, ET>
+where
+    S: BlockTableStorage,
+{
+    /// Construct the nd-array layer from a pre-built `BlockTable`.
+    ///
+    /// The block shape resolved from `params` must match the block geometry already encoded in
+    /// `blocks`.
+    pub(crate) fn new(blocks: BlockTable<S>, shape: DimDyn, params: CompactParams) -> Result<Self>
+    where
+        ET: ElementType,
+    {
+        check_element_type::<ET>(blocks.dtype())?;
+        let shape_slice = shape.as_slice();
+        let mut spec = params.into_spec(
+            shape_slice,
+            blocks.dtype(),
+            ArraySpecFlags::new()
+                .set_compact()
+                .with_read_tiling(ReadTiling::SinglePass),
+        )?;
+        // Reading a compact element is more expensive than reading a plain element (1).
+        spec.dynamic_mut().element_cost = 8.0;
+        let block_shape = spec.as_ref().block_shape();
+        debug_assert_eq!(
+            block_shape.iter().map(|&b| b as u64).product::<u64>(),
+            blocks.block_size as u64
+        );
+        debug_assert_eq!(
+            shape_slice
+                .iter()
+                .zip(block_shape)
+                .map(|(&s, &b)| s.div_ceil(b as u64))
+                .product::<u64>(),
+            blocks.nblocks()
+        );
+        let cache_id = ArrayCacheId::new();
+        spec.dynamic_mut().add_cache_id(cache_id);
+        Ok(Self {
+            blocks,
+            shape,
+            element_type: PhantomData,
+            spec,
+            cache_id,
+        })
     }
 
-    /// Repack the data buffer once the bytes of replaced blocks are over half the bytes in use.
-    pub(crate) fn shrink_data(&mut self) -> Result<()> {
-        let used = self
-            .blocks_loc
-            .iter()
-            .map(|loc| loc.len() as u64)
-            .sum::<u64>();
-        if self.block_data.len() as u64 >= used.saturating_add(used / 2) {
-            *self = self.to_owned()?; // TODO: shrink in place
+    pub(crate) fn as_view(&self) -> CompactBase<View<'_>, ET>
+    where
+        ET: ElementType,
+    {
+        CompactBase {
+            cache_id: self.cache_id,
+            blocks: self.blocks.as_ref(),
+            shape: self.shape.clone(),
+            element_type: PhantomData,
+            spec: self.spec.clone(),
         }
-        Ok(())
+    }
+
+    pub(super) fn to_owned(&self) -> Result<CompactBase<Owned, ET>> {
+        // A new cache id, as the clone's data may be written independently of the original
+        let cache_id = ArrayCacheId::new();
+        let mut spec = self.spec.clone();
+        let dynamic = spec.dynamic_mut();
+        dynamic.arrays_to_cache_potentially = None;
+        dynamic.arrays_to_cache = None;
+        dynamic.add_cache_id(cache_id);
+
+        Ok(CompactBase {
+            blocks: self.blocks.to_owned()?,
+            shape: self.shape.clone(),
+            element_type: PhantomData,
+            spec,
+            cache_id,
+        })
+    }
+
+    #[inline]
+    pub(crate) fn element_type_change<NewET: ElementType>(self) -> Result<CompactBase<S, NewET>>
+    where
+        ET: ElementType,
+    {
+        check_element_type::<NewET>(self.blocks.dtype())?;
+        Ok(CompactBase {
+            cache_id: self.cache_id,
+            blocks: self.blocks,
+            shape: self.shape,
+            element_type: PhantomData,
+            spec: self.spec,
+        })
     }
 }
 
-/// Abstraction over the backing storage of a [`BlockTable`]'s arrays (`block_data`, `blocks_loc`).
-///
-/// The associated type `Data<T>` determines how a typed array is held in memory:
-/// - [`Owned`] - heap-allocated `Vec<T>`; owns its data.
-/// - [`View<'a>`] - a borrowed slice `&'a [T]`; zero-copy view into existing memory.
-/// - [`Mmap`] - memory-mapped file via [`MmapData<T>`]; the `Arc<Mmap>` keeps the mapping
-///   alive for as long as any `BlockTable<Mmap>` referencing it exists.
-pub(crate) trait BlockTableStorage {
-    type Data<T: 'static>: AsRef<[T]>;
-}
-
-pub(crate) struct Owned(pub(crate) PhantomData<()>);
-pub(crate) struct View<'a>(pub(crate) PhantomData<&'a ()>);
-pub(crate) struct Mmap {
-    pub(crate) mmap: Arc<memmap2::Mmap>,
-    pub(crate) base_offset: u64,
-}
-impl BlockTableStorage for Owned {
-    type Data<T: 'static> = Vec<T>;
-}
-impl<'a> BlockTableStorage for View<'a> {
-    type Data<T: 'static> = &'a [T];
-}
-/// The `BlockTableStorage::Data<T>` type for memory-mapped storage.
-///
-/// Pairs an `Arc<Mmap>` - which keeps the memory mapping alive - with a raw pointer and
-/// length describing the typed slice within it. The pointer is derived directly from the
-/// mapped region, so no allocation or copy takes place when reading.
-pub(crate) struct MmapData<T: 'static> {
-    #[allow(unused)]
-    pub(crate) mmap: Arc<memmap2::Mmap>,
-    pub(crate) data: (SendSync<*const T>, usize),
-}
-impl<T: 'static> AsRef<[T]> for MmapData<T> {
-    #[inline(always)]
-    fn as_ref(&self) -> &[T] {
-        unsafe { std::slice::from_raw_parts(*self.data.0, self.data.1) }
+impl<ET: ElementType> Clone for Compact<ET> {
+    fn clone(&self) -> Self {
+        Compact(self.0.to_owned().expect("Failed to clone Compact storage"))
     }
 }
-impl BlockTableStorage for Mmap {
-    type Data<T: 'static> = MmapData<T>;
+impl<ET> Clone for CompactView<'_, ET> {
+    fn clone(&self) -> Self {
+        let base = &self.0;
+        CompactView(CompactBase {
+            blocks: base.blocks.clone(),
+            shape: base.shape.clone(),
+            element_type: PhantomData,
+            spec: base.spec.clone(),
+            cache_id: base.cache_id,
+        })
+    }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{BlockSize, BlockTable};
-    use crate::Context;
     use crate::codec::CodecParams;
     use crate::dtype::Dtyped;
     use crate::error::Result;
-    use crate::storage::block::{BlockTableStorage, Owned};
+    use crate::storage::CompactParams;
+    use crate::storage::compact::{BlockTableStorage, Owned};
     use crate::util::{AlignedBytes, cast_slice};
+    use crate::{Array, Context, StorageBase};
 
     fn decode_block<S>(table: &BlockTable<S>, idx: usize, context: &mut Context) -> Vec<u8>
     where
@@ -511,7 +409,7 @@ mod tests {
         buf
     }
 
-    fn build_from_items<T>(
+    pub(crate) fn build_from_items<T>(
         items: &[T],
         block_size: BlockSize,
         codec_params: &CodecParams,
@@ -572,19 +470,6 @@ mod tests {
         assert_eq!(decode_block(&table, 1, &mut context), unsafe {
             cast_slice::<u32, u8>(&items[2..4])
         });
-    }
-
-    #[test]
-    fn out_of_bounds_block_location_is_an_error() {
-        let table = build_from_items(&[0u8; 4], 4, &CodecParams::default()).unwrap();
-        let locs = [super::BlockLocation::new(0, u32::MAX)];
-        let (dtype, params) = (table.dtype.clone(), table.codec_params.clone());
-        let data = table.block_data.as_ref();
-        let bad = BlockTable::<super::View<'_>>::new(data, &locs, 1, 4, dtype, params);
-        let bad = bad.unwrap();
-        assert!(bad.block_bytes(0).is_err());
-        let mut buf = [0u8; 4];
-        assert!(bad.read_block(0, &mut buf, &Context::default()).is_err());
     }
 
     #[test]
@@ -686,11 +571,98 @@ mod tests {
     }
 
     #[test]
-    fn buffer_too_small_returns_error() {
-        let items: Vec<u8> = (0..4).collect();
-        let s = make_storage(&items, 4, &CodecParams::default());
-        let mut buf = vec![0u8; 3]; // one byte short
-        let context = Context::default();
-        assert!(s.read_block(0, &mut buf, &context).is_err());
+    fn clone_packs_the_blocks_in_order() {
+        let nd = ndarray::Array2::from_shape_fn((7, 9), |(i, j)| (i * 9 + j) as i32);
+        let params = CompactParams::new().block_shape(&[3, 4]).unwrap();
+        let a = Array::compact_ndarray_with(&nd, params).unwrap();
+        let b = a.clone();
+        assert_eq!(b.to_ndarray().unwrap(), nd);
+        assert_eq!(b.block_shape(), a.block_shape());
+
+        let blocks = &b.storage.0.blocks;
+        let mut offset = 0;
+        for i in 0..blocks.nblocks() {
+            let (block_offset, len) = blocks.block_location(i);
+            assert_eq!(block_offset, offset);
+            offset += len as u64;
+        }
+        assert_eq!(blocks.block_data.len() as u64, offset);
+
+        // The clone gets its own cache id, both on the storage and in its spec
+        let (a_id, b_id) = (a.storage.0.cache_id, b.storage.0.cache_id);
+        assert_ne!(a_id, b_id);
+        let ids = b
+            .storage
+            .0
+            .spec
+            .as_ref()
+            .dynamic()
+            .arrays_to_cache_potentially
+            .clone();
+        assert_eq!(ids.unwrap().iter().collect::<Vec<_>>(), [b_id]);
+        assert!(
+            b.storage
+                .0
+                .spec
+                .as_ref()
+                .dynamic()
+                .arrays_to_cache
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn clone_compact_view_shares_the_data() {
+        let nd = ndarray::Array2::from_shape_fn((7, 9), |(i, j)| (i * 9 + j) as i32);
+        let params = CompactParams::new().block_shape(&[3, 4]).unwrap();
+        let a = Array::compact_ndarray_with(&nd, params).unwrap();
+        let variant = a.storage.downcast_variant_ref().unwrap();
+        let view = Array::from_storage(variant.as_compact().unwrap());
+        let b = view.clone();
+        let (v_data, b_data) = (
+            &view.storage.0.blocks.block_data,
+            &b.storage.0.blocks.block_data,
+        );
+        assert_eq!(v_data.as_ptr(), b_data.as_ptr());
+        assert_eq!(view.storage.0.cache_id, b.storage.0.cache_id);
+        assert_eq!(b.into_typed::<i32>().unwrap().to_ndarray().unwrap(), nd);
+    }
+
+    #[test]
+    fn clone_compact_copies_the_blocks() {
+        let nd = ndarray::Array2::from_shape_fn((7, 9), |(i, j)| (i * 9 + j) as i32);
+        let params = CompactParams::new().block_shape(&[3, 4]).unwrap();
+        let a = Array::compact_ndarray_with(&nd, params).unwrap();
+        let data = a.storage.0.blocks.block_data.as_ptr();
+
+        let view = Array::from_storage(super::CompactView(a.storage.0.as_view()));
+        assert_eq!(view.storage.0.blocks.block_data.as_ptr(), data);
+        let copy = view.clone_compact().unwrap();
+        assert_ne!(copy.storage.0.blocks.block_data.as_ptr(), data);
+        assert_ne!(copy.storage.0.cache_id, a.storage.0.cache_id);
+        assert_eq!(copy.to_ndarray().unwrap(), nd);
+
+        let copy = a.clone_compact().unwrap();
+        assert_ne!(copy.storage.0.blocks.block_data.as_ptr(), data);
+        assert_ne!(copy.storage.0.cache_id, a.storage.0.cache_id);
+        assert_eq!(copy.to_ndarray().unwrap(), nd);
+    }
+
+    #[test]
+    fn clone_compact_copies_an_mmap() {
+        let nd = ndarray::Array2::from_shape_fn((7, 9), |(i, j)| (i * 9 + j) as i32);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.jix");
+        Array::compact_ndarray(&nd)
+            .unwrap()
+            .write_to_file(&path)
+            .unwrap();
+        let len = path.metadata().unwrap().len();
+        let validation = crate::storage::ArchiveValidation::default();
+        let mmap = unsafe { Array::read_from_file_mmap(&path, 0, len, validation) }.unwrap();
+        let owned = mmap.clone_compact().unwrap();
+        drop(mmap);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(owned.into_typed::<i32>().unwrap().to_ndarray().unwrap(), nd);
     }
 }
