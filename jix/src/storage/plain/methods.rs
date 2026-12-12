@@ -464,10 +464,10 @@ impl<S: PlainStorageMethods> Array<S> {
         let mut strides = D::zeros(ndim);
         for d in 0..ndim {
             let stride = self.strides()[d];
-            strides[d] = if stride.is_multiple_of(size_of::<S::Item>()) {
+            strides[d] = if shape[d] == 1 {
+                0 // never stepped, its stride may be anything
+            } else if stride.is_multiple_of(size_of::<S::Item>()) {
                 stride / size_of::<S::Item>()
-            } else if shape[d] == 1 {
-                0 // never stepped
             } else {
                 bail!(
                     InvalidArgument,
@@ -645,6 +645,26 @@ mod tests {
         assert!(!a.is_standard_layout());
         assert!(a.is_contiguous());
         assert_eq!(a.as_ndarray::<ndarray::IxDyn>().unwrap(), permuted);
+    }
+
+    #[test]
+    fn as_ndarray_of_a_length_1_dim_with_a_huge_stride() {
+        use crate::dtype::Dtyped;
+        use crate::storage::PlainView;
+
+        let data = [1u8, 2, 3];
+        let a = unsafe {
+            Array::<PlainView<'_, u8>>::plain_ndarray_ptr(
+                data.as_ptr(),
+                &[1, 3],
+                &[usize::MAX, 1],
+                u8::DTYPE,
+            )
+        }
+        .unwrap();
+        let view = a.as_ndarray::<ndarray::Ix2>().unwrap();
+        assert_eq!(view, array![[1u8, 2, 3]]);
+        assert_eq!(view.strides(), &[0, 1]);
     }
 
     #[test]
