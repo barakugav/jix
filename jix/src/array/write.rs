@@ -199,11 +199,11 @@ impl<S: StorageMut> Array<S> {
         let context = match context {
             Some(context) => context,
             None => {
-                let needs_decompressor = self.storage.spec().flags().read_tiling()
-                    != ReadTiling::ZeroCopy
+                let target_spec = self.storage.spec();
+                let needs_decompressor = target_spec.flags().read_tiling() != ReadTiling::ZeroCopy
                     || spec.flags().read_tiling() != ReadTiling::ZeroCopy;
-                thread_ctx =
-                    Context::thread_ctx_with(spec.read_params().clone(), needs_decompressor);
+                let read_params = target_spec.read_params().clone();
+                thread_ctx = Context::thread_ctx_with(read_params, needs_decompressor);
                 thread_ctx.as_ref()
             }
         };
