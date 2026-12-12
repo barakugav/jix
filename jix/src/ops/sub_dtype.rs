@@ -1,7 +1,9 @@
 use std::marker::PhantomData;
 
+use crate::array::storage_read_data_tiled;
 use crate::element_type::check_element_type;
 use crate::ops::prelude::*;
+use crate::storage::params::ReadSize;
 
 /// Extracts one named field from a struct dtype array.
 ///
@@ -105,6 +107,23 @@ where
     ) -> Result<()> {
         check_out_buf(&out, self.shape(), index, self.dtype().itemsize() as usize)?;
         let dst_dtype = self.dtype();
+
+        let inner_spec = self.array.spec();
+        if inner_spec.flags().read_tiling() != ReadTiling::ZeroCopy {
+            // Readers request to read a region sized by this array itemsize, and we would prefer
+            // to just forward this read to the inner array, but when the inner's dtype is much
+            // larger we split it to smaller reads.
+            let read_size = context.read_size();
+            let inner_itemsize = self.array.dtype().itemsize();
+            let nitems = index.size().iter().product::<usize>() as u64;
+            if nitems > 8 * read_size.nitems(inner_itemsize).1 {
+                let scale =
+                    |bytes: u64| bytes / inner_itemsize as u64 * dst_dtype.itemsize() as u64;
+                let read_size = ReadSize::new(scale(read_size.min), scale(read_size.max));
+                return storage_read_data_tiled(self, index, context, out, read_size);
+            }
+        }
+
         let tmp = self.array.read_data_pull(index, context)?;
 
         match out.0 {
@@ -194,6 +213,28 @@ mod tests {
     use crate::storage::{Index, StorageExt};
     use crate::{Array, TypeDyn};
 
+    #[test]
+    fn field_of_a_wide_struct_is_read_in_pieces() {
+        #[derive(Copy, Clone, crate::dtype::Dtyped)]
+        #[dtyped(crate = "crate")]
+        #[repr(C)]
+        struct Record {
+            label: u32,
+            payload: [u8; 1020],
+        }
+        let records = (0..100u32).map(|label| Record {
+            label,
+            payload: [7; 1020],
+        });
+        let mut a = Array::compact_ndarray(&ndarray::Array1::from_iter(records)).unwrap();
+        // 4 records per read, the 100 labels are one read at their own itemsize
+        a.read_params_mut().set_read_size((1024, 4096));
+        let labels = a.dtype_sub_field::<u32>("label");
+        let expected = ndarray::Array1::from_iter(0..100u32);
+        assert_eq!(labels.to_ndarray().unwrap(), expected);
+        assert_eq!(labels.compact().unwrap().to_ndarray().unwrap(), expected);
+    }
+
     #[derive(Copy, Clone, PartialEq, Debug, crate::dtype::Dtyped)]
     #[dtyped(crate = "crate")]
     #[repr(C)]
@@ -245,12 +286,12 @@ mod tests {
         let field = za.dtype_sub_field::<i32>("y");
         let ctx = Context::default();
 
-        // Pull path (out = None) must return a strided view of the parent buffer, not a copy.
+        // Pull path (out = None) must return a strided view of the inner buffer, not a copy.
         let view = field
             .storage()
             .read_data_pull(&Index::new(&[0], &[3]).unwrap(), &ctx)
             .unwrap();
-        // The give-away that it is zero-copy: the stride is the parent struct's stride (8 bytes),
+        // The give-away that it is zero-copy: the stride is the inner struct's stride (8 bytes),
         // not the field-packed stride (4) that a materialized copy would carry.
         assert_eq!(view.strides(), &[std::mem::size_of::<Pair>()]);
 
@@ -306,7 +347,7 @@ mod tests {
     #[test]
     fn zero_itemsize_field_is_rejected() {
         // A struct may legally carry a zero-sized field, and `SubDtype` hands that field's dtype back
-        // verbatim. The resulting view reuses the parent's spec, so it never passes through
+        // verbatim. The resulting view reuses the inner's spec, so it never passes through
         // `CompactParams::tune` - the check has to live in `SubDtype::new`.
         #[derive(Copy, Clone, PartialEq, Debug, crate::dtype::Dtyped)]
         #[dtyped(crate = "crate")]

@@ -5,6 +5,7 @@ use crate::{ArrayAny, ArrayAnyMut, ElementType, StorageBase};
 mod construct;
 
 mod read;
+pub(crate) use read::storage_read_data_tiled;
 
 mod compact;
 

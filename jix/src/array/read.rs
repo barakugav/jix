@@ -6,7 +6,7 @@ use crate::error::{
     Result, check_alloc_size, check_get_buffer_size, check_ndim, check_ranges, check_region_size,
     ensure,
 };
-use crate::storage::params::ReadTiling;
+use crate::storage::params::{ReadSize, ReadTiling};
 use crate::storage::{
     Index, OutBuf, StorageExt, StridedBuf, check_out_buf_dims, check_out_buf_impl, split_ranges,
 };
@@ -490,15 +490,17 @@ fn to_buf_strided_slow<'a, S: StorageBase>(
 ) -> Result<()> {
     // Erase the storage so the body is monomorphized once
     let storage: &dyn StorageBase = storage;
-    to_buf_strided_slow_dyn_dispatch(storage, index, context, out)
+    storage_read_data_tiled(storage, index, context, out, context.read_size())
 }
 
+/// Read `index` of `storage` in pieces of about `read_size` bytes each.
 #[inline(never)]
-fn to_buf_strided_slow_dyn_dispatch<'a>(
+pub(crate) fn storage_read_data_tiled<'a>(
     storage: &'a dyn StorageBase,
     index: &Index<'_>,
     context: &Context,
     out: OutBuf<'_, 'a>,
+    read_size: ReadSize,
 ) -> Result<()> {
     let to_ndarray_fn = match storage.shape().len() {
         0 => to_buf_strided_slow_dyn::<Dim<0>>,
@@ -510,7 +512,7 @@ fn to_buf_strided_slow_dyn_dispatch<'a>(
         6 => to_buf_strided_slow_dyn::<Dim<6>>,
         _ => to_buf_strided_slow_dyn::<DimDyn>,
     };
-    to_ndarray_fn(storage, index, context, out)
+    to_ndarray_fn(storage, index, context, out, read_size)
 }
 
 // index range and buffer size are not checked
@@ -520,6 +522,7 @@ fn to_buf_strided_slow_dyn<'a, D: Dimension>(
     index: &Index<'_>,
     context: &Context,
     out: OutBuf<'_, 'a>,
+    read_size: ReadSize,
 ) -> Result<()> {
     let shape = storage.shape();
     let ndim = index.ndim();
@@ -533,7 +536,7 @@ fn to_buf_strided_slow_dyn<'a, D: Dimension>(
     let read_shape = spec.read_shape_heuristic::<D>(
         max_shape.as_ref(),
         shape,
-        context.read_size().nitems(dtype.itemsize()),
+        read_size.nitems(dtype.itemsize()),
     );
     // Block-space begin/end for NdIter.
     let block_begin = D::vec(ndim, |dim| index.start()[dim] / read_shape[dim]);
