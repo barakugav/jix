@@ -7,7 +7,7 @@ use crate::ops::ElementwisePipeline;
 use crate::storage::{
     ArraySpec, ArrayStorageInfo, Index, OutBuf, StorageBase, StorageMut, StorageVariantRef,
 };
-use crate::{Context, ElementType, TypeDyn};
+use crate::{Context, ElementType};
 
 macro_rules! impl_array_storage_smart_ptr {
     (<$($gen:tt),*>, $Ptr:ty) => {
@@ -84,46 +84,6 @@ impl_array_storage_smart_ptr!(<S>, Box<S>, {
 });
 impl_array_storage_smart_ptr!(<S>, Rc<S>);
 impl_array_storage_smart_ptr!(<S>, Arc<S>);
-
-impl StorageBase for &dyn StorageBase {
-    type ElementType = TypeDyn;
-
-    #[inline(always)]
-    fn read_data<'a>(
-        &'a self,
-        index: &Index<'_>,
-        context: &Context,
-        out: OutBuf<'_, 'a>,
-    ) -> Result<()> {
-        (**self).read_data(index, context, out)
-    }
-
-    #[inline(always)]
-    fn shape(&self) -> &[u64] {
-        (**self).shape()
-    }
-
-    #[inline(always)]
-    fn dtype(&self) -> &Dtype {
-        (**self).dtype()
-    }
-
-    #[inline]
-    fn spec(&self) -> ArraySpec<'_> {
-        (**self).spec()
-    }
-
-    fn info(&self) -> ArrayStorageInfo<'_> {
-        (**self).info()
-    }
-
-    #[inline]
-    fn downcast_variant_ref(&self) -> Option<StorageVariantRef<'_>> {
-        (**self).downcast_variant_ref()
-    }
-
-    crate::ops::impl_element_type_change_default!();
-}
 
 macro_rules! impl_storage_mut_ptr {
     (<$($gen:tt),*>, $Ptr:ty) => {
