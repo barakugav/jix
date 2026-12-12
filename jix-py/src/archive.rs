@@ -228,8 +228,9 @@ impl<'a, 'py> FromPyObject<'a, 'py> for ArchiveValidation {
 ///     params: A dictionary with the optional keys `block_shape`, `block_size`, `codec`,
 ///         `compression_level`, `filters` and `split_byte_planes`, see
 ///         [`jix.compact()`][jix.compact]; other keys raise `TypeError` (`read_size` too, as it is
-///         not stored in the file). Unset keys are inherited from the source array. Ignored when
-///         the source is already compact.
+///         not stored in the file). Unset keys are inherited from the source array, except that
+///         setting any of `codec`, `compression_level` or `filters` resets the other two to their
+///         defaults. Ignored when the source is already compact.
 ///
 /// Examples:
 ///     ```python
