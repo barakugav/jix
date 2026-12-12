@@ -174,7 +174,16 @@ where
             .map_err(Error::io)?;
 
         let blocks_loc_offset = writer.stream_position().map_err(Error::io)?;
-        let block_data_offset = blocks_loc_offset + nblocks * size_of::<BlockLocation>() as u64;
+        let block_data_offset =
+            blocks_loc_offset.checked_add(nblocks * size_of::<BlockLocation>() as u64);
+        ensure!(
+            writer.base_offset <= toc_offset
+                && toc_offset <= blocks_loc_offset
+                && block_data_offset.is_some_and(|o| o <= i64::MAX as u64),
+            InvalidArgument,
+            "unexpected stream positions {toc_offset} and {blocks_loc_offset}, an archive must end before i64::MAX"
+        );
+        let block_data_offset = block_data_offset.unwrap();
 
         // Seek to data section; the loop writes there without seeking.
         writer

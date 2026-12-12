@@ -119,9 +119,12 @@ impl<R> ArchiveReader<R> {
         #[allow(clippy::seek_from_current)]
         let start = reader.seek(SeekFrom::Current(0)).map_err(Error::io)?;
         let end = reader.seek(SeekFrom::End(0)).map_err(Error::io)?;
-        reader
-            .seek(SeekFrom::Current(start as i64 - end as i64))
-            .map_err(Error::io)?;
+        ensure!(
+            end <= i64::MAX as u64,
+            InvalidArgument,
+            "stream position {end} is larger than i64::MAX"
+        );
+        reader.seek(SeekFrom::Start(start)).map_err(Error::io)?;
         let available = end.saturating_sub(start);
         let total_size = match length {
             Some(length) => {

@@ -395,10 +395,10 @@ impl Read for PyReader<'_> {
 impl Seek for PyReader<'_> {
     #[inline]
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
-        let (offset, whence): (i64, i32) = match pos {
-            SeekFrom::Start(n) => (n as i64, 0),
-            SeekFrom::Current(n) => (n, 1),
-            SeekFrom::End(n) => (n, 2),
+        let (offset, whence): (i128, i32) = match pos {
+            SeekFrom::Start(n) => (n.into(), 0),
+            SeekFrom::Current(n) => (n.into(), 1),
+            SeekFrom::End(n) => (n.into(), 2),
         };
         let result = self.seek_fn.call1((offset, whence)).map_err(py_to_io_err)?;
         if !result.is_none() {
@@ -512,10 +512,10 @@ impl Seek for PyWriter<'_> {
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
         // Python's seek(offset, whence) where whence:
         //   0 = SEEK_SET, 1 = SEEK_CUR, 2 = SEEK_END
-        let (offset, whence): (i64, i32) = match pos {
-            SeekFrom::Start(n) => (n as i64, 0),
-            SeekFrom::Current(n) => (n, 1),
-            SeekFrom::End(n) => (n, 2),
+        let (offset, whence): (i128, i32) = match pos {
+            SeekFrom::Start(n) => (n.into(), 0),
+            SeekFrom::Current(n) => (n.into(), 1),
+            SeekFrom::End(n) => (n.into(), 2),
         };
 
         // seek() may return the new absolute position, or None.

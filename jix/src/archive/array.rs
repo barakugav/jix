@@ -574,6 +574,15 @@ mod tests {
     }
 
     #[test]
+    fn read_from_a_position_past_i64_max_fails() {
+        let a = Array::compact_ndarray(&ndarray::array![1i32, 2, 3]).unwrap();
+        let mut buf = Cursor::new(Vec::new());
+        a.write_to(&mut buf, CompactParams::default()).unwrap();
+        buf.set_position(1 << 63);
+        assert!(Array::read_from(buf, None, ArchiveValidation::Strict).is_err());
+    }
+
+    #[test]
     fn deepest_struct_dtype_round_trips() {
         use crate::dtype::{DTYPE_NESTING_MAX, Dtype};
         let mut dtype = u8::DTYPE;
