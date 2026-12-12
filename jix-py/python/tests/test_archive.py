@@ -534,6 +534,7 @@ def test_pickle_format():
     assert func is jix._unpickle_array
     assert b"jix.jix" not in pickle.dumps(a)
     assert (version, kind) == (1, "Compact")
+    params.pop("read_size")
     assert params == {"block_shape_fixed_dims": [False]}
     buf = io.BytesIO()
     jix.write_array(a, buf)
@@ -545,7 +546,11 @@ def test_pickle_keeps_params():
     # Broadcasting unfixes the broadcast dim of the block shape
     row = jix.compact(np.zeros((1, 8), np.float32), params={"block_shape": [1, 8]})
     a2 = jix.compact(row.broadcast((8, 8)), params={"read_size": 32})
+    # The read size of a large block array, which a read from the archive would raise to one block
+    a3 = jix.compact(np.zeros(1 << 20, np.float32), params={"block_shape": [1 << 19]})
+    a3_read_size = a3.__reduce__()[1][2][1]["read_size"]
     for arr, params in [
+        (a3, {"block_shape_fixed_dims": [True], "read_size": a3_read_size}),
         (a, {"block_shape_fixed_dims": [True, True], "read_size": (64, 128)}),
         (a2, {"block_shape_fixed_dims": [False, True], "read_size": (32, 32)}),
     ]:
@@ -596,6 +601,7 @@ def test_pickle_plain_format():
     func, (version, kind, (np_arr, params)) = jix.asarray(data).__reduce__()
     assert func is jix._unpickle_array
     assert (version, kind) == (1, "Plain")
+    params.pop("read_size")
     assert params == {}
     assert type(np_arr) is np.ndarray
     np.testing.assert_array_equal(np_arr, data)
@@ -619,7 +625,7 @@ def test_pickle_plain_struct_and_inner_shape_dtypes():
 
     # `numpy()` expands an inner shape into trailing dims, so the pickle keeps the dtype
     y = jix.dtype_sub_field(jix.asarray(data), "y").plain()
-    assert y.__reduce__()[1][2][1] == {"dtype": np.dtype((np.float64, (2,)))}
+    assert y.__reduce__()[1][2][1]["dtype"] == np.dtype((np.float64, (2,)))
     b = pickle.loads(pickle.dumps(y))
     assert (b.dtype, b.shape) == (y.dtype, y.shape)
     np.testing.assert_array_equal(b.numpy(), data["y"])

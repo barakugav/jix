@@ -1,7 +1,7 @@
 use std::io::Cursor;
 
 use jix_core::__private::BlockShapeFixedDims;
-use jix_core::storage::{ArchiveValidation, CompactParams, ReadParams};
+use jix_core::storage::{ArchiveValidation, CompactParams};
 use jix_core::{Array, StorageBase};
 use numpy::{PyArrayDescr, PyArrayDescrMethods, PyUntypedArray, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyTypeError, PyValueError};
@@ -26,10 +26,7 @@ pub(crate) fn reduce_array<'py>(
     let arr = &array.arr;
 
     let params = PyDict::new(py);
-    let read_size = arr.read_params().read_size();
-    if read_size != ReadParams::default().read_size() {
-        params.set_item("read_size", read_size)?;
-    }
+    params.set_item("read_size", arr.read_params().read_size())?;
     if array.mutable() {
         params.set_item("mutable", true)?;
     }
