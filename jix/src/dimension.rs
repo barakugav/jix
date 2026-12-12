@@ -133,7 +133,7 @@ pub(crate) trait DimVec<T>:
 /// `DimDyn` stores the shape in a stack-allocated array with capacity [`NDIM_MAX`]. It is what a
 /// slice shape argument (`&[u64]`, `&Vec<u64>`) converts to.
 #[derive(Clone)]
-pub(crate) struct DimDyn(DimArray<u64>);
+pub(crate) struct DimDyn(pub(crate) DimArray<u64>);
 impl Dimension for DimDyn {
     const NDIM: Option<usize> = None;
     type Index<'a> = &'a [u64];

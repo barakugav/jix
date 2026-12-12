@@ -9,7 +9,7 @@ use crate::storage::compact::BlockSize;
 use crate::util::{
     DimArray, DimBitmap, DimIdx, DimPermutation, Idx, IterExt, ScaleWeight, scale_read_shape,
 };
-use crate::{Array, BLOCK_SIZE_BYTES_MAX, Dimension, StorageBase, dim_arr};
+use crate::{Array, BLOCK_SIZE_BYTES_MAX, Dimension, NDIM_MAX, StorageBase, dim_arr};
 
 const ELEMENT_COST_MAX: f32 = u64::MAX as f32; // 2^64
 
@@ -87,6 +87,12 @@ impl Default for ReadParams {
 }
 
 impl ReadParams {
+    pub(crate) fn default_for_block_size(block_size: u64) -> Self {
+        let read_size = ReadSize::default();
+        let read_size = ReadSize::new(read_size.min.max(block_size), read_size.max);
+        Self { read_size }
+    }
+
     /// The target byte range `(min, max)` for a single read region, see
     /// [`set_read_size`](Self::set_read_size).
     #[inline]
@@ -517,11 +523,8 @@ impl CompactParams {
                     * itemsize
             })
             .max(1);
-        self.read_params.get_or_insert_with(|| {
-            let read_size = ReadSize::default(); // derived from cache sizes
-            let read_size = ReadSize::new(read_size.min.max(block_size), read_size.max);
-            ReadParams { read_size }
-        });
+        self.read_params
+            .get_or_insert_with(|| ReadParams::default_for_block_size(block_size));
 
         self.block_shape = Some(block_shape);
         self.block_shape_fixed_dims = Some(block_shape_fixed_dims);
@@ -769,6 +772,27 @@ impl ArraySpecOwned {
             shared: Arc::new(shared),
             dynamic,
         }
+    }
+
+    pub(crate) fn new_uncompressed(
+        shape: &DimArray<u64>,
+        dtype: &Dtype,
+        flags: ArraySpecFlags,
+    ) -> Result<Self> {
+        let ndim = shape.len();
+        debug_assert!(ndim <= NDIM_MAX); // enforced by DimArray capacity
+        check_dtype_size_nonzero(dtype)?;
+        check_shape_overflow(shape, dtype.itemsize() as u64)?;
+        let block_size =
+            (crate::util::cpu_cache::cache_sizes().l1_data as u64).clamp(1, BLOCK_SIZE_BYTES_MAX);
+        Ok(Self::new(
+            dim_arr(ndim, |_| 1),
+            DimBitmap::filled(ndim, false),
+            block_size,
+            ReadParams::default_for_block_size(block_size),
+            None,
+            flags,
+        ))
     }
 
     #[inline]

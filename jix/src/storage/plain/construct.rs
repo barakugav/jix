@@ -3,11 +3,12 @@ use std::ptr::NonNull;
 
 use crate::dtype::{Dtype, Dtyped};
 use crate::error::{Result, bail, check_ndim, ensure, error};
-use crate::storage::params::{ArraySpecFlags, ReadTiling, read_layout_order_insert_dont_care_dim};
+use crate::storage::params::{
+    ArraySpecFlags, ArraySpecOwned, ReadTiling, read_layout_order_insert_dont_care_dim,
+};
 use crate::storage::plain::PlainDataOwned;
 use crate::storage::{
-    CompactParams, Plain, PlainBase, PlainData, PlainDataView, PlainDataViewMut, PlainView,
-    PlainViewMut,
+    Plain, PlainBase, PlainData, PlainDataView, PlainDataViewMut, PlainView, PlainViewMut,
 };
 use crate::util::{DimArray, DimIdx, DimPermutation, IterExt, SendSync, dim_arr};
 use crate::{Array, DimDyn, Dimension, ElementType, PlainArray, StorageBase, TypeDyn};
@@ -92,12 +93,11 @@ impl<A: PlainData> PlainBase<A, TypeDyn> {
             shape.as_slice()
         );
 
-        let mut spec = CompactParams::default().into_spec(
-            shape.as_slice(),
+        let mut spec = ArraySpecOwned::new_uncompressed(
+            &shape,
             &dtype,
             ArraySpecFlags::new().with_read_tiling(ReadTiling::ZeroCopy),
         )?;
-        spec.dynamic_mut().block_shape = dim_arr(ndim, |_| 1);
 
         // Layout order by contiguity: the outermost (largest stride) real dim comes first.
         {

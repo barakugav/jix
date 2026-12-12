@@ -5,7 +5,7 @@ use crate::error::{Result, check_dtype, check_get_range, check_ndim};
 use crate::ops::{ElementwisePipeline, ElementwisePipelineImpl, Operand};
 use crate::storage::params::{ArraySpecFlags, ArraySpecOwned, ReadTiling};
 use crate::storage::{
-    ArraySpec, ArrayStorageInfo, CompactParams, Index, OutBuf, OutBufInner, PlainView, StorageBase,
+    ArraySpec, ArrayStorageInfo, Index, OutBuf, OutBufInner, PlainView, StorageBase,
     StorageVariantRef, StridedBuf, check_out_buf, write_out_buf_slot,
 };
 use crate::util::{cast_slice, cast_slice_mut, dim_arr};
@@ -48,14 +48,12 @@ impl<T> Scalar<T> {
     {
         check_ndim(shape.len())?;
         let shape = DimDyn::from_slice(shape);
-        let ndim = shape.ndim();
 
-        let mut spec = CompactParams::default().into_spec(
-            shape.as_slice(),
+        let mut spec = ArraySpecOwned::new_uncompressed(
+            &shape.0,
             &T::DTYPE,
             ArraySpecFlags::new().with_read_tiling(ReadTiling::ZeroCopy),
         )?;
-        spec.dynamic_mut().block_shape = dim_arr(ndim, |_| 1);
         // Reading a scalar element is free, and it broadcasts over every dimension.
         spec.dynamic_mut().element_cost = 0.0;
 
@@ -209,6 +207,18 @@ mod tests {
         T: Dtyped,
     {
         Ok(Array::from_storage(Scalar::new(value, shape)?))
+    }
+
+    #[test]
+    fn shape_that_no_block_layout_pads_without_overflow() {
+        // A * B fits u64 with less than B to spare, so padding B by one item would overflow, and
+        // an odd B has no power-of-two block. A scalar has no blocks to pad to.
+        let b = (1u64 << 31) + 1;
+        let a = u64::MAX / b;
+        for shape in [[a, b, 1], [0, (1 << 32) - 1, (1 << 32) + 1]] {
+            let s = plain_scalar(7u8, &shape).unwrap();
+            assert_eq!(s.storage().spec().block_shape().as_slice(), &[1, 1, 1]);
+        }
     }
 
     #[test]
