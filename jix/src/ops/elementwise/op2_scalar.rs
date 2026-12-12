@@ -49,6 +49,9 @@ where
         status: &mut ArithmeticStatus,
         simd: S,
     ) -> [Self::Output; N] {
+        if size_of::<T2>() > SIMD_MAX_ITEMSIZE {
+            return xs.map(|x| self.kernel.apply(x, self.scalar, status));
+        }
         self.kernel.apply_bulk(xs, [self.scalar; N], status, simd)
     }
 }
@@ -71,9 +74,16 @@ where
         status: &mut ArithmeticStatus,
         simd: S,
     ) -> [Self::Output; N] {
+        if size_of::<T2>() > SIMD_MAX_ITEMSIZE {
+            return xs.map(|x| self.kernel.apply(self.scalar, x, status));
+        }
         self.kernel.apply_bulk([self.scalar; N], xs, status, simd)
     }
 }
+
+/// If the scalar type is larger than this value, we fall back to applying the operation one element
+/// at a time instead of using SIMD bulk operations. Otherwise this could overflow the stack.
+const SIMD_MAX_ITEMSIZE: usize = 256;
 
 macro_rules! define_op2_scalar {
     (@lhs true, $ScalarOp:ident, $Kernel:ident, $Trait:ident, $CoreTrait:ident, $core_fn:ident) => {
@@ -258,6 +268,39 @@ pub(crate) mod tests {
                 Ok(())
             })
             .unwrap();
+    }
+
+    #[test]
+    fn wide_scalar_is_not_splatted() {
+        // A 64 KiB scalar splatted once per u8 lane would overflow the stack.
+        #[derive(Clone, Copy)]
+        struct Table([u8; 64 << 10]);
+        impl crate::scalar::BitAnd<Table> for u8 {
+            type Output = u8;
+            fn bitand(self, rhs: Table) -> u8 {
+                self & rhs.0[self as usize]
+            }
+        }
+        impl crate::scalar::Sub<u8> for Table {
+            type Output = u8;
+            fn sub(self, rhs: u8) -> u8 {
+                self.0[rhs as usize].wrapping_sub(rhs)
+            }
+        }
+
+        let table = Table(std::array::from_fn(|i| (i * 7 + 3) as u8));
+        let nd = ndarray::Array1::from_iter((0..4096u32).map(|i| i as u8));
+        let a = crate::Array::compact_ndarray(&nd).unwrap();
+        let and = crate::ops::BitAndScalar::<_, _, super::Rhs>::new_array(a.clone(), table);
+        assert_eq!(
+            and.unwrap().to_ndarray().unwrap(),
+            nd.mapv(|x| x & table.0[x as usize])
+        );
+        let sub = crate::ops::SubScalar::<_, _, super::Lhs>::new_array(table, a);
+        assert_eq!(
+            sub.unwrap().to_ndarray().unwrap(),
+            nd.mapv(|x| table.0[x as usize].wrapping_sub(x))
+        );
     }
 
     /// Tests `array op scalar` and `scalar op array` against `$body` per element.
