@@ -883,6 +883,7 @@ impl<'a> ArraySpec<'a> {
             max_shape,
             array_shape,
             read_size_nitems,
+            u64::MAX,
             self.read_shape_scale_weight(),
             order.iter(),
         );

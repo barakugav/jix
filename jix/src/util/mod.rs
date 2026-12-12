@@ -460,8 +460,8 @@ impl ScaleWeight {
 ///
 /// A non-[`NONE`](ScaleWeight::NONE) `weight[d]` means a tile that does not cover `d` re-reads
 /// underlying data once per band, so growing `d` saves work: it may grow the tile up to
-/// `2 * max_nitems` items. Other dims stop at `min_nitems`, since past that a bigger tile only
-/// costs cache.
+/// `2 * max_nitems` items, but never past `hard_max_nitems`. Other dims stop at `min_nitems`, since
+/// past that a bigger tile only costs cache.
 ///
 /// 1. clamp each scaled dim into `[1, max_shape]`,
 /// 2. scale down to `<= max_nitems` if the seed itself does not fit, shrinking the lowest-priority
@@ -478,6 +478,7 @@ pub(crate) fn scale_read_shape(
     max_shape: &[u64],
     array_shape: &[u64],
     target_nitems: (u64, u64),
+    hard_max_nitems: u64,
     weight: &[ScaleWeight],
     scale_order: impl Iterator<Item = usize>,
 ) {
@@ -514,7 +515,7 @@ pub(crate) fn scale_read_shape(
         let target = if weight[dim].is_none() {
             min_nitems
         } else {
-            max_nitems.saturating_mul(2)
+            max_nitems.saturating_mul(2).min(hard_max_nitems)
         };
         let mult_by_budget = target / current_volume.max(1);
         let mult_by_range = dim_len.div_ceil(read_shape[dim]);
@@ -1072,6 +1073,7 @@ mod tests {
             &total,
             &total,
             (16, 256),
+            u64::MAX,
             &[ScaleWeight::NONE],
             0..1,
         );
@@ -1090,6 +1092,7 @@ mod tests {
             &total,
             &total,
             (16, 256),
+            u64::MAX,
             &[ScaleWeight::NONE],
             0..1,
         );
@@ -1113,6 +1116,7 @@ mod tests {
             &shape,
             &shape,
             (1, 200),
+            u64::MAX,
             &[ScaleWeight::NONE, ScaleWeight::FULL],
             [0usize, 1].into_iter(),
         );
@@ -1130,25 +1134,30 @@ mod tests {
         // Seed [4, 4] on a [1000, 1000] array, budget (16, 64). Dim 1 is highest priority in both
         // runs; it may only spend past the max budget when its weight says covering it saves work.
         let shape = [1000u64, 1000];
-        let scale = |weight: [ScaleWeight; 2]| {
+        let scale = |weight: [ScaleWeight; 2], hard_max: u64| {
             let mut read_shape = DimDyn::from_fn(2, |_| 4);
             scale_read_shape(
                 read_shape.as_mut_slice(),
                 &shape,
                 &shape,
                 (16, 64),
+                hard_max,
                 &weight,
                 [0usize, 1].into_iter(),
             );
             read_shape[0] * read_shape[1]
         };
         assert!(
-            scale([ScaleWeight::NONE; 2]) <= 64,
+            scale([ScaleWeight::NONE; 2], u64::MAX) <= 64,
             "nothing to cover -> stop at the min budget"
         );
         assert!(
-            scale([ScaleWeight::NONE, ScaleWeight::FULL]) > 64,
+            scale([ScaleWeight::NONE, ScaleWeight::FULL], u64::MAX) > 64,
             "a dim worth covering may overshoot"
+        );
+        assert!(
+            scale([ScaleWeight::NONE, ScaleWeight::FULL], 64) <= 64,
+            "but never past the hard max"
         );
     }
 
@@ -1163,6 +1172,7 @@ mod tests {
             &shape,
             &shape,
             (200, 200),
+            u64::MAX,
             &[ScaleWeight::NONE; 2],
             std::iter::once(1usize),
         );

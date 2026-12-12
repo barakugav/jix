@@ -112,6 +112,7 @@ unsafe fn write_data_impl<'a, D: Dimension>(
         touched_blocks_shape.as_ref(),
         touched_blocks_shape.as_ref(),
         (min_chunk, max_chunk),
+        isize::MAX as u64 / block_len.max(1) as u64,
         spec.read_shape_scale_weight(),
         spec.read_shape_scale_order().iter(),
     );

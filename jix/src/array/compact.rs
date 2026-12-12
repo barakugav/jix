@@ -234,6 +234,7 @@ fn compact_into_builder_dyn<B: BlockTableBuilder, D: Dimension>(
         block_grid_shape.as_ref(),
         block_grid_shape.as_ref(),
         (min_chunk, max_chunk),
+        isize::MAX as u64 / block_size_bytes.max(1) as u64,
         spec.read_shape_scale_weight(),
         spec.read_shape_scale_order().iter(),
     );
