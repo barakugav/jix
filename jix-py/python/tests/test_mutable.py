@@ -190,6 +190,18 @@ def test_setitem_python_int_out_of_range_raises(kind):
     np.testing.assert_array_equal(a.numpy(), [255, 0])
 
 
+def test_shares_storage_visits_a_shared_sub_expression_once():
+    a = jix.compact(np.full(4, 2.0), mutable=True)
+    x = a + 0
+    for _ in range(60):
+        x = 0.5 * (x + a / x)  # reads the previous x twice, 2^60 paths
+    t = jix.compact(np.zeros(4), mutable=True)
+    assert not jix.shares_storage(x, t)
+    assert jix.shares_storage(x, a)
+    t[...] = x
+    np.testing.assert_allclose(t.numpy(), np.sqrt(2.0))
+
+
 @pytest.mark.parametrize("kind", KINDS)
 def test_shares_storage(kind):
     a = new_mutable(kind, np.zeros((3, 4)))
