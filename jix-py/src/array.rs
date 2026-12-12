@@ -19,8 +19,8 @@ use pyo3::types::{PyAnyMethods, PyComplex, PyDict, PyFloat, PyInt, PyString, PyT
 
 use crate::dtype::dtype_to_numpy;
 use crate::misc::shares_storage_impl;
-use crate::ops::common::broadcast_strides;
-use crate::ops::{Operand, RoundingMode, broadcast_array_impl, cast_safe};
+use crate::ops::common::{broadcast_strides, trailing_dims_c_contiguous};
+use crate::ops::{Operand, RoundingMode, broadcast_array_impl, cast_safe, plain_from_numpy};
 use crate::type_hint::{
     Dim, ItemOrTuple, NumpyArray, NumpyDtype, Shape, ShapeLen, ValueOrUnimplemented,
 };
@@ -956,7 +956,30 @@ impl PyArray {
             ));
         };
         let (index, out_shape, drop_dims) = self.parse_index(Some(index))?;
-        let value = Operand::from_any(value)?;
+        let dtype = self_mut.dtype();
+        let value = if dtype.shape().is_empty() || value.is_instance_of::<PyArray>() {
+            Operand::from_any(value)?
+        } else {
+            // NumPy holds an inner shape as trailing dims of the base dtype: cast the value to the
+            // base dtype, broadcast its trailing dims to the inner shape, then fold them back
+            let mut base = dtype.clone();
+            base.set_shape(&[]).into_py_result()?;
+            let value = cast_safe(Operand::from_any(value)?, &base)?;
+            let value = Bound::new(py, PyArray::new(value))?;
+            let value = PyArray::numpy(&value, None, None, None)?.0;
+            let outer_ndim = value.ndim().saturating_sub(dtype.shape().len());
+            let mut shape = value.shape()[..outer_ndim].to_vec();
+            shape.extend(dtype.shape().iter().map(|&d| d as usize));
+            let numpy = py.import("numpy")?;
+            let value = numpy.call_method1("broadcast_to", (value, shape))?;
+            let mut value = value.cast_into::<PyUntypedArray>()?;
+            if !trailing_dims_c_contiguous(&value, outer_ndim) {
+                value = numpy
+                    .call_method1("ascontiguousarray", (value,))?
+                    .cast_into()?;
+            }
+            Operand::Array(plain_from_numpy(value, dtype.clone(), None)?)
+        };
         py.detach(|| {
             let value = cast_safe(value, self_mut.dtype())?;
 
