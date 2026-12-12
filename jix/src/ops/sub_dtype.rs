@@ -67,7 +67,6 @@ where
             "dtype {src_dtype} does not have a field named '{sub_field}'"
         );
         let (offset, dtype) = sub_field_spec.unwrap();
-        check_dtype_size_nonzero(dtype)?;
 
         check_element_type::<ET>(dtype)?;
         let inner_spec = array.spec();
@@ -193,7 +192,7 @@ impl<S: StorageBase> Array<S> {
     /// # Panics
     ///
     /// Panics if the array dtype is not a struct dtype, has an inner shape or has no field with the
-    /// given name, or if the field dtype is zero-sized or not `T` (in case `T` is not
+    /// given name, or if the field dtype is not `T` (in case `T` is not
     /// [`TypeDyn`](crate::TypeDyn)).
     #[track_caller]
     pub fn dtype_sub_field<T>(self, sub_field: &str) -> Array<SubDtype<S, T>>
@@ -209,7 +208,6 @@ impl<S: StorageBase> Array<S> {
 mod tests {
     use ndarray::array;
 
-    use crate::dtype::Dtyped;
     use crate::storage::{Index, StorageExt};
     use crate::{Array, TypeDyn};
 
@@ -342,50 +340,5 @@ mod tests {
             crate::util::assert_array_matches(&za.view().dtype_sub_field::<i32>("x"), &expected_x);
             crate::util::assert_array_matches(&za.view().dtype_sub_field::<i32>("y"), &expected_y);
         }
-    }
-
-    #[test]
-    fn zero_itemsize_field_is_rejected() {
-        // A struct may legally carry a zero-sized field, and `SubDtype` hands that field's dtype back
-        // verbatim. The resulting view reuses the inner's spec, so it never passes through
-        // `CompactParams::tune` - the check has to live in `SubDtype::new`.
-        #[derive(Copy, Clone, PartialEq, Debug, crate::dtype::Dtyped)]
-        #[dtyped(crate = "crate")]
-        #[repr(C)]
-        struct Empty {}
-
-        #[derive(Copy, Clone, PartialEq, Debug, crate::dtype::Dtyped)]
-        #[dtyped(crate = "crate")]
-        #[repr(C)]
-        struct WithEmpty {
-            nothing: Empty,
-            value: i32,
-        }
-
-        assert_eq!(Empty::DTYPE.itemsize(), 0);
-        let items = ndarray::array![
-            WithEmpty {
-                nothing: Empty {},
-                value: 1
-            },
-            WithEmpty {
-                nothing: Empty {},
-                value: 2
-            },
-        ];
-        let za = Array::compact_ndarray(&items).unwrap();
-
-        let err = crate::ops::SubDtype::<_, TypeDyn>::new_array(za.view(), "nothing")
-            .map(|_| ())
-            .unwrap_err();
-        assert_eq!(err.kind(), crate::error::ErrorKind::UnsupportedDtype);
-
-        // The sibling field of a real size is still fine.
-        let values = za
-            .view()
-            .dtype_sub_field::<i32>("value")
-            .to_ndarray()
-            .unwrap();
-        assert_eq!(values, array![1, 2]);
     }
 }

@@ -16,7 +16,7 @@ use crate::util::IntoPyResult;
 ///
 /// Raises:
 ///     TypeError: If the array dtype is not a struct dtype, has an inner shape or does not have a
-///         field named `sub_field`, or if that field is zero-sized.
+///         field named `sub_field`.
 ///
 /// Returns:
 ///     A [`jix.Array`][jix.Array] view of the field.
