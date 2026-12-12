@@ -214,11 +214,12 @@ fn derive_dtyped_impl(input: syn::DeriveInput) -> syn::Result<TokenStream> {
         }
     });
 
+    let where_predicates = where_clause.map(|w| &w.predicates);
     let tokens = quote::quote! {
         unsafe impl #impl_generics #jix_crate::dtype::Dtyped for #struct_name #ty_generics
         where
             #(#field_types: #jix_crate::dtype::Dtyped,)*
-            #where_clause
+            #where_predicates
         {
             const DTYPE: #jix_crate::dtype::Dtype = { #tokens };
         }

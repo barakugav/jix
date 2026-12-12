@@ -151,6 +151,31 @@ fn repr_transparent_forwards_inner_dtype() {
     assert_eq!(Meters::DTYPE.scalar_kind(), f32::DTYPE.scalar_kind());
 }
 
+// ---- where clauses ----
+
+#[derive(Copy, Clone, Dtyped)]
+#[dtyped(crate = "::jix_core")]
+#[repr(transparent)]
+struct Wrapper<T>(T)
+where
+    T: Copy;
+
+#[derive(Copy, Clone, Dtyped)]
+#[dtyped(crate = "::jix_core")]
+#[repr(C)]
+struct WithWhere
+where
+    u32: Copy,
+{
+    a: u32,
+}
+
+#[test]
+fn where_clause_is_kept() {
+    assert_eq!(<Wrapper<f64> as Dtyped>::DTYPE, f64::DTYPE);
+    assert_eq!(WithWhere::DTYPE.fields().unwrap()[0].dtype, u32::DTYPE);
+}
+
 // ---- zero-sized struct ----
 
 #[derive(Copy, Clone, Dtyped)]
