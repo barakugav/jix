@@ -14,11 +14,12 @@ use crate::util::IntoPyResult;
 /// **Broadcasting**: the shapes of `condition`, `x`, and `y` are broadcast to a common shape
 /// following numpy rules, which is the output shape.
 ///
-/// If `condition` is a scalar, or `x` and `y` are the same object, the selected operand is returned
-/// as is (after broadcasting and type promotion).
+/// If `condition` is a scalar (a Python bool, a NumPy bool scalar or a 0-d NumPy array, but not a
+/// 0-d jix array), or `x` and `y` are the same object, the selected operand is returned as is
+/// (after broadcasting and type promotion), and the other one is never read.
 ///
-/// As in NumPy, `x` and `y` are evaluated in full: an integer error in an element that is not
-/// selected still raises, so `where(b != 0, a // b, 0)` raises for a zero in `b`. Use
+/// Otherwise, as in NumPy, `x` and `y` are evaluated in full: an integer error in an element that
+/// is not selected still raises, so `where(b != 0, a // b, 0)` raises for a zero in `b`. Use
 /// `a // where(b != 0, b, 1)` instead.
 ///
 /// Args:
