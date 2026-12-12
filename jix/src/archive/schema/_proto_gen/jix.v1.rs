@@ -31,7 +31,7 @@ pub struct ZstdCodec {
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct Filter {
-    #[prost(oneof = "filter::Kind", tags = "1, 2")]
+    #[prost(oneof = "filter::Kind", tags = "1, 2, 3")]
     pub kind: ::core::option::Option<filter::Kind>,
 }
 /// Nested message and enum types in `Filter`.
@@ -42,6 +42,58 @@ pub mod filter {
         ByteShuffle(()),
         #[prost(message, tag = "2")]
         BitShuffle(()),
+        #[prost(message, tag = "3")]
+        Delta(super::DeltaFilter),
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DeltaFilter {
+    #[prost(uint32, tag = "1")]
+    pub dim: u32,
+    #[prost(enumeration = "delta_filter::Kind", tag = "2")]
+    pub kind: i32,
+}
+/// Nested message and enum types in `DeltaFilter`.
+pub mod delta_filter {
+    #[derive(
+        Clone,
+        Copy,
+        Debug,
+        PartialEq,
+        Eq,
+        Hash,
+        PartialOrd,
+        Ord,
+        ::prost::Enumeration
+    )]
+    #[repr(i32)]
+    pub enum Kind {
+        Unspecified = 0,
+        /// The delta is computed on raw unsigned bits (and wraps), floats included.
+        ///
+        /// For dtypes of size 2,4,8 the delta is computed on words of matching size. For other sizes,
+        /// it is computed byte by byte (no carry bit from one byte to the next).
+        Unsigned = 1,
+    }
+    impl Kind {
+        /// String value of the enum field names used in the ProtoBuf definition.
+        ///
+        /// The values are not transformed in any way and thus are considered stable
+        /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+        pub fn as_str_name(&self) -> &'static str {
+            match self {
+                Self::Unspecified => "KIND_UNSPECIFIED",
+                Self::Unsigned => "KIND_UNSIGNED",
+            }
+        }
+        /// Creates an enum from field names used in the ProtoBuf definition.
+        pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+            match value {
+                "KIND_UNSPECIFIED" => Some(Self::Unspecified),
+                "KIND_UNSIGNED" => Some(Self::Unsigned),
+                _ => None,
+            }
+        }
     }
 }
 /// Description of a type layout and inner fields

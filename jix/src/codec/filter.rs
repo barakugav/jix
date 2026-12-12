@@ -1,6 +1,6 @@
-use crate::codec::MAX_FILTERS;
 use crate::codec::bit_shuffle::BitShuffleFilter;
 use crate::codec::byte_shuffle::ByteShuffleFilter;
+use crate::codec::{MAX_FILTERS, delta};
 use crate::dimension::{DimArray, NDIM_MAX};
 use crate::dtype::{Dtype, Dtyped};
 use crate::error::{Result, ensure};
@@ -42,6 +42,16 @@ pub enum Filter {
     ///
     /// The filters after it get the block as a 1-d run of bytes.
     BitShuffle,
+    /// Replaces each element with its difference from the element before it along `dim` of the
+    /// block, which is small for smooth data.
+    ///
+    /// The difference is taken on the raw bits, as an unsigned int of the element's size (of each
+    /// byte for sizes other than 2, 4 and 8) that wraps around, so it is lossless for any dtype,
+    /// floats included.
+    Delta {
+        /// The block dim to take the differences along.
+        dim: usize,
+    },
 }
 impl Filter {
     pub(crate) fn encode(
@@ -51,9 +61,13 @@ impl Filter {
         layout: &FilterLayout<'_>,
         buf_pool: &BufferPool,
     ) {
+        let (dtype, shape) = (layout.dtype, layout.shape);
         match self {
-            Filter::ByteShuffle => ByteShuffleFilter.encode(src, dst, layout.dtype, buf_pool),
-            Filter::BitShuffle => BitShuffleFilter.encode(src, dst, layout.dtype, buf_pool),
+            Filter::ByteShuffle => ByteShuffleFilter.encode(src, dst, dtype, buf_pool),
+            Filter::BitShuffle => BitShuffleFilter.encode(src, dst, dtype, buf_pool),
+            Filter::Delta { dim } => {
+                delta::encode(src, dst, dtype.itemsize() as usize, shape, *dim)
+            }
         }
     }
 
@@ -64,9 +78,13 @@ impl Filter {
         layout: &FilterLayout<'_>,
         buf_pool: &BufferPool,
     ) {
+        let (dtype, shape) = (layout.dtype, layout.shape);
         match self {
-            Filter::ByteShuffle => ByteShuffleFilter.decode(src, dst, layout.dtype, buf_pool),
-            Filter::BitShuffle => BitShuffleFilter.decode(src, dst, layout.dtype, buf_pool),
+            Filter::ByteShuffle => ByteShuffleFilter.decode(src, dst, dtype, buf_pool),
+            Filter::BitShuffle => BitShuffleFilter.decode(src, dst, dtype, buf_pool),
+            Filter::Delta { dim } => {
+                delta::decode(src, dst, dtype.itemsize() as usize, shape, *dim)
+            }
         }
     }
 }
@@ -159,6 +177,12 @@ pub(crate) fn compute_filters_input_layout(
                 layout.shape = DimArray::from_slice(&[nbytes]).unwrap();
                 layout.dtype = u8::DTYPE;
             }
+            Filter::Delta { dim } => ensure!(
+                *dim < shape.len(),
+                InvalidArgument,
+                "Delta dim {dim} is out of range for the {} block dims",
+                shape.len()
+            ),
         }
     }
     if filters.is_empty() {
@@ -226,10 +250,14 @@ pub(super) mod tests {
                 .map(|l| (l.dtype.itemsize(), l.shape.to_vec()))
                 .collect::<Vec<_>>()
         };
-        let filters = [Filter::ByteShuffle, Filter::BitShuffle];
-        let expected = [(4, vec![16, 3]), (1, vec![4, 16, 3])];
+        let filters = [
+            Filter::ByteShuffle,
+            Filter::Delta { dim: 2 },
+            Filter::BitShuffle,
+        ];
+        let expected = [(4, vec![16, 3]), (1, vec![4, 16, 3]), (1, vec![4, 16, 3])];
         assert_eq!(shapes(&filters, &f32::DTYPE, &[16, 3]), expected);
-        let expected = [(1, vec![16, 3]), (1, vec![1, 16, 3])];
+        let expected = [(1, vec![16, 3]), (1, vec![1, 16, 3]), (1, vec![1, 16, 3])];
         assert_eq!(shapes(&filters, &u8::DTYPE, &[16, 3]), expected);
 
         // No room for the bytes dim of an 8-dim block, so a byte shuffle must be its last filter
@@ -237,6 +265,7 @@ pub(super) mod tests {
         for filters in [
             vec![Filter::ByteShuffle],
             vec![Filter::BitShuffle, Filter::ByteShuffle],
+            vec![Filter::Delta { dim: 7 }, Filter::ByteShuffle],
         ] {
             assert!(compute_filters_input_layout(&filters, &u16::DTYPE, &block_shape).is_ok());
         }

@@ -22,5 +22,20 @@ message Filter {
   oneof kind {
     google.protobuf.Empty byte_shuffle = 1;
     google.protobuf.Empty bit_shuffle = 2;
+    DeltaFilter delta = 3;
+  }
+}
+
+message DeltaFilter {
+  uint32 dim = 1;
+  Kind kind = 2;
+
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    // The delta is computed on raw unsigned bits (and wraps), floats included.
+    //
+    // For dtypes of size 2,4,8 the delta is computed on words of matching size. For other sizes,
+    // it is computed byte by byte (no carry bit from one byte to the next).
+    KIND_UNSIGNED = 1;
   }
 }

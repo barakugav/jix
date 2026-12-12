@@ -147,6 +147,10 @@ where
                     kind: Some(match f {
                         Filter::ByteShuffle => schema::filter::Kind::ByteShuffle(()),
                         Filter::BitShuffle => schema::filter::Kind::BitShuffle(()),
+                        Filter::Delta { dim } => schema::filter::Kind::Delta(schema::DeltaFilter {
+                            dim: *dim as u32,
+                            kind: schema::delta_filter::Kind::Unsigned as i32,
+                        }),
                     }),
                 })
                 .collect(),
@@ -296,9 +300,19 @@ where
             .filters
             .iter()
             .map(|f| {
-                Ok(match f.kind {
+                Ok(match &f.kind {
                     Some(schema::filter::Kind::ByteShuffle(())) => Filter::ByteShuffle,
                     Some(schema::filter::Kind::BitShuffle(())) => Filter::BitShuffle,
+                    Some(schema::filter::Kind::Delta(f)) => {
+                        ensure!(
+                            f.kind() == schema::delta_filter::Kind::Unsigned,
+                            InvalidArchive,
+                            "unsupported delta filter kind"
+                        );
+                        Filter::Delta {
+                            dim: f.dim as usize,
+                        }
+                    }
                     None => {
                         bail!(InvalidArchive, "unknown filter in header");
                     }

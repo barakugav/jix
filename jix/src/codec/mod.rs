@@ -8,6 +8,7 @@ mod filter;
 pub use filter::*;
 mod bit_shuffle;
 mod byte_shuffle;
+mod delta;
 
 use std::num::NonZero;
 
@@ -434,7 +435,7 @@ mod tests {
     #[cfg_attr(miri, ignore)] // zstd
     fn split_byte_planes_splits_along_dim_0() {
         use crate::dtype::Dtyped;
-        use Filter::{BitShuffle, ByteShuffle};
+        use Filter::{BitShuffle, ByteShuffle, Delta};
 
         // Noisy low bytes and skewed high bytes, which code best with a table per plane
         let mut x = 0xe05431c3107381a9u64;
@@ -453,8 +454,11 @@ mod tests {
             (&[4096][..], vec![ByteShuffle], true),
             (&[4096], vec![BitShuffle], false),
             (&[4096], vec![ByteShuffle, BitShuffle], false),
+            (&[4096], vec![ByteShuffle, Delta { dim: 1 }], true),
+            (&[4096], vec![Delta { dim: 0 }, ByteShuffle], true),
             (&[4096], vec![], false),
             (&[64, 64], vec![], true),
+            (&[64, 64], vec![Delta { dim: 1 }], true),
             (&[64, 64], vec![BitShuffle], false),
         ] {
             let encoded = [false, true].map(|split| {
@@ -509,6 +513,78 @@ mod tests {
 
         let array = Array::compact_ndarray_with(&nd, params).unwrap();
         assert_eq!(array.to_ndarray().unwrap(), nd);
+    }
+
+    #[test]
+    fn dim_filters_round_trip_through_an_archive() {
+        use std::io::Cursor;
+
+        use crate::Array;
+        use crate::storage::{ArchiveValidation, CompactParams};
+
+        // (time, channels), with edge blocks along both dims
+        let nd = ndarray::Array2::from_shape_fn((50, 7), |(t, c)| (t * t) as f32 - c as f32);
+        let filters = [
+            Filter::Delta { dim: 0 },
+            Filter::Delta { dim: 1 },
+            Filter::ByteShuffle,
+        ];
+        let params = CompactParams::new()
+            .block_shape(&[16, 4])
+            .unwrap()
+            .filters(&filters)
+            .unwrap();
+        let array = Array::compact_ndarray_with(&nd, params).unwrap();
+        assert_eq!(array.to_ndarray().unwrap(), nd);
+
+        let mut buf = Cursor::new(Vec::new());
+        array.write_to(&mut buf, CompactParams::default()).unwrap();
+        buf.set_position(0);
+        let loaded = Array::read_from(buf, None, ArchiveValidation::Strict).unwrap();
+        assert!(matches!(
+            loaded.compression_filters(),
+            [Filter::Delta { dim: 0 }, Filter::Delta { dim: 1 }, ..]
+        ));
+        assert_eq!(
+            loaded.into_typed::<f32>().unwrap().to_ndarray().unwrap(),
+            nd
+        );
+    }
+
+    #[test]
+    fn dim_filters_after_a_byte_shuffle_round_trip() {
+        use crate::Array;
+        use crate::storage::CompactParams;
+
+        // (time, channels): the byte shuffle gives (bytes, time, channels)
+        let nd = ndarray::Array2::from_shape_fn((50, 7), |(t, c)| (t * t) as f32 - c as f32);
+        let filters = [Filter::ByteShuffle, Filter::Delta { dim: 2 }];
+        let params = CompactParams::new()
+            .block_shape(&[16, 4])
+            .unwrap()
+            .filters(&filters)
+            .unwrap();
+        let array = Array::compact_ndarray_with(&nd, params).unwrap();
+        assert_eq!(array.to_ndarray().unwrap(), nd);
+
+        // The block has 2 dims, but the filters after the byte shuffle get 3
+        let params = CompactParams::new()
+            .filters(&[Filter::Delta { dim: 2 }, Filter::ByteShuffle])
+            .unwrap();
+        assert!(Array::compact_ndarray_with(&nd, params).is_err());
+    }
+
+    #[test]
+    fn dim_filters_that_do_not_fit_the_block_error() {
+        use crate::Array;
+        use crate::storage::CompactParams;
+
+        let nd = ndarray::Array2::<u16>::zeros((8, 8));
+        let params = CompactParams::new()
+            .filters(&[Filter::Delta { dim: 2 }])
+            .unwrap();
+        let err = Array::compact_ndarray_with(&nd, params).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidArgument);
     }
 
     #[test]

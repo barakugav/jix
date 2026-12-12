@@ -2002,10 +2002,13 @@ impl PyArray {
 ///             the default, is `"zstd"`.
 ///         - `compression_level`: Compression level passed to the codec.
 ///             Higher values compress more but are slower to encode. Defaults to 3.
-///         - `filters`: List of filters applied to the raw block bytes *before* compression.
-///             Filters improve the compression ratio for typed numeric data: `"byte-shuffle"`
-///             groups bytes by significance (e.g. all high bytes together, then all low bytes);
-///             `"bit-shuffle"` groups bits across elements. Defaults to `["byte-shuffle"]`.
+///         - `filters`: List of filters applied to the raw block bytes *before* compression,
+///             each a name or a `(name, options)` tuple, with the options as a dict. Filters
+///             improve the compression ratio for typed numeric data: `"byte-shuffle"` groups bytes
+///             by significance (e.g. all high bytes together, then all low bytes);
+///             `"bit-shuffle"` groups bits across elements; `("delta", {"dim": 0})` replaces each
+///             element with its difference from the one before it along a block dim (here dim 0).
+///             Defaults to `["byte-shuffle"]`.
 ///         - `split_byte_planes`: If `True`, each plane of a block, a slice along dim 0 of the
 ///             output of the last filter, is compressed on its own, with its own Zstd tables. After
 ///             `"byte-shuffle"` there is a plane per byte of the element (e.g. the first byte of
@@ -2139,8 +2142,14 @@ pub(crate) fn resolve_array_params(
     let read_size = extract_arg!("read_size", ItemOrTuple<u64>, "int or tuple[int]")?;
     let codec = extract_arg!("codec", PyBackedStr, "str")?;
     let compression_level = extract_arg!("compression_level", i32, "int")?;
-    let filters = extract_arg!("filters", Vec<PyBackedStr>, "list[str]")?;
+    let filters = extract_arg!("filters", Vec<FilterArg>, "list[str | tuple[str, dict]]")?;
     let split_byte_planes = extract_arg!("split_byte_planes", bool, "bool")?;
+
+    #[derive(FromPyObject)]
+    enum FilterArg {
+        Name(PyBackedStr),
+        WithOptions(PyBackedStr, BTreeMap<PyBackedStr, Py<PyAny>>),
+    }
 
     let mut params = CompactParams::default();
     if let Some(block_shape) = block_shape {
@@ -2178,12 +2187,33 @@ pub(crate) fn resolve_array_params(
     if let Some(filters) = filters {
         let filters = filters
             .into_iter()
-            .map(|filter| match &*filter {
-                "byte-shuffle" => Ok(Filter::ByteShuffle),
-                "bit-shuffle" => Ok(Filter::BitShuffle),
-                _ => Err(PyValueError::new_err(format!(
-                    "Unsupported filter: {filter}"
-                ))),
+            .map(|filter| {
+                let (name, mut options) = match filter {
+                    FilterArg::Name(name) => (name, BTreeMap::new()),
+                    FilterArg::WithOptions(name, options) => (name, options),
+                };
+                let mut option = |key: &str| {
+                    options.remove(key).ok_or_else(|| {
+                        PyTypeError::new_err(format!("Filter {name} needs the option {key}"))
+                    })
+                };
+                let filter = match &*name {
+                    "byte-shuffle" => Filter::ByteShuffle,
+                    "bit-shuffle" => Filter::BitShuffle,
+                    "delta" => Filter::Delta {
+                        dim: option("dim")?.extract(py)?,
+                    },
+                    _ => {
+                        let msg = format!("Unsupported filter: {name}");
+                        return Err(PyValueError::new_err(msg));
+                    }
+                };
+                if !options.is_empty() {
+                    let keys = options.keys().map(|key| &**key).collect::<Vec<_>>();
+                    let msg = format!("Unexpected options for filter {name}: {}", keys.join(", "));
+                    return Err(PyTypeError::new_err(msg));
+                }
+                Ok(filter)
             })
             .collect::<Result<Vec<_>, _>>()?;
         params = params.filters(&filters).into_py_result()?;

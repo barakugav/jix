@@ -468,6 +468,34 @@ def test_pickle_roundtrip(protocol):
     assert b.__reduce__()[1] == a.__reduce__()[1]
 
 
+def test_dim_filters_roundtrip():
+    data = np.arange(500, dtype=np.float16).reshape(50, 10) ** 2
+    filters = [("delta", {"dim": 0}), ("delta", {"dim": 1}), "byte-shuffle"]
+    a = jix.compact(data, params={"block_shape": [16, 4], "filters": filters})
+    buf = io.BytesIO()
+    jix.write_array(a, buf)
+    buf.seek(0)
+    np.testing.assert_array_equal(jix.read_array(buf).numpy(), data)
+
+
+@pytest.mark.parametrize(
+    ("bad", "error"),
+    [
+        ("delta:0", ValueError),
+        ("delta", TypeError),
+        (("delta", {}), TypeError),
+        (("delta", {"dim": "x"}), TypeError),
+        (("delta", {"dim": 0, "dims": [0]}), TypeError),
+        (("byte-shuffle", {"dim": 0}), TypeError),
+        # Parses, but does not fit the 2-d block
+        (("delta", {"dim": 2}), RuntimeError),
+    ],
+)
+def test_dim_filters_bad_args_raise(bad, error):
+    with pytest.raises(error):
+        jix.compact(np.zeros((8, 8), np.float32), params={"filters": [bad]})
+
+
 def test_split_byte_planes():
     # Noisy low bytes and skewed high bytes, which code best with a table per plane
     rng = np.random.default_rng(0x204DDE0B6E4FE574)
