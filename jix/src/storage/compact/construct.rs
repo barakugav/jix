@@ -3,7 +3,7 @@ use std::marker::PhantomData;
 use crate::codec::{CodecParams, compute_filters_input_layout};
 use crate::dtype::Dtype;
 use crate::element_type::check_element_type;
-use crate::error::{Result, ensure};
+use crate::error::{Result, ensure, error};
 use crate::storage::CompactParams;
 use crate::storage::cache_id::ArrayCacheId;
 use crate::storage::compact::{
@@ -85,7 +85,16 @@ where
             .filter_map(|i| Some(self.block_bytes(i).ok()?.len() as u64))
             .sum::<u64>();
 
-        let mut block_data = Vec::with_capacity(usize::try_from(data_len).unwrap());
+        let mut block_data = Vec::new();
+        usize::try_from(data_len)
+            .ok()
+            .and_then(|len| block_data.try_reserve_exact(len).ok())
+            .ok_or_else(|| {
+                error!(
+                    InvalidShapeOperation,
+                    "block data of {data_len} bytes does not fit in memory"
+                )
+            })?;
         let mut blocks_loc = Vec::with_capacity(usize::try_from(nblocks).unwrap());
         for blk_i in 0..nblocks {
             let bytes = self.block_bytes(blk_i)?;

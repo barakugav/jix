@@ -799,6 +799,33 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_block_locations_fail_strict_validation() {
+        let nd = ndarray::array![0u8, 1, 2, 3];
+        let params = CompactParams::new().block_shape(&[1]).unwrap();
+        let a = Array::compact_ndarray_with(&nd, params).unwrap();
+        let mut bytes = Cursor::new(Vec::new());
+        a.write_to(&mut bytes, CompactParams::default()).unwrap();
+        let mut bytes = bytes.into_inner();
+        // Skip the magic and the three messages to the TOC, then point every block location, right
+        // after the TOC, at the whole data section: each copy of a block would copy all of it.
+        let mut toc = 4;
+        for _ in 0..3 {
+            let len = prost::decode_length_delimiter(&bytes[toc..]).unwrap();
+            toc += prost::length_delimiter_len(len) + len;
+        }
+        let data_len = u64::from_le_bytes(bytes[toc + 24..toc + 32].try_into().unwrap());
+        for i in 0..4 {
+            let loc = toc + 32 + 12 * i;
+            bytes[loc..loc + 8].copy_from_slice(&0u64.to_le_bytes());
+            bytes[loc + 8..loc + 12].copy_from_slice(&(data_len as u32).to_le_bytes());
+        }
+        let read = |validation| Array::read_from(Cursor::new(bytes.clone()), None, validation);
+        assert!(read(ArchiveValidation::Minimal).is_ok());
+        let err = read(ArchiveValidation::Strict).unwrap_err();
+        assert_eq!(err.kind(), crate::error::ErrorKind::InvalidArchive);
+    }
+
+    #[test]
     fn parse_error_names_the_lib_versions() {
         let a = Array::compact_ndarray(&ndarray::array![0u8, 1, 2, 3]).unwrap();
         let mut bytes = Cursor::new(Vec::new());

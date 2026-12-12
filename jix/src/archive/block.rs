@@ -425,6 +425,16 @@ where
                 InvalidArchive,
                 "invalid block location: an (offset, len) pair is out of bounds"
             );
+            // Blocks should not overlap, so their lengths add up to at most the data section length
+            let blocks_len_total = blocks_loc
+                .iter()
+                .fold(0u64, |total, loc| total.saturating_add(loc.len() as u64));
+            ensure!(
+                blocks_len_total <= data_len,
+                InvalidArchive,
+                "invalid block locations: their lengths add up to {blocks_len_total} bytes, more \
+                 than the {data_len} bytes of block data section"
+            );
         }
 
         let dtype = header
