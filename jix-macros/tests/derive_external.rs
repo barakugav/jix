@@ -90,6 +90,8 @@ mod shadowed {
         ($($t:tt)*) => {};
     }
     const BASE_OFFSET: usize = 3;
+    #[allow(non_upper_case_globals)]
+    const fields_size: usize = 0;
 
     #[derive(Copy, Clone, Dtyped)]
     #[dtyped(crate = "::jix_core")]

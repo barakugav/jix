@@ -155,9 +155,8 @@ fn derive_dtyped_impl(input: syn::DeriveInput) -> syn::Result<TokenStream> {
                 ];
 
                 ::core::assert!(::core::mem::size_of::<Self>() <= #jix_crate::dtype::Itemsize::MAX as usize);
-                let fields_size = 0 #( + ::core::mem::size_of::<#field_types>() )*;
                 ::core::assert!(
-                    fields_size == ::core::mem::size_of::<Self>(),
+                    0 #( + ::core::mem::size_of::<#field_types>() )* == ::core::mem::size_of::<Self>(),
                     ::core::concat!(
                         "Dtyped can not be derived for `",
                         ::core::stringify!(#struct_name),
