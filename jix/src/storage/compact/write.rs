@@ -45,6 +45,8 @@ impl<ET: ElementType> CompactBase<Owned, ET> {
             self.blocks.block_data.truncate(data_len)
         })?;
 
+        // TODO: this operation is not "write-safe", meaning it can fail and leave the storage in
+        // an inconsistent state. Fix it
         self.blocks.shrink_data()
     }
 }
