@@ -940,7 +940,7 @@ impl PyArray {
     ///         this array, e.g. `a[...] = a + 1` (see [`jix.shares_storage()`][jix.shares_storage]).
     ///         Call `.plain()` on `value` first.
     ///     TypeError: If `value` can't be safely cast to the dtype of the array.
-    ///     OverflowError: If `value` is a Python `int` out of the range of the dtype.
+    ///     OverflowError: If `value` is a Python scalar that doesn't fit the dtype of the array.
     ///
     /// ```python
     /// import jix
