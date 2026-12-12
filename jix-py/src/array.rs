@@ -1512,6 +1512,73 @@ impl PyArray {
         binary_op_builtin(other, || crate::ops::bitwise_right_shift(other, slf))
     }
 
+    // == in-place ops ==
+    // They raise instead of rebinding `a` to a new array that `a`'s other references don't see.
+
+    /// `a += b` raises `TypeError`: use `a = a + b`.
+    pub fn __iadd__(&self, _other: &Bound<'_, PyAny>) -> PyResult<()> {
+        in_place_op_error("+")
+    }
+
+    /// `a -= b` raises `TypeError`: use `a = a - b`.
+    pub fn __isub__(&self, _other: &Bound<'_, PyAny>) -> PyResult<()> {
+        in_place_op_error("-")
+    }
+
+    /// `a *= b` raises `TypeError`: use `a = a * b`.
+    pub fn __imul__(&self, _other: &Bound<'_, PyAny>) -> PyResult<()> {
+        in_place_op_error("*")
+    }
+
+    /// `a /= b` raises `TypeError`: use `a = a / b`.
+    pub fn __itruediv__(&self, _other: &Bound<'_, PyAny>) -> PyResult<()> {
+        in_place_op_error("/")
+    }
+
+    /// `a //= b` raises `TypeError`: use `a = a // b`.
+    pub fn __ifloordiv__(&self, _other: &Bound<'_, PyAny>) -> PyResult<()> {
+        in_place_op_error("//")
+    }
+
+    /// `a %= b` raises `TypeError`: use `a = a % b`.
+    pub fn __imod__(&self, _other: &Bound<'_, PyAny>) -> PyResult<()> {
+        in_place_op_error("%")
+    }
+
+    /// `a **= b` raises `TypeError`: use `a = a ** b`.
+    pub fn __ipow__(
+        &self,
+        _other: &Bound<'_, PyAny>,
+        _modulo: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
+        in_place_op_error("**")
+    }
+
+    /// `a &= b` raises `TypeError`: use `a = a & b`.
+    pub fn __iand__(&self, _other: &Bound<'_, PyAny>) -> PyResult<()> {
+        in_place_op_error("&")
+    }
+
+    /// `a |= b` raises `TypeError`: use `a = a | b`.
+    pub fn __ior__(&self, _other: &Bound<'_, PyAny>) -> PyResult<()> {
+        in_place_op_error("|")
+    }
+
+    /// `a ^= b` raises `TypeError`: use `a = a ^ b`.
+    pub fn __ixor__(&self, _other: &Bound<'_, PyAny>) -> PyResult<()> {
+        in_place_op_error("^")
+    }
+
+    /// `a <<= b` raises `TypeError`: use `a = a << b`.
+    pub fn __ilshift__(&self, _other: &Bound<'_, PyAny>) -> PyResult<()> {
+        in_place_op_error("<<")
+    }
+
+    /// `a >>= b` raises `TypeError`: use `a = a >> b`.
+    pub fn __irshift__(&self, _other: &Bound<'_, PyAny>) -> PyResult<()> {
+        in_place_op_error(">>")
+    }
+
     // == comparison ops ==
 
     /// Element-wise less-than test (`a < b`). See [`jix.less()`][jix.less].
@@ -2264,6 +2331,13 @@ pub(crate) fn resolve_array_params(
 
     resolved.params = params;
     Ok(resolved)
+}
+
+fn in_place_op_error(op: &str) -> PyResult<()> {
+    Err(PyTypeError::new_err(format!(
+        "jix arrays don't support `{op}=`: use `a = a {op} b`, or `a[...] = a {op} b` to mutate an \
+         array"
+    )))
 }
 
 fn binary_op_builtin(

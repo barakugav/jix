@@ -1,5 +1,7 @@
 import copy
+import operator
 import pickle
+import re
 import threading
 
 import numpy as np
@@ -290,6 +292,30 @@ def test_no_op_result_of_a_mutable_array_is_read_only(op):
     assert not r.mutable
     a[0, 0] = 99
     assert r.numpy().flat[0] == 99
+
+
+IN_PLACE_OPS = {
+    "+": operator.iadd,
+    "-": operator.isub,
+    "*": operator.imul,
+    "/": operator.itruediv,
+    "//": operator.ifloordiv,
+    "%": operator.imod,
+    "**": operator.ipow,
+    "&": operator.iand,
+    "|": operator.ior,
+    "^": operator.ixor,
+    "<<": operator.ilshift,
+    ">>": operator.irshift,
+}
+
+
+@pytest.mark.parametrize("op", IN_PLACE_OPS)
+@pytest.mark.parametrize("mutable", [False, True])
+def test_in_place_op_raises(op, mutable):
+    a = jix.compact(np.arange(4, dtype=np.int64), mutable=mutable)
+    with pytest.raises(TypeError, match=f"use `a = a {re.escape(op)} b`"):
+        IN_PLACE_OPS[op](a, 1)
 
 
 def test_readonly():
