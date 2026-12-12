@@ -462,8 +462,11 @@ impl BlockTableStorageRead for Owned {
             InvalidArchive,
             "section size is not a multiple of item size"
         );
-        let len = usize::try_from(section.size / size_of::<T>() as u64)
-            .map_err(|_| error!(InvalidArchive, "section size {} is too large", section.size))?;
+        let too_large = || error!(InvalidArchive, "section size {} is too large", section.size);
+        if section.size > isize::MAX as u64 {
+            return Err(too_large());
+        }
+        let len = (section.size / size_of::<T>() as u64) as usize;
 
         reader
             .seek_relative_to_base(section.offset)
@@ -472,7 +475,10 @@ impl BlockTableStorageRead for Owned {
         // read in chunks, as we treat the section length as potentially untrusted and large.
         while data.len() < len {
             let start = data.len();
-            data.resize((start * 2).max(4096).min(len), MaybeUninit::zeroed());
+            let new_len = (start * 2).max(4096).min(len);
+            let more = new_len - start;
+            data.try_reserve_exact(more).map_err(|_| too_large())?;
+            data.resize(new_len, MaybeUninit::zeroed());
             let chunk = unsafe { cast_slice_mut::<MaybeUninit<T>, u8>(&mut data[start..]) };
             reader
                 .reader_mut()
