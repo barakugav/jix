@@ -5,10 +5,9 @@ use std::path::Path;
 use jix_core::Array;
 use jix_core::StorageBase;
 use jix_core::storage::{CompactParams, StorageReadParamsMut};
-use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::inspect::{PyStaticConstant, PyStaticExpr};
 use pyo3::prelude::*;
-use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBytes, PyDict};
 use pyo3::{type_hint_identifier, type_hint_subscript};
 
@@ -218,10 +217,7 @@ impl<'a, 'py> FromPyObject<'a, 'py> for ArchiveValidation {
 ///     path_or_writer: A file path or any seekable binary file-like object with `.write()`,
 ///         `.seek()`, and `.tell()` methods (e.g. `io.BytesIO`, an open file handle). The writer
 ///         must support seeking backwards, so a file object opened in append mode (`"ab"`)
-///         raises; use `append=True` with a path instead. As with `io.RawIOBase`,
-///         `.write(b)` must only access `b` during the call, and must not keep `b` or any view of
-///         it (a slice, `np.frombuffer(b)`, ...) after it returns. `b` points into jix's memory and
-///         its release after the call is best effort: a view kept past it reads freed memory.
+///         raises; use `append=True` with a path instead. `.write(b)` gets a `bytes` object.
 ///     append: When `False` (default), the file is created and must not already exist.
 ///         When `True`, the array is appended to an existing file (or a new one is created).
 ///         Ignored when `path_or_writer` is a file-like object.
@@ -450,41 +446,10 @@ impl Write for PyWriter<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let py = self.write_fn.py();
 
-        // SAFETY: A read-only memoryview pointing directly into `buf`. Python's write() must not
-        // keep the memoryview or any view derived from it after returning, the same contract
-        // CPython's BufferedWriter puts on raw.write() (documented in write_array). A view that
-        // holds a buffer export makes release() fail, which is reported as an error below.
-        let py_buf: Bound<'_, PyAny> = unsafe {
-            Bound::from_owned_ptr_or_err(
-                py,
-                pyo3::ffi::PyMemoryView_FromMemory(
-                    buf.as_ptr().cast_mut().cast::<std::ffi::c_char>(), // cast away const - we mark readonly below
-                    buf.len() as pyo3::ffi::Py_ssize_t,
-                    pyo3::ffi::PyBUF_READ, // read-only access
-                ),
-            )
-            .map_err(py_to_io_err)?
-        };
-
-        let result = self.write_fn.call1((&py_buf,));
-
-        static MEMORY_VIEW_RELEASE_FN: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
-        let memory_view_release_fn = MEMORY_VIEW_RELEASE_FN.get_or_init(py, || {
-            py.get_type::<pyo3::types::PyMemoryView>()
-                .getattr("release")
-                .expect("Failed to get memoryview release function")
-                .into()
-        });
-        memory_view_release_fn
-            .bind(py)
-            .call1((&py_buf,))
-            .map_err(|_| {
-                py_to_io_err(PyRuntimeError::new_err(
-                    "write() kept a reference to its buffer after returning",
-                ))
-            })?;
-
-        let result = result.map_err(py_to_io_err)?;
+        let result = self
+            .write_fn
+            .call1((PyBytes::new(py, buf),))
+            .map_err(py_to_io_err)?;
         if result.is_none() {
             return Ok(buf.len());
         }

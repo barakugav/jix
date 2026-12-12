@@ -114,30 +114,22 @@ def test_write_array_bytesio_roundtrip():
     np.testing.assert_array_equal(a2.numpy(), a.numpy())
 
 
-def test_write_array_writer_keeps_buffer_raises():
+def test_write_array_writer_gets_bytes_it_may_keep():
     class Writer(io.BytesIO):
+        def __init__(self):
+            super().__init__()
+            self.kept = []
+
         def write(self, b):
-            self.kept = pickle.PickleBuffer(b)
+            self.kept.append(b)
             return super().write(b)
 
-    with pytest.raises(RuntimeError, match="kept a reference"):
-        jix.write_array(make_array([1.0, 2.0]), Writer())
-
-
-def test_write_array_buffer_is_read_only_and_released():
-    calls = []
-
-    class Writer(io.BytesIO):
-        def write(self, b):
-            calls.append((b, b.readonly))
-            return super().write(b)
-
-    jix.write_array(make_array([1.0, 2.0]), Writer())
-    assert calls
-    for view, readonly in calls:
-        assert readonly
-        with pytest.raises(ValueError, match="released"):
-            view.tobytes()
+    a = make_array([1.0, 2.0])
+    writer = Writer()
+    jix.write_array(a, writer)
+    assert writer.kept and all(type(b) is bytes for b in writer.kept)
+    writer.seek(0)
+    np.testing.assert_array_equal(jix.read_array(writer).numpy(), a.numpy())
 
 
 def test_write_array_bad_object():
