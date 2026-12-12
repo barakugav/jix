@@ -2,6 +2,8 @@
 
 import io
 import pickle
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -130,6 +132,36 @@ def test_write_array_writer_gets_bytes_it_may_keep():
     assert writer.kept and all(type(b) is bytes for b in writer.kept)
     writer.seek(0)
     np.testing.assert_array_equal(jix.read_array(writer).numpy(), a.numpy())
+
+
+def test_write_array_to_a_file_like_does_not_hold_the_gil_while_it_waits_for_the_lock():
+    # B streams a mutable array to a file-like whose write() sleeps, C queues a mutation of it, and
+    # the main thread waits to read it behind C: it must not hold the GIL B needs to return. A
+    # subprocess, so that a deadlock fails on the timeout.
+    code = """
+import io, threading, time, jix
+a = jix.compact(list(range(1000)), mutable=True)
+in_write = threading.Event()
+class Slow(io.BytesIO):
+    def write(self, b):
+        if not in_write.is_set():
+            in_write.set()
+            time.sleep(0.5)
+        return super().write(b)
+tb = threading.Thread(target=lambda: jix.write_array(a, Slow()))
+tb.start()
+in_write.wait()
+def c():
+    a[0] = -1
+tc = threading.Thread(target=c)
+tc.start()
+time.sleep(0.1)
+jix.write_array(a, io.BytesIO())
+tb.join()
+tc.join()
+assert a[0] == -1
+"""
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=60)
 
 
 def test_write_array_bad_object():

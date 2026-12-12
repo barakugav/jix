@@ -297,8 +297,7 @@ pub fn write_array(
                 }
                 Err(err) => return Err(err.into()),
             };
-            let result = write_array_impl(array, BufWriter::new(&file), params);
-            if result.is_err() {
+            write_array_impl(array, BufWriter::new(&file), params).inspect_err(|_| {
                 // Don't leave a partial archive behind
                 let revert_result = match original_file_size {
                     Some(original_size) => file.set_len(original_size),
@@ -310,16 +309,17 @@ pub fn write_array(
                 if let Err(err) = revert_result {
                     eprintln!("Error cleaning up partial archive: {err}");
                 }
-            }
-            result
+            })
         })
     } else if path_or_writer.hasattr("write")? {
-        // cant detach the GIL here since the writer is a Python object
-        let mut writer = BufWriter::new(PyWriter::new(path_or_writer.clone())?);
-        let result = write_array_impl(array, &mut writer, params);
-        // Drop the buffer of a failed write instead of writing it again on drop
-        let _ = writer.into_parts();
-        result
+        let writer = PyWriter::new(path_or_writer)?;
+        py.detach(|| {
+            let mut writer = BufWriter::new(writer);
+            write_array_impl(array, &mut writer, params).inspect_err(|_| {
+                // Drop the buffer of a failed write instead of flushing it again on drop
+                let _ = writer.into_parts();
+            })
+        })
     } else {
         Err(PyTypeError::new_err(
             "Expected a file path or a file-like object with a 'write' method",
@@ -416,64 +416,67 @@ impl Seek for PyReader<'_> {
 }
 
 /// Wraps any Python file-like object that has `.write()`, `.seek()`, `.tell()` and optionally
-/// `.flush()` methods.
-struct PyWriter<'py> {
-    write_fn: Bound<'py, PyAny>,
-    seek_fn: Bound<'py, PyAny>,
-    tell_fn: Bound<'py, PyAny>,
-    flush_fn: Option<Bound<'py, PyAny>>,
+/// `.flush()` methods. It is used detached, and attaches for each call.
+struct PyWriter {
+    write_fn: Py<PyAny>,
+    seek_fn: Py<PyAny>,
+    tell_fn: Py<PyAny>,
+    flush_fn: Option<Py<PyAny>>,
 }
 
-impl<'py> PyWriter<'py> {
-    fn new(inner: Bound<'py, PyAny>) -> PyResult<Self> {
+impl PyWriter {
+    fn new(inner: &Bound<'_, PyAny>) -> PyResult<Self> {
         Ok(Self {
             write_fn: inner
                 .getattr("write")
-                .map_err(|_| PyTypeError::new_err("Object must have a 'write' method"))?,
+                .map_err(|_| PyTypeError::new_err("Object must have a 'write' method"))?
+                .unbind(),
             seek_fn: inner
                 .getattr("seek")
-                .map_err(|_| PyTypeError::new_err("Object must have a 'seek' method"))?,
+                .map_err(|_| PyTypeError::new_err("Object must have a 'seek' method"))?
+                .unbind(),
             tell_fn: inner
                 .getattr("tell")
-                .map_err(|_| PyTypeError::new_err("Object must have a 'tell' method"))?,
-            flush_fn: inner.getattr("flush").ok(),
+                .map_err(|_| PyTypeError::new_err("Object must have a 'tell' method"))?
+                .unbind(),
+            flush_fn: inner.getattr("flush").ok().map(Bound::unbind),
         })
     }
 }
 
-impl Write for PyWriter<'_> {
+impl Write for PyWriter {
     #[inline]
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let py = self.write_fn.py();
-
-        let result = self
-            .write_fn
-            .call1((PyBytes::new(py, buf),))
-            .map_err(py_to_io_err)?;
-        if result.is_none() {
-            return Ok(buf.len());
-        }
-        let n = result.extract::<usize>().map_err(py_to_io_err)?;
-        if n > buf.len() {
-            return Err(io::Error::other(format!(
-                "write() reported {n} bytes written for a buffer of {}",
-                buf.len()
-            )));
-        }
-        Ok(n)
+        Python::attach(|py| {
+            let result = self
+                .write_fn
+                .call1(py, (PyBytes::new(py, buf),))
+                .map_err(py_to_io_err)?;
+            if result.is_none(py) {
+                return Ok(buf.len());
+            }
+            let n = result.extract::<usize>(py).map_err(py_to_io_err)?;
+            if n > buf.len() {
+                return Err(io::Error::other(format!(
+                    "write() reported {n} bytes written for a buffer of {}",
+                    buf.len()
+                )));
+            }
+            Ok(n)
+        })
     }
 
     #[inline]
     fn flush(&mut self) -> io::Result<()> {
         // flush() is optional on the Python side.
         if let Some(flush_fn) = &self.flush_fn {
-            flush_fn.call0().map_err(py_to_io_err)?;
+            Python::attach(|py| flush_fn.call0(py).map_err(py_to_io_err))?;
         }
         Ok(())
     }
 }
 
-impl Seek for PyWriter<'_> {
+impl Seek for PyWriter {
     #[inline]
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
         // Python's seek(offset, whence) where whence:
@@ -485,24 +488,26 @@ impl Seek for PyWriter<'_> {
         };
 
         // seek() may return the new absolute position, or None.
-        let result = self.seek_fn.call1((offset, whence)).map_err(py_to_io_err)?;
-
-        if !result.is_none() {
-            result.extract::<u64>().map_err(py_to_io_err)
-        } else {
+        let result = Python::attach(|py| {
+            let result = self.seek_fn.call1(py, (offset, whence))?;
+            if result.is_none(py) {
+                Ok(None)
+            } else {
+                result.extract::<u64>(py).map(Some)
+            }
+        })
+        .map_err(py_to_io_err)?;
+        match result {
+            Some(position) => Ok(position),
             // Fall back to tell() to get the position.
-            self.stream_position()
+            None => self.stream_position(),
         }
     }
 
     #[inline]
     fn stream_position(&mut self) -> io::Result<u64> {
         // Python's tell() returns the current position.
-        self.tell_fn
-            .call0()
-            .map_err(py_to_io_err)?
-            .extract::<u64>()
-            .map_err(py_to_io_err)
+        Python::attach(|py| self.tell_fn.call0(py)?.extract::<u64>(py)).map_err(py_to_io_err)
     }
 }
 
