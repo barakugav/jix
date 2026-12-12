@@ -9,6 +9,7 @@ pub use filter::*;
 mod bit_shuffle;
 mod byte_shuffle;
 mod delta;
+mod dim_permute;
 
 use std::num::NonZero;
 
@@ -151,6 +152,9 @@ impl<'a> Encoder<'a> {
             let (ndim, dim0) = match filters.last() {
                 Some(Filter::ByteShuffle) => (shape.len() + 1, itemsize as BlockSize),
                 Some(Filter::BitShuffle) => (1, 0),
+                Some(Filter::DimPermute { dims }) => {
+                    (shape.len(), dims.first().map_or(0, |&d| shape[d]))
+                }
                 _ => (shape.len(), shape.first().copied().unwrap_or(0)),
             };
             // A 1-d block would split into single items, and too many planes are not split at all
@@ -435,7 +439,7 @@ mod tests {
     #[cfg_attr(miri, ignore)] // zstd
     fn split_byte_planes_splits_along_dim_0() {
         use crate::dtype::Dtyped;
-        use Filter::{BitShuffle, ByteShuffle, Delta};
+        use Filter::{BitShuffle, ByteShuffle, Delta, DimPermute};
 
         // Noisy low bytes and skewed high bytes, which code best with a table per plane
         let mut x = 0xe05431c3107381a9u64;
@@ -459,6 +463,7 @@ mod tests {
             (&[4096], vec![], false),
             (&[64, 64], vec![], true),
             (&[64, 64], vec![Delta { dim: 1 }], true),
+            (&[64, 64], vec![DimPermute { dims: vec![1, 0] }], true),
             (&[64, 64], vec![BitShuffle], false),
         ] {
             let encoded = [false, true].map(|split| {
@@ -526,7 +531,8 @@ mod tests {
         let nd = ndarray::Array2::from_shape_fn((50, 7), |(t, c)| (t * t) as f32 - c as f32);
         let filters = [
             Filter::Delta { dim: 0 },
-            Filter::Delta { dim: 1 },
+            Filter::DimPermute { dims: vec![1, 0] },
+            Filter::Delta { dim: 0 },
             Filter::ByteShuffle,
         ];
         let params = CompactParams::new()
@@ -543,7 +549,7 @@ mod tests {
         let loaded = Array::read_from(buf, None, ArchiveValidation::Strict).unwrap();
         assert!(matches!(
             loaded.compression_filters(),
-            [Filter::Delta { dim: 0 }, Filter::Delta { dim: 1 }, ..]
+            [Filter::Delta { dim: 0 }, Filter::DimPermute { dims }, ..] if dims == &[1, 0]
         ));
         assert_eq!(
             loaded.into_typed::<f32>().unwrap().to_ndarray().unwrap(),
@@ -558,7 +564,13 @@ mod tests {
 
         // (time, channels): the byte shuffle gives (bytes, time, channels)
         let nd = ndarray::Array2::from_shape_fn((50, 7), |(t, c)| (t * t) as f32 - c as f32);
-        let filters = [Filter::ByteShuffle, Filter::Delta { dim: 2 }];
+        let filters = [
+            Filter::ByteShuffle,
+            Filter::Delta { dim: 1 },
+            Filter::DimPermute {
+                dims: vec![0, 2, 1],
+            },
+        ];
         let params = CompactParams::new()
             .block_shape(&[16, 4])
             .unwrap()
@@ -569,7 +581,11 @@ mod tests {
 
         // The block has 2 dims, but the filters after the byte shuffle get 3
         let params = CompactParams::new()
-            .filters(&[Filter::Delta { dim: 2 }, Filter::ByteShuffle])
+            .filters(&[Filter::DimPermute { dims: vec![1, 0] }, Filter::ByteShuffle])
+            .unwrap();
+        assert!(Array::compact_ndarray_with(&nd, params).is_ok());
+        let params = CompactParams::new()
+            .filters(&[Filter::ByteShuffle, Filter::DimPermute { dims: vec![1, 0] }])
             .unwrap();
         assert!(Array::compact_ndarray_with(&nd, params).is_err());
     }
@@ -580,11 +596,15 @@ mod tests {
         use crate::storage::CompactParams;
 
         let nd = ndarray::Array2::<u16>::zeros((8, 8));
-        let params = CompactParams::new()
-            .filters(&[Filter::Delta { dim: 2 }])
-            .unwrap();
-        let err = Array::compact_ndarray_with(&nd, params).unwrap_err();
-        assert_eq!(err.kind(), ErrorKind::InvalidArgument);
+        for filters in [
+            vec![Filter::DimPermute { dims: vec![0] }],
+            vec![Filter::DimPermute { dims: vec![0, 0] }],
+            vec![Filter::Delta { dim: 2 }],
+        ] {
+            let params = CompactParams::new().filters(&filters).unwrap();
+            let err = Array::compact_ndarray_with(&nd, params).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::InvalidArgument, "{filters:?}");
+        }
     }
 
     #[test]

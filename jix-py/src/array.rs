@@ -2007,8 +2007,9 @@ impl PyArray {
 ///             improve the compression ratio for typed numeric data: `"byte-shuffle"` groups bytes
 ///             by significance (e.g. all high bytes together, then all low bytes);
 ///             `"bit-shuffle"` groups bits across elements; `("delta", {"dim": 0})` replaces each
-///             element with its difference from the one before it along a block dim (here dim 0).
-///             Defaults to `["byte-shuffle"]`.
+///             element with its difference from the one before it along a block dim (here dim 0);
+///             `("dim-permute", {"dims": [1, 0]})` reorders the dims of each block (here swaps
+///             two dims). Defaults to `["byte-shuffle"]`.
 ///         - `split_byte_planes`: If `True`, each plane of a block, a slice along dim 0 of the
 ///             output of the last filter, is compressed on its own, with its own Zstd tables. After
 ///             `"byte-shuffle"` there is a plane per byte of the element (e.g. the first byte of
@@ -2202,6 +2203,9 @@ pub(crate) fn resolve_array_params(
                     "bit-shuffle" => Filter::BitShuffle,
                     "delta" => Filter::Delta {
                         dim: option("dim")?.extract(py)?,
+                    },
+                    "dim-permute" => Filter::DimPermute {
+                        dims: option("dims")?.extract(py)?,
                     },
                     _ => {
                         let msg = format!("Unsupported filter: {name}");

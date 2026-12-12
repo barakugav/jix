@@ -731,6 +731,41 @@ mod tests {
     }
 
     #[test]
+    fn header_rearrange_other_than_a_permute_is_rejected() {
+        let a = Array::compact_ndarray(&ndarray::array![[0u8, 1], [2, 3]]).unwrap();
+        let set_rearrange = |rearrange: schema::RearrangeFilter| {
+            move |_: &mut schema::ArrayHeader, b: &mut schema::BlockTableHeader| {
+                b.filters = vec![schema::Filter {
+                    kind: Some(schema::filter::Kind::Rearrange(rearrange.clone())),
+                }];
+            }
+        };
+        let permute = schema::RearrangeFilter {
+            permute: vec![1, 0],
+            ..Default::default()
+        };
+        assert!(read_edited(&a, set_rearrange(permute.clone())).is_ok());
+
+        // An empty permute leaves the block as is, so it adds no filter
+        let read = read_edited(&a, set_rearrange(Default::default())).unwrap();
+        assert!(read.compression_filters().is_empty());
+        for rearrange in [
+            schema::RearrangeFilter {
+                split_counts: vec![2, 1],
+                split_sizes: vec![2, 1, 2],
+                ..permute.clone()
+            },
+            schema::RearrangeFilter {
+                merge_counts: vec![2],
+                ..permute
+            },
+        ] {
+            let err = read_edited(&a, set_rearrange(rearrange)).unwrap_err();
+            assert_eq!(err.kind(), crate::error::ErrorKind::InvalidArchive);
+        }
+    }
+
+    #[test]
     fn huge_section_size_without_len_is_an_error() {
         let a = Array::compact_ndarray(&ndarray::array![0u8, 1, 2, 3, 4, 5, 6, 7]).unwrap();
         let mut bytes = Cursor::new(Vec::new());

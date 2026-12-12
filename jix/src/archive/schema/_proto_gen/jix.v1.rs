@@ -29,14 +29,14 @@ pub struct ZstdCodec {
     #[prost(bool, tag = "2")]
     pub split_byte_planes: bool,
 }
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct Filter {
-    #[prost(oneof = "filter::Kind", tags = "1, 2, 3")]
+    #[prost(oneof = "filter::Kind", tags = "1, 2, 3, 4")]
     pub kind: ::core::option::Option<filter::Kind>,
 }
 /// Nested message and enum types in `Filter`.
 pub mod filter {
-    #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Oneof)]
+    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
     pub enum Kind {
         #[prost(message, tag = "1")]
         ByteShuffle(()),
@@ -44,6 +44,8 @@ pub mod filter {
         BitShuffle(()),
         #[prost(message, tag = "3")]
         Delta(super::DeltaFilter),
+        #[prost(message, tag = "4")]
+        Rearrange(super::RearrangeFilter),
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -95,6 +97,58 @@ pub mod delta_filter {
             }
         }
     }
+}
+/// Rearranges the elements of a block, as einops' rearrange does, in three steps: split, permute
+/// and merge. Only the permute moves elements, and none is changed.
+///
+/// Dims are only the dims of the shape the filter gets, its input, and of the shape it gives the
+/// next filter, its output. The input has n dims of sizes d_0, ..., d_(n-1), the output k dims of
+/// sizes e_0, ..., e_(k-1).
+///
+/// Axes are only the dims of the two shapes between the steps. Both have the same m axes, in
+/// another order: of sizes a_0, ..., a_(m-1) after the split.
+///
+/// All shapes are row-major: their elements are laid out with the index of the last dim or axis
+/// running fastest. A reshape keeps the elements where they are, and only changes the shape they
+/// are seen as.
+///
+/// Step 1, split, a reshape of the input dims into the axes: dim i splits into the next
+/// split_counts\[i\] axes, so the axes of dim 0 come first, then those of dim 1, and so on. The sizes
+/// of the axes of dim i multiply to d_i. A dim with no axes has d_i = 1, and is dropped.
+///
+/// Step 2, permute, the only step that moves elements: axis j after it is axis permute\[j\] before
+/// it, so the element at index (x_0, ..., x_(m-1)) before it is at (y_0, ..., y_(m-1)) after it,
+/// with y_j = x_(permute\[j\]).
+///
+/// Step 3, merge, a reshape of the axes into the output dims: dim k merges the next
+/// merge_counts\[k\] axes, so e_k is the product of their sizes. A dim of no axes is a new dim of
+/// size 1.
+///
+/// For example, einops' "a (b c) -> c a b" with c = 4, on an input of shape (8, 12), splits it
+/// into axes of sizes (8, 3, 4), permutes them into (4, 8, 3), and merges each axis into a dim of
+/// its own, for an output of shape (4, 8, 3): split_counts = \[1, 2\], split_sizes = \[0, 0, 4\]
+/// (or \[8, 3, 4\]), permute = \[2, 0, 1\] and merge_counts = \[\] (or \[1, 1, 1\]).
+///
+/// A rearrange with all fields empty leaves the block as is.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct RearrangeFilter {
+    /// Step 1: the number of axes each input dim splits into, n entries summing to m. Empty for one
+    /// axis per input dim, the axes then being the input dims.
+    #[prost(uint32, repeated, tag = "1")]
+    pub split_counts: ::prost::alloc::vec::Vec<u32>,
+    /// Step 1: the sizes of the axes, m entries, in the order of the axes. A size of 0 is inferred,
+    /// as d_i over the product of the other sizes of dim i, for at most one axis of each dim. Empty
+    /// when split_counts is.
+    #[prost(uint64, repeated, tag = "2")]
+    pub split_sizes: ::prost::alloc::vec::Vec<u64>,
+    /// Step 2: the axis before the step that each axis after it is, m entries forming a permutation
+    /// of 0, ..., m-1. Empty for no change.
+    #[prost(uint32, repeated, tag = "3")]
+    pub permute: ::prost::alloc::vec::Vec<u32>,
+    /// Step 3: the number of axes each output dim merges, k entries summing to m. Empty for one
+    /// output dim per axis, the output dims then being the axes.
+    #[prost(uint32, repeated, tag = "4")]
+    pub merge_counts: ::prost::alloc::vec::Vec<u32>,
 }
 /// Description of a type layout and inner fields
 #[derive(Clone, PartialEq, ::prost::Message)]

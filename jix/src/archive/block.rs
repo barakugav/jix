@@ -151,6 +151,12 @@ where
                             dim: *dim as u32,
                             kind: schema::delta_filter::Kind::Unsigned as i32,
                         }),
+                        Filter::DimPermute { dims } => {
+                            schema::filter::Kind::Rearrange(schema::RearrangeFilter {
+                                permute: dims.iter().map(|&d| d as u32).collect(),
+                                ..Default::default()
+                            })
+                        }
                     }),
                 })
                 .collect(),
@@ -300,7 +306,7 @@ where
             .filters
             .iter()
             .map(|f| {
-                Ok(match &f.kind {
+                Ok(Some(match &f.kind {
                     Some(schema::filter::Kind::ByteShuffle(())) => Filter::ByteShuffle,
                     Some(schema::filter::Kind::BitShuffle(())) => Filter::BitShuffle,
                     Some(schema::filter::Kind::Delta(f)) => {
@@ -313,11 +319,27 @@ where
                             dim: f.dim as usize,
                         }
                     }
+                    Some(schema::filter::Kind::Rearrange(f)) => {
+                        ensure!(
+                            f.split_counts.is_empty()
+                                && f.split_sizes.is_empty()
+                                && f.merge_counts.is_empty(),
+                            InvalidArchive,
+                            "only a permute is supported of the rearrange filters"
+                        );
+                        if f.permute.is_empty() {
+                            return Ok(None); // An empty permute leaves the block as is
+                        }
+                        Filter::DimPermute {
+                            dims: f.permute.iter().map(|&d| d as usize).collect(),
+                        }
+                    }
                     None => {
                         bail!(InvalidArchive, "unknown filter in header");
                     }
-                })
+                }))
             })
+            .filter_map(Result::transpose)
             .collect::<Result<ArrayVec<_, MAX_FILTERS>>>()?;
 
         // Read body data sections

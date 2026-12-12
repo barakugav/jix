@@ -470,7 +470,7 @@ def test_pickle_roundtrip(protocol):
 
 def test_dim_filters_roundtrip():
     data = np.arange(500, dtype=np.float16).reshape(50, 10) ** 2
-    filters = [("delta", {"dim": 0}), ("delta", {"dim": 1}), "byte-shuffle"]
+    filters = [("delta", {"dim": 0}), ("dim-permute", {"dims": [1, 0]}), ("delta", {"dim": 1}), "byte-shuffle"]
     a = jix.compact(data, params={"block_shape": [16, 4], "filters": filters})
     buf = io.BytesIO()
     jix.write_array(a, buf)
@@ -487,8 +487,11 @@ def test_dim_filters_roundtrip():
         (("delta", {"dim": "x"}), TypeError),
         (("delta", {"dim": 0, "dims": [0]}), TypeError),
         (("byte-shuffle", {"dim": 0}), TypeError),
-        # Parses, but does not fit the 2-d block
+        ("dim-permute", TypeError),
+        (("dim-permute", {"dims": 0}), TypeError),
+        # Parse, but do not fit the 2-d block
         (("delta", {"dim": 2}), RuntimeError),
+        (("dim-permute", {"dims": [0]}), RuntimeError),
     ],
 )
 def test_dim_filters_bad_args_raise(bad, error):

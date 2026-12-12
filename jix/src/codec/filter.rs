@@ -1,7 +1,7 @@
 use crate::codec::bit_shuffle::BitShuffleFilter;
 use crate::codec::byte_shuffle::ByteShuffleFilter;
-use crate::codec::{MAX_FILTERS, delta};
-use crate::dimension::{DimArray, NDIM_MAX};
+use crate::codec::{MAX_FILTERS, delta, dim_permute};
+use crate::dimension::{DimArray, NDIM_MAX, dim_arr};
 use crate::dtype::{Dtype, Dtyped};
 use crate::error::{Result, ensure};
 use crate::storage::BlockSize;
@@ -15,7 +15,7 @@ use crate::util::buf_pool::BufferPool;
 ///
 /// Each filter gets a dtype and a block shape, and gives the next filter its own: a byte or bit
 /// shuffle gives bytes ([`ByteShuffle`](Filter::ByteShuffle) adds a leading dim, one per byte of
-/// the element).
+/// the element), a [`DimPermute`](Filter::DimPermute) permutes the shape.
 ///
 /// For most numeric workloads [`ByteShuffle`](Filter::ByteShuffle) is the right default: it is
 /// fast and reliably improves the ratio by grouping bytes of the same significance across
@@ -52,6 +52,16 @@ pub enum Filter {
         /// The block dim to take the differences along.
         dim: usize,
     },
+    /// Reorders the dims of each block, as
+    /// [`Array::permute_dims`](crate::Array::permute_dims) does for an array: dim `i` of the
+    /// output is dim `dims[i]` of the block. The filters after it see the permuted block shape.
+    ///
+    /// For data of shape `(time, channels)`, `DimPermute { dims: vec![1, 0] }` puts the samples
+    /// of each channel next to each other.
+    DimPermute {
+        /// The block dim that becomes each output dim, a permutation of `0..ndim`.
+        dims: Vec<usize>,
+    },
 }
 impl Filter {
     pub(crate) fn encode(
@@ -68,6 +78,7 @@ impl Filter {
             Filter::Delta { dim } => {
                 delta::encode(src, dst, dtype.itemsize() as usize, shape, *dim)
             }
+            Filter::DimPermute { dims } => dim_permute::encode(src, dst, dtype, shape, dims),
         }
     }
 
@@ -85,6 +96,7 @@ impl Filter {
             Filter::Delta { dim } => {
                 delta::decode(src, dst, dtype.itemsize() as usize, shape, *dim)
             }
+            Filter::DimPermute { dims } => dim_permute::decode(src, dst, dtype, shape, dims),
         }
     }
 }
@@ -183,6 +195,15 @@ pub(crate) fn compute_filters_input_layout(
                 "Delta dim {dim} is out of range for the {} block dims",
                 shape.len()
             ),
+            Filter::DimPermute { dims } => {
+                let ndim = shape.len();
+                ensure!(
+                    dims.len() == ndim && (0..ndim).all(|d| dims.contains(&d)),
+                    InvalidArgument,
+                    "DimPermute dims {dims:?} are not a permutation of the {ndim} block dims"
+                );
+                layout.shape = dim_arr(ndim, |i| shape[dims[i]]);
+            }
         }
     }
     if filters.is_empty() {
@@ -251,13 +272,24 @@ pub(super) mod tests {
                 .collect::<Vec<_>>()
         };
         let filters = [
+            Filter::DimPermute { dims: vec![1, 0] },
             Filter::ByteShuffle,
             Filter::Delta { dim: 2 },
             Filter::BitShuffle,
         ];
-        let expected = [(4, vec![16, 3]), (1, vec![4, 16, 3]), (1, vec![4, 16, 3])];
+        let expected = [
+            (4, vec![16, 3]),
+            (4, vec![3, 16]),
+            (1, vec![4, 3, 16]),
+            (1, vec![4, 3, 16]),
+        ];
         assert_eq!(shapes(&filters, &f32::DTYPE, &[16, 3]), expected);
-        let expected = [(1, vec![16, 3]), (1, vec![1, 16, 3]), (1, vec![1, 16, 3])];
+        let expected = [
+            (1, vec![16, 3]),
+            (1, vec![3, 16]),
+            (1, vec![1, 3, 16]),
+            (1, vec![1, 3, 16]),
+        ];
         assert_eq!(shapes(&filters, &u8::DTYPE, &[16, 3]), expected);
 
         // No room for the bytes dim of an 8-dim block, so a byte shuffle must be its last filter
