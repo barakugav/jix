@@ -690,6 +690,13 @@ impl<S: StorageBase> Array<S> {
     /// ```
     pub fn to_plain(&self) -> Result<PlainArray<S::ElementType>> {
         let shape = self.shape();
+        if cfg!(target_pointer_width = "32") {
+            ensure!(
+                shape.iter().all(|&n| usize::try_from(n).is_ok()),
+                InvalidShapeOperation,
+                "array of shape {shape:?} does not fit in memory"
+            );
+        }
         let shape_usize = dim_arr(shape.len(), |dim| shape[dim] as usize);
         let dtype = self.dtype();
         let itemsize = dtype.itemsize() as usize;
