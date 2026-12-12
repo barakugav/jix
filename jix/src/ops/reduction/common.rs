@@ -874,7 +874,7 @@ where
         } else if let Some(lanes) = K::ONE_CELL_LANES {
             lanes
         } else {
-            let per_vector = prev_power_of_two(S::u8s::LEN / size_of::<K::State>());
+            let per_vector = prev_power_of_two(S::u8s::LEN / const_max(size_of::<K::State>(), 1));
             let lanes = 8 * per_vector;
             const_max(const_min(lanes, PAIRWISE_SPLIT_THRESHOLD / 2), 8)
         };

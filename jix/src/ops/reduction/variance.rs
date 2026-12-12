@@ -531,6 +531,30 @@ mod tests {
         assert!((var_row[[0]] - 0.6666).abs() < 0.001);
     }
     #[test]
+    fn variance_with_zero_sized_state() {
+        #[derive(Clone, Copy, crate::dtype::Dtyped)]
+        #[dtyped(crate = "crate")]
+        #[repr(C)]
+        struct Num {
+            v: u32,
+        }
+        // A kernel that needs only the item count
+        impl crate::scalar::Variance for Num {
+            type Output = f64;
+            type State = ();
+            fn init() {}
+            fn update(_state: (), _item: Num) {}
+            fn merge_states(_a: (), _b: ()) {}
+            fn finalize(_state: (), _ddof: f64, nitems: u64, _sqrt: bool) -> f64 {
+                nitems as f64
+            }
+        }
+        let a = Array::compact_ndarray(&array![1u32, 2, 3, 4, 5, 6, 7, 8]).unwrap();
+        let v = a.transmute_elements::<Num>().var(0usize, 0.0);
+        assert_eq!(v.to_ndarray::<Ix0>().unwrap()[[]], 8.0);
+    }
+
+    #[test]
     fn std() {
         let a = Array::compact_ndarray(&array![[7i32, 8, 9], [4, 5, 6]]).unwrap();
         let std_all = a.view().std((0, 1), 0.0).to_ndarray::<Ix0>().unwrap();
