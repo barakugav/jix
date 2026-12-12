@@ -340,9 +340,10 @@ impl<'a, T> Array<PlainViewMut<'a, T>> {
         D: ndarray::Dimension,
         T: Dtyped,
     {
+        // `as_mut_ptr` may un-share an `ArcArray` / `CowArray` into a new layout, so it goes first
+        let data_ptr = arr.as_mut_ptr().cast::<u8>();
         let shape = shape_from_ndarray(arr.shape())?;
         let strides = strides_from_ndarray::<T>(arr.shape(), arr.strides())?;
-        let data_ptr = arr.as_mut_ptr().cast::<u8>();
         // SAFETY: `arr` is borrowed mutably for 'a, an ndarray never has overlapping elements,
         // and the caller makes sure nothing else accesses the span of `arr`.
         unsafe { Self::plain_ndarray_ptr_mut(data_ptr, shape.as_slice(), &strides, T::DTYPE) }
@@ -541,6 +542,13 @@ mod tests {
         assert_eq!(a.strides(), &[4, 12]);
         a.assign_ndarray(&[2, 0], &array![[30, 60]]).unwrap();
         assert_eq!(nd, array![[10, 2, 30], [4, 5, 60]]);
+
+        // A shared `ArcArray` view is un-shared into a new layout
+        let base = ndarray::ArcArray::from_shape_vec(12, (0..12i32).collect()).unwrap();
+        let _keep = base.clone();
+        let mut v = base.slice_move(s![..;3]);
+        let a = unsafe { Array::plain_ndarray_ref_mut(&mut v) }.unwrap();
+        assert_eq!(a.to_ndarray().unwrap(), array![0, 3, 6, 9]);
 
         let mut reversed = nd.slice_mut(s![.., ..;-1]);
         let err = unsafe { Array::plain_ndarray_view_mut(reversed.view_mut()) }
