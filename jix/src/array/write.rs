@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use crate::error::{Result, check_ndim, check_ranges, check_region, check_region_size, ensure};
+use crate::error::{Result, check_ndim, check_ranges, check_region, ensure};
 use crate::storage::params::ReadTiling;
 use crate::storage::plain::strides_from_ndarray;
 use crate::storage::{Index, StorageMut, StridedBuf, check_out_buf, split_ranges};
@@ -108,7 +108,6 @@ impl<S: StorageMut> Array<S> {
         );
         let dtype = self.dtype().clone();
         let itemsize = dtype.itemsize() as usize;
-        check_region_size(size, itemsize)?;
         if size.contains(&0) {
             return Ok(());
         }
