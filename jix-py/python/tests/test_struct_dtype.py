@@ -149,13 +149,12 @@ def test_zero_sized_field_is_rejected(dtype):
         jix.asarray(np.zeros(2, dtype))
 
 
-def test_fields_out_of_offset_order():
+def test_fields_out_of_offset_order_are_rejected():
+    # jix keeps fields in offset order, and NumPy casts structs by position, so accepting them
+    # would swap the field values on the way back to NumPy.
     x = np.zeros(3, np.dtype([("a", "<i4"), ("b", "<f4")]))
-    x["a"], x["b"] = [1, 2, 3], [0.5, 1.5, 2.5]
-    view = x[["b", "a"]]
-    out = jix.asarray(view).numpy()
-    np.testing.assert_array_equal(out["a"], x["a"])
-    np.testing.assert_array_equal(out["b"], x["b"])
+    with pytest.raises(ValueError, match="offset order"):
+        jix.asarray(x[["b", "a"]])
 
 
 def test_deeply_nested_struct():
