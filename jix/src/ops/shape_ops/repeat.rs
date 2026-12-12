@@ -65,9 +65,10 @@ impl<S: StorageBase> Repeat<S> {
 
         let inner_spec = array.spec();
         let mut block_shape = Clone::clone(inner_spec.block_shape());
-        // A repeat preserves whether the repeated dimension is fixed: a fixed block length is
-        // scaled with the repeat count and stays fixed, a non-fixed one stays non-fixed.
-        let block_shape_fixed_dims = inner_spec.block_shape_fixed_dims();
+        // The block length scaled by the repeat count is only a hint, like Tile, the dim is not
+        // fixed: a compaction would otherwise make blocks `repeats` times the input's.
+        let mut block_shape_fixed_dims = inner_spec.block_shape_fixed_dims();
+        block_shape_fixed_dims.set(dim, false);
         block_shape[dim] = block_shape[dim]
             .saturating_mul(repeats.min(BlockSize::MAX as u64) as BlockSize)
             .min(new_len.min(BlockSize::MAX as u64) as BlockSize)
@@ -290,6 +291,7 @@ impl<S: StorageBase> Array<S> {
 mod tests {
     use ndarray::{Ix2, array};
 
+    use crate::storage::CompactParams;
     use crate::{Array, CompactArray, IntoDimension, NDIM_MAX, StorageBase};
 
     // -----------------------------------------------------------------------
@@ -590,6 +592,15 @@ mod tests {
             .to_ndarray()
             .unwrap();
         assert_eq!(got, array![[0, 1, 2], [0, 1, 2], [3, 4, 5], [3, 4, 5]]);
+    }
+
+    #[test]
+    fn compact_of_repeat_keeps_the_explicit_block_size() {
+        let nd = ndarray::Array2::<i32>::zeros((128, 64));
+        let params = CompactParams::new().block_shape(&[64, 64]).unwrap();
+        let a = Array::compact_ndarray_with(&nd, params).unwrap();
+        let r = a.repeat(256, 0).compact().unwrap();
+        assert!(r.block_shape().iter().product::<u32>() <= 64 * 64);
     }
 
     #[test]
