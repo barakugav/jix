@@ -37,12 +37,20 @@ pub(crate) fn slice_unpack(slice: &Bound<'_, PySlice>, length: i64) -> PyResult<
     if unsafe { pyo3::ffi::PySlice_Unpack(slice.as_ptr(), &mut start, &mut stop, &mut step) } < 0 {
         return Err(PyErr::fetch(slice.py()));
     }
-    if stop == Py_ssize_t::MAX
-        && unsafe {
-            (*slice.as_ptr().cast::<pyo3::ffi::PySliceObject>()).stop == pyo3::ffi::Py_None()
-        }
-    {
+    let raw = unsafe { &*slice.as_ptr().cast::<pyo3::ffi::PySliceObject>() };
+    if stop == Py_ssize_t::MAX && raw.stop == unsafe { pyo3::ffi::Py_None() } {
         stop = length;
+    }
+    // A bound past Py_ssize_t::MAX is clamped to it, which is in range for a dim of that length
+    if length == Py_ssize_t::MAX {
+        for (bound, raw) in [(start, raw.start), (stop, raw.stop)] {
+            let raw = unsafe { Bound::from_borrowed_ptr(slice.py(), raw) };
+            if bound == Py_ssize_t::MAX && !raw.is_none() && raw.extract::<i64>().is_err() {
+                return Err(PyIndexError::new_err(format!(
+                    "slice bound {raw} is out of bounds for a dim of size {length}"
+                )));
+            }
+        }
     }
     Ok(PySliceIndices::new(start, stop, step))
 }

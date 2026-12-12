@@ -9,6 +9,8 @@ view semantics, dim dropping, and the strict-bounds errors introduced in the
 core `resolve` and the Python-side index parser.
 """
 
+import sys
+
 import numpy as np
 import pytest
 
@@ -240,6 +242,16 @@ def test_slice_huge_bounds_raise(index):
     a = jix.compact(np.arange(12, dtype=np.int32).reshape(3, 4))
     with pytest.raises(IndexError):
         a[index]
+
+
+def test_slice_huge_bounds_raise_for_a_dim_of_length_maxsize():
+    n = sys.maxsize
+    a = jix.broadcast(jix.asarray(np.zeros(1, np.uint8)), (n,))
+    for index in [slice(2**100, None), slice(n + 1, None), slice(5, 2**100), slice(0, n + 1)]:
+        with pytest.raises(IndexError):
+            jix.slice(a, (index,))
+    assert jix.slice(a, (slice(n, None),)).shape == (0,)
+    assert jix.slice(a, (slice(5, n),)).shape == (n - 5,)
 
 
 def test_slice_numpy_int_bounds():
