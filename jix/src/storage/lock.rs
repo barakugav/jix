@@ -1,10 +1,9 @@
 use std::marker::PhantomData;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::dtype::Dtype;
-use crate::error::{Result, ensure, error};
+use crate::error::{Result, error};
 use crate::storage::params::{ArraySpecOwned, ReadTiling};
 use crate::storage::{
     ArraySpec, ArrayStorageInfo, Index, OutBuf, StorageExt, StorageMut, StorageVariantRef,
@@ -23,15 +22,16 @@ use crate::{Context, DimDyn, Dimension, ElementType, StorageBase};
 ///
 /// [`info`](StorageBase::info) and [`downcast_variant_ref`](StorageBase::downcast_variant_ref)
 /// hold the read lock while their result is alive, so the storage can be borrowed through them.
+///
+/// Like [`std::sync::RwLock`], locking it again from the thread that holds the write lock may
+/// deadlock or panic: a write must not read its source from the array it writes, e.g.
+/// `a.assign_array(&[0], &(a.clone() + 1), None)`, nor write it again.
 pub struct StorageRwLock<S> {
     storage: RwLock<S>,
 
     shape: DimDyn,
     dtype: Dtype,
     spec: ArraySpecOwned,
-
-    // The `thread_token` of the thread holding the write lock, or 0
-    writer: AtomicUsize,
 }
 impl<S: StorageBase> StorageRwLock<S> {
     /// Wrap `storage` in a read-write lock.
@@ -49,7 +49,6 @@ impl<S: StorageBase> StorageRwLock<S> {
             dtype: storage.dtype().clone(),
             spec,
             storage: RwLock::new(storage),
-            writer: AtomicUsize::new(0),
         }
     }
 
@@ -60,14 +59,14 @@ impl<S: StorageBase> StorageRwLock<S> {
         self.storage.into_inner().map_err(|_| poisoned())
     }
 
+    /// Fails if a write panicked while holding the lock.
     fn read(&self) -> Result<RwLockReadGuard<'_, S>> {
-        // Only this thread can have stored its own token
-        ensure!(
-            self.writer.load(Ordering::Relaxed) != thread_token(),
-            InvalidArgument,
-            "an array can't be read while the same thread writes it"
-        );
         self.storage.read().map_err(|_| poisoned())
+    }
+
+    /// Fails if a write panicked while holding the lock.
+    fn write(&self) -> Result<RwLockWriteGuard<'_, S>> {
+        self.storage.write().map_err(|_| poisoned())
     }
 
     /// The read lock, with the storage borrowed for as long as the lock itself is, for a result
@@ -83,33 +82,6 @@ impl<S: StorageBase> StorageRwLock<S> {
         let storage = unsafe { &*storage };
         Ok((storage, StorageGuard::new(guard)))
     }
-
-    fn write(&self) -> Result<impl AsMut<S>> {
-        struct WriteGuard<'a, S> {
-            storage: RwLockWriteGuard<'a, S>,
-            writer: &'a AtomicUsize,
-        }
-        impl<'a, S> WriteGuard<'a, S> {
-            fn new(storage: RwLockWriteGuard<'a, S>, writer: &'a AtomicUsize) -> Self {
-                writer.store(thread_token(), Ordering::Relaxed);
-                Self { storage, writer }
-            }
-        }
-        impl<S> Drop for WriteGuard<'_, S> {
-            fn drop(&mut self) {
-                self.writer.store(0, Ordering::Relaxed);
-            }
-        }
-        impl<S> AsMut<S> for WriteGuard<'_, S> {
-            #[inline]
-            fn as_mut(&mut self) -> &mut S {
-                &mut self.storage
-            }
-        }
-
-        let storage = self.storage.write().map_err(|_| poisoned())?;
-        Ok(WriteGuard::new(storage, &self.writer))
-    }
 }
 
 fn poisoned() -> crate::Error {
@@ -117,14 +89,6 @@ fn poisoned() -> crate::Error {
         InternalError,
         "the array lock is poisoned, a write panicked"
     )
-}
-
-/// A nonzero id of the current thread.
-/// Unique among the running threads. New threads can reuse dead thread's ids.
-fn thread_token() -> usize {
-    // TODO: consider std::thread::current_id() + ThreadId::as_u64() when it stabilize, need to measure performance
-    thread_local!(static TOKEN: u8 = const { 0 });
-    TOKEN.with(|token| (token as *const u8).addr())
 }
 
 impl<S> crate::util::Sealed for StorageRwLock<S> {}
@@ -165,7 +129,7 @@ impl<S: StorageBase> StorageBase for StorageRwLock<S> {
             Ok((storage, guard)) => {
                 ArrayStorageInfo::new_deps("RwLock", [storage]).with_guard(guard)
             }
-            // A poisoned lock, or this thread writes the storage
+            // A poisoned lock
             Err(_) => ArrayStorageInfo::new("RwLock<<locked>>"),
         }
     }
@@ -195,7 +159,7 @@ macro_rules! impl_storage_mut_rw_lock {
                 spec: Option<&ArraySpec<'_>>,
                 data: impl FnMut(&Index<'_>, &Context, OutBuf<'_, 'a>) -> Result<()>,
             ) -> Result<()> {
-                unsafe { self.write()?.as_mut().write_data_fn(index, context, spec, data) }
+                unsafe { self.write()?.write_data_fn(index, context, spec, data) }
             }
 
             #[inline]
@@ -206,7 +170,7 @@ macro_rules! impl_storage_mut_rw_lock {
                 spec: Option<&ArraySpec<'_>>,
                 data: &mut dyn FnMut(&Index<'_>, &Context, OutBuf<'_, 'a>) -> Result<()>,
             ) -> Result<()> {
-                unsafe { self.write()?.as_mut().write_data_fn_dyn(index, context, spec, data) }
+                unsafe { self.write()?.write_data_fn_dyn(index, context, spec, data) }
             }
         }
     };
@@ -273,7 +237,6 @@ mod tests {
 
     use super::StorageGuard;
     use super::StorageRwLock;
-    use crate::error::ErrorKind;
     use crate::storage::{ArchiveValidation, CompactParams, CompactStorageMethods};
     use crate::{Array, StorageBase};
 
@@ -300,12 +263,6 @@ mod tests {
                 view.to_ndarray().unwrap(),
                 array![[70i32, 20], [30, 40], [80, 90]]
             );
-
-            // reading the array while the same thread writes it fails, without deadlocking
-            let err = a.assign_array(&[0, 0], &(b.clone() + 1), None).unwrap_err();
-            assert_eq!(err.kind(), ErrorKind::InvalidArgument);
-            assert!(err.message().contains("same thread"), "{err:?}");
-            assert_eq!(b.to_ndarray::<Ix2>().unwrap(), expected);
         }
 
         // the lock itself, unwrapped and changed element type

@@ -163,8 +163,9 @@ Nothing runs until you materialize via `.to_ndarray()`, `.compact()`, or `.write
 - `StorageRwLock<S>` (`jix/src/storage/lock.rs`) - a mutable storage behind a read-write lock, so
   an `Array<Arc<StorageRwLock<S>>>` can be cloned and still be mutated (`Arc<S>` / `Rc<S>` are
   `StorageMut` when `&S` is). Reads copy the region out under the read lock, mutations take the
-  write lock, and its spec sets the `may_lock` flag, which every op propagates. A read of the
-  storage from the thread that is mutating it fails instead of deadlocking.
+  write lock, and its spec sets the `may_lock` flag, which every op propagates. Like
+  `std::sync::RwLock`, locking it again from the thread that is mutating it may deadlock, so a
+  mutation's source must not read the mutated array (jix-py checks this before `__setitem__`).
 
 ### Block storage & codec pipeline
 
