@@ -157,6 +157,25 @@ def test_fields_out_of_offset_order_are_rejected():
         jix.asarray(x[["b", "a"]])
 
 
+def test_packed_and_aligned_struct_of_the_same_fields_mix():
+    packed = np.dtype([("a", "<i4"), ("b", "<f4")])
+    aligned = np.dtype([("a", "<i4"), ("b", "<f4")], align=True)
+    x = np.array([(1, 0.5), (2, 1.5)], packed)
+    y = np.array([(3, 2.5), (4, 3.5)], aligned)
+    jx, jy = jix.asarray(x), jix.asarray(y)
+
+    assert jix.asarray(x, dtype=aligned).numpy().tolist() == x.tolist()
+    assert jix.cast(jy, packed).numpy().tolist() == y.tolist()
+    assert jix.concatenate([x, jy]).numpy().tolist() == np.concatenate([x, y]).tolist()
+    assert jix.stack([jx, jy]).numpy().tolist() == np.stack([x, y]).tolist()
+    cond = np.array([True, False])
+    assert jix.where(cond, jx, y).numpy().tolist() == np.where(cond, x, y).tolist()
+
+    m = jix.compact(np.zeros(2, aligned), mutable=True)
+    m[...] = x
+    assert m.numpy().tolist() == x.tolist()
+
+
 def test_deeply_nested_struct():
     def nested(depth):
         d = np.dtype("u1")

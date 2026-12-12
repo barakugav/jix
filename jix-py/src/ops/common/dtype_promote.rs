@@ -143,8 +143,9 @@ impl CastKind {
 
 pub(crate) fn operands_dtype_promotion<const N: usize>(
     name: &str,
-    operands: [Operand; N],
+    mut operands: [Operand; N],
 ) -> PyResult<[Operand; N]> {
+    transmute_dtype_to_equivalent(&mut operands);
     match promotion_target(name, &operands)? {
         None => Ok(operands),
         Some(dtype) => array_try_map(operands, |_i, operand| operand.cast(dtype)),
@@ -153,8 +154,9 @@ pub(crate) fn operands_dtype_promotion<const N: usize>(
 
 pub(crate) fn operands_dtype_promotion_vec(
     name: &str,
-    operands: Vec<Operand>,
+    mut operands: Vec<Operand>,
 ) -> PyResult<Vec<Operand>> {
+    transmute_dtype_to_equivalent(&mut operands);
     match promotion_target(name, &operands)? {
         None => Ok(operands),
         Some(dtype) => operands
@@ -164,15 +166,51 @@ pub(crate) fn operands_dtype_promotion_vec(
     }
 }
 
-/// The dtype to cast `operands` to, or `None` if they are arrays that already share a dtype.
-fn promotion_target(name: &str, operands: &[Operand]) -> PyResult<Option<ScalarKind>> {
-    fn array_dtype(operand: &Operand) -> Option<&Dtype> {
-        match operand {
-            Operand::PyArray(array) => Some(array.get().arr.dtype()),
-            Operand::Array(array) => Some(array.dtype()),
-            Operand::Scalar { .. } => None,
+fn array_dtype(operand: &Operand) -> Option<&Dtype> {
+    match operand {
+        Operand::PyArray(array) => Some(array.get().arr.dtype()),
+        Operand::Array(array) => Some(array.dtype()),
+        Operand::Scalar { .. } => None,
+    }
+}
+
+/// Transmute arrays whose dtypes are equivalent but differ in alignment to the most aligned of
+/// them, as NumPy promotes them.
+fn transmute_dtype_to_equivalent(operands: &mut [Operand]) {
+    let Some(mut target) = operands.first().and_then(array_dtype) else {
+        return;
+    };
+    if operands
+        .iter()
+        .all(|operand| array_dtype(operand) == Some(target))
+    {
+        return;
+    }
+    for operand in operands.iter() {
+        match array_dtype(operand) {
+            Some(dtype) if dtype.is_equivalent(target) => {
+                if dtype.alignment() > target.alignment() {
+                    target = dtype;
+                }
+            }
+            _ => return,
         }
     }
+    let target = target.clone();
+    for operand in operands {
+        let array = match operand {
+            Operand::PyArray(array) => array.get().arr.clone(),
+            Operand::Array(array) => array.clone(),
+            Operand::Scalar { .. } => unreachable!(),
+        };
+        if array.dtype() != &target {
+            *operand = Operand::Array(array.transmute_elements_dyn(target.clone()).into_any());
+        }
+    }
+}
+
+/// The dtype to cast `operands` to, or `None` if they are arrays that already share a dtype.
+fn promotion_target(name: &str, operands: &[Operand]) -> PyResult<Option<ScalarKind>> {
     let first_dtype = operands.first().and_then(array_dtype);
     if first_dtype.is_some() && operands.iter().all(|op| array_dtype(op) == first_dtype) {
         return Ok(None);

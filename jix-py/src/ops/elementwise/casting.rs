@@ -59,6 +59,9 @@ pub(crate) fn cast_impl(array: ArrayAny, dtype: &Dtype) -> PyResult<ArrayAny> {
     if arr_dtype == dtype {
         return Ok(array); // no-op, same dtype
     }
+    if arr_dtype.is_equivalent(dtype) {
+        return Ok(array.transmute_elements_dyn(dtype.clone()).into_any());
+    }
     let Some((src, dst)) = arr_dtype.try_to_scalar().zip(dtype.try_to_scalar()) else {
         return Err(PyTypeError::new_err(format!(
             "Unsupported cast from {} to {}",
@@ -152,8 +155,8 @@ pub(crate) fn cast_safe(value: Operand, dtype: &Dtype) -> PyResult<ArrayAny> {
         (Some(scalar_dtype), _) => value
             .rank_precision()
             .is_some_and(|src| CastKind::Safe.is_cast_allowed(src, scalar_dtype)),
-        (None, Operand::PyArray(array)) => array.get().arr.dtype() == dtype,
-        (None, Operand::Array(array)) => array.dtype() == dtype,
+        (None, Operand::PyArray(array)) => array.get().arr.dtype().is_equivalent(dtype),
+        (None, Operand::Array(array)) => array.dtype().is_equivalent(dtype),
         (None, Operand::Scalar { .. }) => false,
     };
     if !allowed {
@@ -165,6 +168,6 @@ pub(crate) fn cast_safe(value: Operand, dtype: &Dtype) -> PyResult<ArrayAny> {
     }
     match scalar_dtype {
         Some(scalar_dtype) => value.cast(scalar_dtype)?.into_array(),
-        None => value.into_array(),
+        None => cast_impl(value.into_array()?, dtype),
     }
 }
