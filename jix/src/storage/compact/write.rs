@@ -283,6 +283,7 @@ impl BlockTable<Owned> {
 
     /// Repack the data buffer once the bytes of replaced blocks are over half the bytes in use.
     pub(crate) fn shrink_data(&mut self) -> Result<()> {
+        // TODO: keep a running count of the used bytes, this sum makes every write O(nblocks)
         let used = self
             .blocks_loc
             .iter()
