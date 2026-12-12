@@ -1,3 +1,5 @@
+use std::mem::MaybeUninit;
+
 use crate::dtype::{Dtype, Dtyped};
 use crate::error::{Result, check_dtype, check_get_range, check_ndim};
 use crate::ops::{ElementwisePipeline, ElementwisePipelineImpl, Operand};
@@ -99,8 +101,9 @@ where
                     // Fill the region in one tight loop.
                     let region_len = read_shape.iter().product::<usize>() * size_of::<T>();
                     let (out_buf, _) = out.data_mut();
-                    for item in unsafe { cast_slice_mut::<u8, T>(&mut out_buf[..region_len]) } {
-                        *item = self.data;
+                    let items = &mut out_buf[..region_len];
+                    for item in unsafe { cast_slice_mut::<u8, MaybeUninit<T>>(items) } {
+                        item.write(self.data);
                     }
                 } else {
                     // Write the scalar to each strided output position
