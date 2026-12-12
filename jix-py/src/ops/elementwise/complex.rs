@@ -33,7 +33,7 @@ pub fn real<'py>(array: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyArray>> {
     #[allow(clippy::collapsible_if)]
     if let Some((rank, _precision)) = array.rank_precision() {
         if rank != Rank::Complex {
-            return array.into_py_array(py);
+            return PyArray::readonly(&array.into_py_array(py)?);
         }
     }
 

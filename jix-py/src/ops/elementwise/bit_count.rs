@@ -151,8 +151,7 @@ define_op1!(
 /// Output dtype and shape equal the input.
 ///
 /// Converts between big-endian and little-endian representation. For single-byte types
-/// (`i8`, `u8`, `bool`) this is a no-op: a [`jix.Array`][jix.Array] input is returned as is
-/// (the same object).
+/// (`i8`, `u8`, `bool`) this is a no-op: a [`jix.Array`][jix.Array] input is returned as is.
 ///
 /// Args:
 ///     array: Input array.
@@ -179,7 +178,7 @@ pub fn byteswap<'py>(array: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyArray>>
         array.rank_precision(),
         Some((Rank::UInt | Rank::Int, Some(Precision::P1)) | (Rank::Bool, _))
     ) {
-        return array.into_py_array(py);
+        return PyArray::readonly(&array.into_py_array(py)?);
     }
 
     let dispatch_table = define_op1_table!(

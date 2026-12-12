@@ -121,7 +121,7 @@ pub fn absolute<'py>(array: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyArray>>
     if let Some((rank, _)) = operand.rank_precision()
         && matches!(rank, Rank::UInt | Rank::Bool)
     {
-        return operand.into_py_array(py);
+        return PyArray::readonly(&operand.into_py_array(py)?);
     }
 
     // Array is a scalar, compute abs directly

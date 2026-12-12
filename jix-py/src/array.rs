@@ -1018,6 +1018,21 @@ impl PyArray {
         self.as_mutable().is_some()
     }
 
+    /// A read-only view of the array, which sees later mutations of it. Returns the array itself
+    /// if it is not mutable.
+    ///
+    /// Ops that are a no-op for their arguments, such as `a.reshape(a.shape)` or `+a`, return
+    /// this view of a mutable `a`, like any other op result.
+    pub fn readonly<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, Self>> {
+        let this = slf.get();
+        if !this.mutable() {
+            return Ok(slf.clone());
+        }
+        let view = PyArray::new(this.arr.clone().into_any());
+        view.copy_numpy_dtype_from(slf.py(), this);
+        Bound::new(slf.py(), view)
+    }
+
     /// Converts the array to a NumPy array; the hook behind `np.asarray(a)` and `np.array(a)`.
     ///
     /// Reads the whole array via `numpy()`, so the result is always a new allocation.
@@ -1346,7 +1361,7 @@ impl PyArray {
         crate::ops::negative(slf)
     }
 
-    /// Unary plus (`+a`). Returns the array itself.
+    /// Unary plus (`+a`). This is a no-op.
     ///
     /// Supported dtypes: integer, float and complex scalars. Like numpy and torch, `bool` (and
     /// struct dtypes) raise.
@@ -1362,7 +1377,7 @@ impl PyArray {
             )));
         }
 
-        Ok(slf.clone())
+        Self::readonly(slf)
     }
 
     /// Computes the absolute value of each element. See [`jix.absolute()`][jix.absolute].

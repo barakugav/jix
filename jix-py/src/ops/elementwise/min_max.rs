@@ -150,7 +150,7 @@ pub fn clamp<'py>(
 ) -> PyResult<Bound<'py, PyArray>> {
     let py = array.py();
     let (min, max) = match (min, max) {
-        (None, None) => return asarray_simple(array),
+        (None, None) => return PyArray::readonly(&asarray_simple(array)?),
         (Some(min), None) => return Bound::new(py, maximum(array, min)?),
         (None, Some(max)) => return Bound::new(py, minimum(array, max)?),
         (Some(min), Some(max)) => (min, max),

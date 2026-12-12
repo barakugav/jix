@@ -76,7 +76,7 @@ pub fn r#where<'py>(
     } = condition
     {
         let selected = if value { x } else { y };
-        return selected.into_py_array(py);
+        return PyArray::readonly(&selected.into_py_array(py)?);
     }
 
     let condition = condition
@@ -84,7 +84,7 @@ pub fn r#where<'py>(
         .into_typed::<jix_core::scalar::bool8>()
         .into_py_result()?;
     if same_values {
-        return x.into_py_array(py);
+        return PyArray::readonly(&x.into_py_array(py)?);
     }
     let x_py = x.into_py_array(py)?;
     let x = x_py.get().arr.clone();
