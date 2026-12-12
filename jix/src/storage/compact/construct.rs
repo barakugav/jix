@@ -301,6 +301,14 @@ where
     }
 }
 
+/// Clones a compact storage.
+///
+/// # Panics
+///
+/// Panics on a corrupt storage whose block locations lie outside the data section.
+/// This can happen if a compact array is read from a file with
+/// [`ArchiveValidation::Minimal`](crate::storage::ArchiveValidation::Minimal).
+/// For a fallible variant, use [`Array::clone_compact`](crate::Array::clone_compact).
 impl<ET: ElementType> Clone for Compact<ET> {
     fn clone(&self) -> Self {
         Compact(self.0.to_owned().expect("Failed to clone Compact storage"))
