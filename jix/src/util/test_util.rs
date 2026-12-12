@@ -884,7 +884,8 @@ fn build_test_array<T: Dtyped>(
                 let (ptr, align, _len, cap) = buf.into_raw_parts();
                 let ptr = NonNull::new(ptr).unwrap();
                 let layout = Layout::from_size_align(cap, align).unwrap();
-                unsafe { crate::storage::PlainDataOwned::from_raw_parts(ptr, layout) }
+                // Immutable, the strides may broadcast
+                unsafe { crate::storage::PlainDataOwnedImmutable::from_raw_parts(ptr, layout) }
             };
             let storage = unsafe {
                 crate::storage::PlainBase::<_, TypeDyn>::new(
