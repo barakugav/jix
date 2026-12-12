@@ -2,6 +2,7 @@ use std::marker::PhantomData;
 
 use crate::array::storage_read_data_tiled;
 use crate::element_type::check_element_type;
+use crate::error::check_region_size;
 use crate::ops::prelude::*;
 use crate::storage::params::ReadSize;
 
@@ -108,14 +109,15 @@ where
         let dst_dtype = self.dtype();
 
         let inner_spec = self.array.spec();
-        if inner_spec.flags().read_tiling() != ReadTiling::ZeroCopy {
+        let inner_itemsize = self.array.dtype().itemsize();
+        let inner_read_too_big = check_region_size(index.size(), inner_itemsize as usize).is_err();
+        if inner_spec.flags().read_tiling() != ReadTiling::ZeroCopy || inner_read_too_big {
             // Readers request to read a region sized by this array itemsize, and we would prefer
             // to just forward this read to the inner array, but when the inner's dtype is much
             // larger we split it to smaller reads.
             let read_size = context.read_size();
-            let inner_itemsize = self.array.dtype().itemsize();
             let nitems = index.size().iter().product::<usize>() as u64;
-            if nitems > 8 * read_size.nitems(inner_itemsize).1 {
+            if nitems > 8 * read_size.nitems(inner_itemsize).1 || inner_read_too_big {
                 let scale =
                     |bytes: u64| bytes / inner_itemsize as u64 * dst_dtype.itemsize() as u64;
                 let read_size = ReadSize::new(scale(read_size.min), scale(read_size.max));
