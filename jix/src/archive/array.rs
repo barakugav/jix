@@ -683,6 +683,23 @@ mod tests {
     }
 
     #[test]
+    fn compaction_of_a_view_of_a_read_array_makes_the_original_blocks() {
+        let a = Array::compact_ndarray(&ndarray::array![1.5f32]).unwrap();
+        let mut bytes = Cursor::new(Vec::new());
+        a.write_to(&mut bytes, CompactParams::default()).unwrap();
+        let read = Array::read_from(Cursor::new(bytes.into_inner()), None, Default::default());
+        let read = read.unwrap().into_typed::<f32>().unwrap();
+
+        let compact_broadcast = |a: CompactArray<f32>| {
+            let b = a.broadcast(&[1_000_000]).compact().unwrap();
+            b.block_shape().to_vec()
+        };
+        let block_shape = compact_broadcast(a);
+        assert!(block_shape[0] > 1);
+        assert_eq!(compact_broadcast(read), block_shape);
+    }
+
+    #[test]
     #[cfg_attr(miri, ignore)] // zstd
     fn read_keeps_the_file_codec_params() {
         let src = ndarray::Array1::from_shape_fn(4096, |i| (i * i % 251) as u32);

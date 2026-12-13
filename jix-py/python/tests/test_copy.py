@@ -1,4 +1,6 @@
 import copy
+import io
+import pickle
 
 import numpy as np
 import pytest
@@ -89,3 +91,15 @@ def test_deepcopy_keeps_shared_references_shared():
     b, c = copy.deepcopy([a, a])
     assert b is c
     assert b is not a
+
+
+def test_compaction_of_a_view_of_a_read_back_array_makes_the_original_blocks():
+    a = jix.compact(np.float32(1.5))
+    buf = io.BytesIO()
+    jix.write_array(a, buf)
+    buf.seek(0)
+    read_back = [pickle.loads(pickle.dumps(a)), jix.read_array(buf)]
+    block_shape = jix.compact(a.broadcast((1_000_000,))).block_shape
+    assert block_shape[0] > 1
+    for b in read_back:
+        assert jix.compact(b.broadcast((1_000_000,))).block_shape == block_shape

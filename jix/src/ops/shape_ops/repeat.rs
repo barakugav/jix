@@ -598,7 +598,7 @@ mod tests {
     fn compact_of_repeat_keeps_the_explicit_block_size() {
         let nd = ndarray::Array2::<i32>::zeros((128, 64));
         let params = CompactParams::new().block_shape(&[64, 64]).unwrap();
-        let a = Array::compact_ndarray_with(&nd, params).unwrap();
+        let a = Array::compact_ndarray_with(&nd, params.block_size(64 * 64 * 4)).unwrap();
         let r = a.repeat(256, 0).compact().unwrap();
         assert!(r.block_shape().iter().product::<u32>() <= 64 * 64);
     }
