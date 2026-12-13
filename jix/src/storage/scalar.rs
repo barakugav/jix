@@ -99,7 +99,7 @@ where
                     // Fill the region in one tight loop.
                     let region_len = read_shape.iter().product::<usize>() * size_of::<T>();
                     let (out_buf, _) = out.data_mut();
-                    let items = &mut out_buf[..region_len];
+                    let items = unsafe { std::slice::from_raw_parts_mut(out_buf, region_len) };
                     for item in unsafe { cast_slice_mut::<u8, MaybeUninit<T>>(items) } {
                         item.write(self.data);
                     }
@@ -107,7 +107,9 @@ where
                     // Write the scalar to each strided output position
                     let src = unsafe { cast_slice::<T, u8>(std::slice::from_ref(&self.data)) };
                     let src_strides = dim_arr(ndim, |_| 0usize);
-                    unsafe { out.copy_from(src, src_strides.as_ref(), read_shape, &dtype) };
+                    unsafe {
+                        out.copy_from(src.as_ptr(), src_strides.as_ref(), read_shape, &dtype)
+                    };
                 }
             }
         }

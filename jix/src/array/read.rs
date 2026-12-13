@@ -384,8 +384,8 @@ impl<S: StorageBase> Array<S> {
     /// # Arguments
     ///
     /// - `index` - one half-open range (`start..end`) per dimension, within the array bounds.
-    /// - `out` - the destination: writable, with one stride per array dimension, and holding the
-    ///   region at its strides without overlap. No alignment is required of it.
+    /// - `out` - the destination: writable, with one stride per array dimension, under which no
+    ///   two elements of the region overlap. No alignment is required of it.
     /// - `context` - context carrying reusable buffers, decoder state and the read size.
     ///   `None` creates one for this call, with the read parameters of the array; pass the same one
     ///   to many reads to reuse its buffers (see [`Context`]).
@@ -395,13 +395,22 @@ impl<S: StorageBase> Array<S> {
     /// - [`InvalidIndex`](crate::error::ErrorKind::InvalidIndex) - `index` has the wrong number
     ///   of ranges, or a range starts after it ends or reaches past the array shape.
     /// - [`InvalidArgument`](crate::error::ErrorKind::InvalidArgument) - `out` is a read-only
-    ///   view, has a number of strides that does not match the array's dimensions, or does not
-    ///   hold the region.
+    ///   view, has a number of strides that does not match the array's dimensions, or has strides
+    ///   under which two elements of the region overlap.
     /// - [`InvalidShapeOperation`](crate::error::ErrorKind::InvalidShapeOperation) - on a 32-bit
     ///   target, the region does not fit in memory.
     /// - [`InvalidArchive`](crate::error::ErrorKind::InvalidArchive) - a stored block is corrupt.
     ///
     /// On any error, the contents of the destination are unspecified.
+    ///
+    /// # Safety
+    ///
+    /// For a writable `out`, every element of the region at `out`'s strides, at
+    /// `out.data_ptr() + sum(i[d] * strides[d])` for an index `i` in the region's size, must be
+    /// valid for writes of the dtype's itemsize, and must not be accessed through any other
+    /// pointer during the call: no element may be memory read by any array in the lazy chain
+    /// (e.g. a [`Plain`](crate::storage::Plain) over the same buffer). The elements must lie in
+    /// one allocation.
     ///
     /// # Examples
     ///
@@ -417,17 +426,17 @@ impl<S: StorageBase> Array<S> {
     ///
     /// // 2x2 destination, column-major: stride 4 bytes down a column, 8 bytes across a row.
     /// let mut dst = [0i32; 4];
-    /// {
-    ///     let mut out = unsafe {
-    ///         StridedBuf::from_raw_parts_mut(dst.as_mut_ptr().cast::<u8>(), &[2, 2], &[4, 8], 4)
-    ///     };
+    /// // SAFETY: `dst` holds the 2x2 region at these strides.
+    /// unsafe {
+    ///     let mut out =
+    ///         StridedBuf::from_raw_parts_mut(dst.as_mut_ptr().cast::<u8>(), &[2, 2], &[4, 8], 4);
     ///     a.to_buf_strided_into(&[1..3, 1..3], &mut out, Some(&context))?;
     /// }
     /// assert_eq!(dst, [5, 8, 6, 9]);
     /// # Ok::<(), jix::Error>(())
     /// ```
     #[inline]
-    pub fn to_buf_strided_into(
+    pub unsafe fn to_buf_strided_into(
         &self,
         index: &[Range<u64>],
         out: &mut StridedBuf<'_>,
@@ -552,19 +561,16 @@ fn to_buf_strided_slow_dyn<'a, D: Dimension>(
         )
         .build();
 
-    let (out_buf, out_strides) = out.data_mut();
-
     for (block_idx, (block_inner_offset, block_size)) in block_iter {
         let block_start = D::vec(ndim, |dim| {
             block_idx[dim] * read_shape[dim] + block_inner_offset[dim]
         });
 
         let out_offset = (0..ndim)
-            .map(|dim| (block_start[dim] - index.start()[dim]) as usize * out_strides[dim])
+            .map(|dim| (block_start[dim] - index.start()[dim]) as usize * out.strides()[dim])
             .sum::<usize>();
 
-        let mut block_out =
-            unsafe { StridedBuf::from_slice_mut(&mut out_buf[out_offset..], out_strides.clone()) };
+        let mut block_out = unsafe { out.view_mut_with_offset(out_offset) };
         let block_size = D::vec(ndim, |dim| block_size[dim] as usize);
         let block_index =
             unsafe { Index::new_unchecked(block_start.as_ref(), block_size.as_ref()) };
@@ -1004,15 +1010,13 @@ mod tests {
         // the destination's own strides, not at row-major ones.
         let itemsize = size_of::<i32>();
         let mut dst = vec![0i32; rows * cols];
-        {
-            let mut out = unsafe {
-                StridedBuf::from_raw_parts_mut(
-                    dst.as_mut_ptr().cast::<u8>(),
-                    &[rows, cols],
-                    &[itemsize, rows * itemsize],
-                    itemsize,
-                )
-            };
+        unsafe {
+            let mut out = StridedBuf::from_raw_parts_mut(
+                dst.as_mut_ptr().cast(),
+                &[rows, cols],
+                &[itemsize, rows * itemsize],
+                itemsize,
+            );
             a.to_buf_strided_into(&index, &mut out, None).unwrap();
         }
         for r in 0..rows {
@@ -1053,10 +1057,11 @@ mod tests {
             sum.to_buf_slice(&index, &mut [], None).unwrap();
 
             let mut dst = [7i32; 6];
-            let mut out = unsafe {
-                StridedBuf::from_raw_parts_mut(dst.as_mut_ptr().cast::<u8>(), &[2, 3], &[12, 4], 4)
-            };
-            sum.to_buf_strided_into(&index, &mut out, None).unwrap();
+            unsafe {
+                let mut out =
+                    StridedBuf::from_raw_parts_mut(dst.as_mut_ptr().cast(), &[2, 3], &[12, 4], 4);
+                sum.to_buf_strided_into(&index, &mut out, None).unwrap();
+            }
             assert_eq!(dst, [7; 6]);
         }
     }
@@ -1068,31 +1073,29 @@ mod tests {
         let mut dst = [0i32; 4];
 
         // A read-only view cannot be written into.
-        let mut out = unsafe {
-            StridedBuf::from_raw_parts(
-                dst.as_ptr().cast::<u8>(),
+        let err = unsafe {
+            let mut out = StridedBuf::from_raw_parts(
+                dst.as_ptr().cast(),
                 &[2, 2],
                 &[2 * itemsize, itemsize],
                 itemsize,
-            )
-        };
-        let err = a
-            .to_buf_strided_into(&[0..2, 0..2], &mut out, None)
-            .unwrap_err();
+            );
+            a.to_buf_strided_into(&[0..2, 0..2], &mut out, None)
+        }
+        .unwrap_err();
         assert_eq!(err.kind(), ErrorKind::InvalidArgument);
 
         // One stride per array dimension, no more and no fewer.
-        let mut out = unsafe {
-            StridedBuf::from_raw_parts_mut(
-                dst.as_mut_ptr().cast::<u8>(),
+        let err = unsafe {
+            let mut out = StridedBuf::from_raw_parts_mut(
+                dst.as_mut_ptr().cast(),
                 &[4],
                 &[itemsize],
                 itemsize,
-            )
-        };
-        let err = a
-            .to_buf_strided_into(&[0..2, 0..2], &mut out, None)
-            .unwrap_err();
+            );
+            a.to_buf_strided_into(&[0..2, 0..2], &mut out, None)
+        }
+        .unwrap_err();
         assert_eq!(err.kind(), ErrorKind::InvalidArgument);
     }
 
@@ -1104,22 +1107,21 @@ mod tests {
             Array::compact_ndarray_with(&ndarray::Array2::<i32>::ones((8, 8)), params).unwrap();
         a.read_params_mut().set_read_size((16, 64));
         let itemsize = size_of::<i32>();
-        // A 4x8 destination for an 8x8 read: large enough for the first pieces only. It is
+        // A destination whose rows all overlap: the pieces of different rows would not. It is
         // rejected before any piece is written.
-        let mut dst = [0i32; 32];
-        let mut out = unsafe {
-            StridedBuf::from_raw_parts_mut(
-                dst.as_mut_ptr().cast::<u8>(),
-                &[4, 8],
-                &[8 * itemsize, itemsize],
+        let mut dst = [0i32; 8];
+        let err = unsafe {
+            let mut out = StridedBuf::from_raw_parts_mut(
+                dst.as_mut_ptr().cast(),
+                &[1, 8],
+                &[0, itemsize],
                 itemsize,
-            )
-        };
-        let err = a
-            .to_buf_strided_into(&[0..8, 0..8], &mut out, None)
-            .unwrap_err();
+            );
+            a.to_buf_strided_into(&[0..8, 0..8], &mut out, None)
+        }
+        .unwrap_err();
         assert_eq!(err.kind(), ErrorKind::InvalidArgument);
-        assert_eq!(dst, [0; 32]);
+        assert_eq!(dst, [0; 8]);
     }
 
     #[test]

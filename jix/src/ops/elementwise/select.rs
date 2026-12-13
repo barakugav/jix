@@ -161,8 +161,8 @@ where
         let aligned = !REQUIRE_ALIGNED || {
             let [x_aligned, y_aligned, cond_aligned] = *iter.is_strides_aligned();
             debug_assert!(cond_aligned);
-            (x_aligned && (out_buf.as_ptr() as usize).is_multiple_of(alignment))
-                && (y_aligned && (y_buf.as_ptr() as usize).is_multiple_of(alignment))
+            (x_aligned && (out_buf as usize).is_multiple_of(alignment))
+                && (y_aligned && (y_buf as usize).is_multiple_of(alignment))
         };
         let contiguous = iter.is_contiguous().iter().all(|&c| c);
 
@@ -197,9 +197,9 @@ where
             }
         }
 
-        let mut out_buf = PtrMutNoalias::<u8>::from_slice(out_buf);
-        let y_buf = PtrNoalias::<u8>::from_slice(y_buf);
-        let condition = PtrNoalias::<bool8>::from_slice(condition);
+        let mut out_buf = unsafe { PtrMutNoalias::<u8>::new(out_buf) };
+        let y_buf = unsafe { PtrNoalias::<u8>::new(y_buf) };
+        let condition = unsafe { PtrNoalias::<bool8>::new(condition) };
         iter.foreach_inner_1d(
             move |[out_offset, y_offset, cond_offset], len, strides| unsafe {
                 inner_loop_fn(

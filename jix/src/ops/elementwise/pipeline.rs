@@ -13,7 +13,7 @@ use crate::util::buf_pool::PoolBuf;
 use crate::util::{
     ArrayExt, DimBitmap, Func, NdCopier, NdIterUnordered, NdIterUnorderedDyn, PtrExt, PtrMutExt,
     PtrMutNoalias, PtrNoalias, REQUIRE_ALIGNED, array_from_fn_inline, const_min,
-    default_strides_slice, fill_contiguous, prev_power_of_two, strided_span_bytes,
+    default_strides_slice, fill_contiguous, prev_power_of_two,
 };
 use crate::{Context, DimArray, DimIdx, dim_arr};
 
@@ -281,12 +281,7 @@ fn to_buf_type_erased<const N_OPERANDS: usize>(
             }
 
             let dst_stride = out_operand.inner_stride.get();
-            let dst = unsafe {
-                PtrMutNoalias::new(
-                    out_operand.current_ptr.get().cast_mut(),
-                    strided_span_bytes(&[chunk_len], &[dst_stride], layouts[0].0 as usize),
-                )
-            };
+            let dst = unsafe { PtrMutNoalias::new(out_operand.current_ptr.get().cast_mut()) };
             let mut iteration_status = ArithmeticStatus::default();
             inner_loop.call((
                 dst,
@@ -418,12 +413,7 @@ fn to_buf_type_erased_dyn(
             }
 
             let dst_stride = out_operand.inner_stride.get();
-            let dst = unsafe {
-                PtrMutNoalias::new(
-                    out_operand.current_ptr.get().cast_mut(),
-                    strided_span_bytes(&[chunk_len], &[dst_stride], layouts[0].0 as usize),
-                )
-            };
+            let dst = unsafe { PtrMutNoalias::new(out_operand.current_ptr.get().cast_mut()) };
             let mut iteration_status = ArithmeticStatus::default();
             inner_loop.call((
                 dst,
@@ -567,9 +557,8 @@ impl Staging {
             return;
         }
 
-        let src_span = n.saturating_sub(1) * stride + itemsize;
         // SAFETY: the caller vouches for `n` elements at `stride` behind `src`.
-        let src = unsafe { PtrNoalias::new(src, src_span) };
+        let src = unsafe { PtrNoalias::new(src) };
         // SAFETY: the two buffers are distinct allocations, per the caller.
         unsafe {
             self.copier.copy(
@@ -593,9 +582,8 @@ impl Staging {
     #[inline]
     unsafe fn write_to(&self, dst: *mut u8, n: usize, stride: usize, dtype: &Dtype) {
         let itemsize = dtype.itemsize() as usize;
-        let dst_span = n.saturating_sub(1) * stride + itemsize;
         // SAFETY: the caller vouches for `n` elements at `stride` behind `dst`.
-        let dst = unsafe { PtrMutNoalias::new(dst, dst_span) };
+        let dst = unsafe { PtrMutNoalias::new(dst) };
         // SAFETY: the two buffers are distinct allocations, per the caller.
         unsafe {
             self.copier.copy(
@@ -788,15 +776,18 @@ impl<'a> Operand<'a> {
         // An input is only read, and a shared view stays valid when moved into the cell below.
         data.make_readonly();
         let base_ptr = data.data_ptr().cast_mut();
-        let strides = DimArray::from_slice(data.strides()).unwrap();
-        Self::new_impl(base_ptr, strides, data.into_bytes(), dtype)
+        Self::new_impl(base_ptr, data.strides_arr(), data.into_bytes(), dtype)
     }
 
     #[inline(never)]
     pub(crate) fn new_output(out: &'a mut StridedBuf<'_>, dtype: &'a Dtype) -> Self {
         let base_ptr = out.data_ptr_mut().unwrap();
-        let strides = DimArray::from_slice(out.strides()).unwrap();
-        Self::new_impl(base_ptr, strides, StridedBufBytes::default(), dtype)
+        Self::new_impl(
+            base_ptr,
+            out.strides_arr(),
+            StridedBufBytes::default(),
+            dtype,
+        )
     }
 
     #[inline]

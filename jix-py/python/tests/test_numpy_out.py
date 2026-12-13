@@ -145,6 +145,15 @@ def test_out_into_a_slice_of_a_bigger_array():
     assert (big[:, 7:] == 0).all()
 
 
+def test_out_interleaved_with_the_source():
+    # The column views share no element, though each one's span holds elements of the other
+    x = np.arange(12, dtype=np.uint8).reshape(3, 4)
+    assert not np.shares_memory(x[:, 0], x[:, 1])
+    jix.asarray(x[:, 0]).numpy(out=x[:, 1])
+    (jix.asarray(x[:, 2]) * np.uint8(2)).numpy(out=x[:, 3])
+    np.testing.assert_array_equal(x, [[0, 0, 2, 4], [4, 4, 6, 12], [8, 8, 10, 20]])
+
+
 # ---------------------------------------------------------------------------
 # Dropped dims - an integer index item removes its dim from the destination,
 # but the core still wants one stride per array dimension.

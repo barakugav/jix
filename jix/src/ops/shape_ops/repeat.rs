@@ -151,7 +151,7 @@ impl<S: StorageBase> StorageBase for Repeat<S> {
         // Issue one nd_copy for a (g_range, p_range) region.
         //   `g_range` indexes groups relative to the inner read (0..g_count).
         //   `p_range` is the within-group output range [0..n).
-        let mut copy_region = |g_range: Range<u64>, p_range: Range<u64>| {
+        let copy_region = |g_range: Range<u64>, p_range: Range<u64>| {
             let g_len = g_range.end - g_range.start;
             let p_len = p_range.end - p_range.start;
             if g_len == 0 || p_len == 0 {
@@ -184,23 +184,21 @@ impl<S: StorageBase> StorageBase for Repeat<S> {
             };
             dst_strides_split[k + 1..].copy_from_slice(&out_strides[k..]);
 
-            // src slice: tmp_buf from (g_range.start) along the inner k dim to its end.
+            // src: tmp_buf from (g_range.start) along the inner k dim.
             let src_byte_offset = (g_range.start as usize) * inner_strides[k];
-            let src = unsafe { inner_buf.get_unchecked(src_byte_offset..) };
 
-            // dst slice: buf from the first output position of this region to its end.
+            // dst: buf at the first output position of this region.
             // First output k-position = g_start*n + g_range.start*n + p_range.start.
             // Output-relative k-position = that minus s.
             let first_out_k = g_start * n + g_range.start * n + p_range.start;
             debug_assert!(first_out_k >= s);
             let dst_k_offset_units = first_out_k - s;
             let dst_byte_offset = (dst_k_offset_units as usize) * out_strides[k];
-            let dst = unsafe { out_buf.get_unchecked_mut(dst_byte_offset..) };
 
             unsafe {
                 copier.copy(
-                    PtrNoalias::from_slice(src),
-                    PtrMutNoalias::from_slice(dst),
+                    PtrNoalias::new(inner_buf.add(src_byte_offset)),
+                    PtrMutNoalias::new(out_buf.add(dst_byte_offset)),
                     copy_shape.as_ref(),
                     src_strides.as_ref(),
                     dst_strides_split.as_ref(),
@@ -305,16 +303,16 @@ mod tests {
         let r = a.repeat(1u64 << 50, 0);
         let mut backing = vec![0u8; 1 << 14];
         // SAFETY: shape [1, 4] at strides [16384, 1] touches bytes 0..4 of `backing`.
-        let mut out = unsafe {
-            crate::storage::StridedBuf::from_raw_parts_mut(
+        unsafe {
+            let mut out = crate::storage::StridedBuf::from_raw_parts_mut(
                 backing.as_mut_ptr(),
                 &[1, 4],
                 &[1usize << 14, 1],
                 1,
-            )
-        };
-        r.to_buf_strided_into(&[5..6, 0..4], &mut out, None)
-            .unwrap();
+            );
+            r.to_buf_strided_into(&[5..6, 0..4], &mut out, None)
+                .unwrap();
+        }
         assert_eq!(&backing[..4], &[1, 2, 3, 4]);
     }
 

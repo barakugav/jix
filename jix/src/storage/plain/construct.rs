@@ -49,14 +49,13 @@ impl<A: PlainData> PlainBase<A, TypeDyn> {
     /// * The memory region reachable via `data` and `strides` is valid to
     ///   read for all index combinations in `0..shape[d]` on each dimension
     ///   `d`.
-    /// * Every byte from the first to the last element (the strided span, gaps between elements
-    ///   included) lies in one allocation, and none of it is written, or borrowed through a
+    /// * All elements lie in one allocation, and none of them is written, or borrowed through a
     ///   `&mut`, while the array is read or while a buffer returned by a pull read of it (or of a
     ///   lazy view over it) is alive.
-    /// * If `A` is a [`PlainDataMut`](crate::storage::PlainDataMut), the memory region is also
-    ///   valid to write, none of it is accessed through anything but the returned `PlainBase`
-    ///   while it lives, and no two elements overlap in memory (e.g. no broadcast dim with a
-    ///   stride of 0).
+    /// * If `A` is a [`PlainDataMut`](crate::storage::PlainDataMut), the elements are also valid
+    ///   to write, none of them is accessed through anything but the returned `PlainBase` while
+    ///   it lives, and no two of them overlap in memory (e.g. no broadcast dim with a stride of
+    ///   0).
     pub unsafe fn new(
         allocation: A,
         data: *const u8,
@@ -306,8 +305,7 @@ impl<ET> Array<PlainView<'_, ET>> {
     /// * The memory region reachable via `data_ptr` and `strides` is valid to read for all index
     ///   combinations in `0..shape[d]` on each dimension `d`.
     /// * Elements accessed by the data pointer must be valid for the specified `dtype`.
-    /// * Every byte from the first to the last element (the strided span, gaps between elements
-    ///   included) lies in one allocation, and none of it is written, or borrowed through a
+    /// * All elements lie in one allocation, and none of them is written, or borrowed through a
     ///   `&mut`, while the array is read or while a buffer returned by a pull read of it (or of a
     ///   lazy view over it) is alive.
     pub unsafe fn plain_ndarray_ptr(
@@ -337,18 +335,6 @@ impl<'a, T> Array<PlainViewMut<'a, T>> {
     /// Returns an error if the ndarray's number of dimensions exceeds the
     /// maximum supported ndim, or if it has a negative stride (e.g. a reversed axis).
     ///
-    /// # Safety
-    ///
-    /// Reads and writes of the returned array cover every byte from the first to the last element
-    /// of `arr` (its strided span), including the gaps between its elements. While the returned
-    /// array lives, none of these bytes may be accessed through anything else.
-    ///
-    /// This always holds when `arr` owns its data, or views all of it. It may not hold when `arr`
-    /// is a view of part of an array, as the gaps may hold elements of other views. For example,
-    /// after `let (l, r) = nd.view_mut().split_at(Axis(1), 2)` on a 2x4 row-major `nd`, `l` holds
-    /// the elements 0, 1, 4, 5 and `r` the elements 2, 3, 6, 7, so their spans overlap: reading
-    /// one while writing the other is undefined behavior, even though they share no element.
-    ///
     /// # Examples
     ///
     /// ```
@@ -356,13 +342,12 @@ impl<'a, T> Array<PlainViewMut<'a, T>> {
     /// use ndarray::array;
     ///
     /// let mut nd = array![[1i32, 2, 3], [4, 5, 6]];
-    /// // SAFETY: `nd` owns its data.
-    /// let mut a = unsafe { Array::plain_ndarray_ref_mut(&mut nd) }?;
+    /// let mut a = Array::plain_ndarray_ref_mut(&mut nd)?;
     /// a.assign_ndarray(&[0, 1], &array![[20, 30]])?;
     /// assert_eq!(nd, array![[1, 20, 30], [4, 5, 6]]);
     /// # Ok::<(), jix::Error>(())
     /// ```
-    pub unsafe fn plain_ndarray_ref_mut<S, D>(arr: &'a mut ndarray::ArrayBase<S, D>) -> Result<Self>
+    pub fn plain_ndarray_ref_mut<S, D>(arr: &'a mut ndarray::ArrayBase<S, D>) -> Result<Self>
     where
         S: ndarray::DataMut<Elem = T>,
         D: ndarray::Dimension,
@@ -372,8 +357,8 @@ impl<'a, T> Array<PlainViewMut<'a, T>> {
         let data_ptr = arr.as_mut_ptr().cast::<u8>();
         let shape = shape_from_ndarray(arr.shape())?;
         let strides = strides_from_ndarray::<T>(arr.shape(), arr.strides())?;
-        // SAFETY: `arr` is borrowed mutably for 'a, an ndarray never has overlapping elements,
-        // and the caller makes sure nothing else accesses the span of `arr`.
+        // SAFETY: the elements of `arr` are borrowed mutably for 'a, and an ndarray never has
+        // overlapping elements.
         unsafe { Self::plain_ndarray_ptr_mut(data_ptr, shape.as_slice(), &strides, T::DTYPE) }
     }
 
@@ -381,15 +366,7 @@ impl<'a, T> Array<PlainViewMut<'a, T>> {
     ///
     /// Similar to [`Self::plain_ndarray_ref_mut`] but takes an `ArrayViewMut` instead of an
     /// `ArrayBase`. See `plain_ndarray_ref_mut` for more details.
-    ///
-    /// # Safety
-    ///
-    /// Same as [`Self::plain_ndarray_ref_mut`]: while the returned array lives, no byte from the
-    /// first to the last element of `arr` may be accessed through anything else, e.g. another
-    /// view from the same `split_at` or `multi_slice_mut`.
-    pub unsafe fn plain_ndarray_view_mut<D>(
-        mut arr: ndarray::ArrayViewMut<'a, T, D>,
-    ) -> Result<Self>
+    pub fn plain_ndarray_view_mut<D>(mut arr: ndarray::ArrayViewMut<'a, T, D>) -> Result<Self>
     where
         D: ndarray::Dimension,
         T: Dtyped,
@@ -397,8 +374,8 @@ impl<'a, T> Array<PlainViewMut<'a, T>> {
         let shape = shape_from_ndarray(arr.shape())?;
         let strides = strides_from_ndarray::<T>(arr.shape(), arr.strides())?;
         let data_ptr = arr.as_mut_ptr().cast::<u8>();
-        // SAFETY: the *data* of `arr` is borrowed mutably for 'a, an ndarray never has
-        // overlapping elements, and the caller makes sure nothing else accesses the span of `arr`.
+        // SAFETY: the elements of `arr` are borrowed mutably for 'a, and an ndarray never has
+        // overlapping elements.
         unsafe { Self::plain_ndarray_ptr_mut(data_ptr, shape.as_slice(), &strides, T::DTYPE) }
     }
 }
@@ -420,8 +397,7 @@ impl<ET> Array<PlainViewMut<'_, ET>> {
     /// * The memory region reachable via `data_ptr` and `strides` is valid to read and write for
     ///   all index combinations in `0..shape[d]` on each dimension `d`.
     /// * Elements accessed by the data pointer must be valid for the specified `dtype`.
-    /// * Every byte from the first to the last element (the strided span, gaps between elements
-    ///   included) lies in one allocation, and none of it is accessed through anything but the
+    /// * All elements lie in one allocation, and none of them is accessed through anything but the
     ///   returned `Array` while it lives.
     pub unsafe fn plain_ndarray_ptr_mut(
         data_ptr: *mut u8,
@@ -563,15 +539,14 @@ mod tests {
     fn plain_ndarray_mut_shares_the_data() {
         let mut nd = array![[1i32, 2, 3], [4, 5, 6]];
         let ptr = nd.as_ptr().cast::<u8>();
-        let mut a = unsafe { Array::plain_ndarray_ref_mut(&mut nd) }.unwrap();
+        let mut a = Array::plain_ndarray_ref_mut(&mut nd).unwrap();
         assert_eq!(a.data_ptr(), ptr);
         assert_eq!(a.to_ndarray().unwrap(), array![[1, 2, 3], [4, 5, 6]]);
         a.as_data_slice_mut().unwrap()[0] = 10;
         assert_eq!(nd[[0, 0]], 10);
 
         // A transposed view, written at its own strides
-        let mut a =
-            unsafe { Array::plain_ndarray_view_mut(nd.view_mut().reversed_axes()) }.unwrap();
+        let mut a = Array::plain_ndarray_view_mut(nd.view_mut().reversed_axes()).unwrap();
         assert_eq!(a.strides(), &[4, 12]);
         a.assign_ndarray(&[2, 0], &array![[30, 60]]).unwrap();
         assert_eq!(nd, array![[10, 2, 30], [4, 5, 60]]);
@@ -580,11 +555,11 @@ mod tests {
         let base = ndarray::ArcArray::from_shape_vec(12, (0..12i32).collect()).unwrap();
         let _keep = base.clone();
         let mut v = base.slice_move(s![..;3]);
-        let a = unsafe { Array::plain_ndarray_ref_mut(&mut v) }.unwrap();
+        let a = Array::plain_ndarray_ref_mut(&mut v).unwrap();
         assert_eq!(a.to_ndarray().unwrap(), array![0, 3, 6, 9]);
 
         let mut reversed = nd.slice_mut(s![.., ..;-1]);
-        let err = unsafe { Array::plain_ndarray_view_mut(reversed.view_mut()) }
+        let err = Array::plain_ndarray_view_mut(reversed.view_mut())
             .map(|_| ())
             .unwrap_err();
         assert_eq!(err.kind(), crate::error::ErrorKind::InvalidArgument);

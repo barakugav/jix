@@ -27,24 +27,15 @@ where
         let dtype = self.dtype();
         check_out_buf(&out, self.shape(), index, dtype.itemsize() as usize)?;
 
-        let mut offset = 0;
-        let mut span = dtype.itemsize() as usize;
-        let dims = index
-            .start()
-            .iter()
-            .zip(index.size())
-            .zip(self.strides.as_ref());
-        for ((&start, &size), &stride) in dims {
-            debug_assert!(size != 0);
-            offset += start as usize * stride;
-            span += (size - 1) * stride;
-        }
-        let src = unsafe { std::slice::from_raw_parts(self.data.as_ptr().add(offset), span) };
+        let offset = std::iter::zip(index.start(), self.strides.as_ref())
+            .map(|(&start, &stride)| start as usize * stride)
+            .sum::<usize>();
+        let src = unsafe { self.data.as_ptr().add(offset) };
 
         match out.0 {
             OutBufInner::Pull(slot) => {
                 _ = write_out_buf_slot(slot, unsafe {
-                    StridedBuf::from_slice(src, self.strides.clone())
+                    StridedBuf::from_ptr(src, self.strides.clone())
                 })
             }
             OutBufInner::Push(out) => unsafe {
@@ -94,6 +85,7 @@ where
 }
 
 #[cfg(test)]
+#[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use ndarray::{ArrayD, Ix3, array, s};
 
@@ -398,5 +390,60 @@ mod tests {
             as_vec(make().compact().unwrap().to_ndarray().unwrap()),
             expected
         );
+    }
+
+    // The views below share no element, but their spans interleave. Jix only accesses the
+    // elements, so another view may hold the bytes between them: run under Miri to check.
+
+    #[test]
+    fn read_into_an_element_disjoint_view_inside_the_span() {
+        // Column 0 spans bytes [0, 9), which holds row 1 at bytes 5..8
+        let mut big = ndarray::Array2::<u8>::from_shape_fn((3, 4), |(r, c)| (r * 4 + c) as u8);
+        let (mut row, col) = big.multi_slice_mut((s![1, 1..4], s![.., 0]));
+        let a = Array::plain_ndarray_ref(&col).unwrap();
+        let out = row.as_slice_mut().unwrap();
+        a.to_buf_slice(&[0..3], out, None).unwrap();
+        assert_eq!(out, &[0u8, 4, 8]);
+        (a.map(|x: u8| x + 1))
+            .to_buf_slice(&[0..3], out, None)
+            .unwrap();
+        assert_eq!(out, &[1u8, 5, 9]);
+    }
+
+    #[test]
+    fn read_into_an_interleaved_strided_destination() {
+        // Column 0 into column 1 of the same buffer, as jix-py's `numpy(out=x[:, 1])` does
+        let mut x = (0..12).collect::<Vec<u8>>();
+        let base = x.as_mut_ptr();
+        let dtype = <u8 as crate::dtype::Dtyped>::DTYPE;
+        let a = unsafe {
+            Array::<crate::storage::PlainView<'_, TypeDyn>>::plain_ndarray_ptr(
+                base,
+                &[3],
+                &[4],
+                dtype,
+            )
+        }
+        .unwrap();
+        unsafe {
+            let mut out =
+                crate::storage::StridedBuf::from_raw_parts_mut(base.add(1), &[3], &[4], 1);
+            a.to_buf_strided_into(&[0..3], &mut out, None).unwrap();
+        }
+        drop(a);
+        assert_eq!(x, [0u8, 0, 2, 3, 4, 4, 6, 7, 8, 8, 10, 11]);
+    }
+
+    #[test]
+    fn read_and_write_halves_of_a_split_from_two_threads() {
+        let mut nd = ndarray::Array2::<i32>::from_shape_fn((2, 4), |(i, j)| (i * 4 + j) as i32);
+        let (left, right) = nd.view_mut().split_at(ndarray::Axis(1), 2);
+        let mut right = Array::plain_ndarray_view_mut(right).unwrap();
+        let left = Array::plain_ndarray_ref(&left).unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(move || right.assign_ndarray(&[0, 0], &array![[-1, -2], [-3, -4]]));
+            assert_eq!(left.to_ndarray().unwrap(), array![[0, 1], [4, 5]]);
+        });
+        assert_eq!(nd, array![[0, 1, -1, -2], [4, 5, -3, -4]]);
     }
 }

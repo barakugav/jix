@@ -130,7 +130,9 @@ where
         {
             let nitems = out_shape.iter().product::<usize>();
             let (out_buf, _out_strides) = out.data_mut();
-            let buf = &mut out_buf[..nitems * dtype.itemsize() as usize];
+            let buf = unsafe {
+                std::slice::from_raw_parts_mut(out_buf, nitems * dtype.itemsize() as usize)
+            };
             self.blocks.read_block(single_block_idx, buf, &decoder)?;
             return Ok(());
         }
@@ -209,7 +211,7 @@ fn read_data_slow<ActualD: Dimension>(
         unsafe {
             copier.copy(
                 PtrNoalias::from_slice(src),
-                PtrMutNoalias::from_slice(buf),
+                PtrMutNoalias::new(buf),
                 out_shape.as_ref(),
                 block_strides.as_ref(),
                 out_strides,
@@ -260,7 +262,7 @@ fn read_data_slow<ActualD: Dimension>(
 
         let direct = read_into_out && (0..ndim).all(|d| block_size[d] == block_shape_u64[d]);
         let read_dst = if direct {
-            &mut buf[out_start..out_start + full_buf_len]
+            unsafe { std::slice::from_raw_parts_mut(buf.add(out_start), full_buf_len) }
         } else {
             &mut tmp_buf[..]
         };
@@ -272,12 +274,11 @@ fn read_data_slow<ActualD: Dimension>(
                 .map(|dim| block_inner_offset[dim] as usize * block_strides[dim])
                 .sum::<usize>();
             let src = unsafe { tmp_buf.get_unchecked(active_start..) };
-            let dst = unsafe { buf.get_unchecked_mut(out_start..) };
 
             unsafe {
                 copier.copy(
                     PtrNoalias::from_slice(src),
-                    PtrMutNoalias::from_slice(dst),
+                    PtrMutNoalias::new(buf.add(out_start)),
                     ActualD::vec(ndim, |dim| block_size[dim] as usize).as_ref(),
                     block_strides.as_ref(),
                     out_strides,
@@ -1067,10 +1068,11 @@ mod tests {
         let ctx = Context::new_for_array(&x).unwrap();
         let _scope = ctx.cache_scope(&xx.storage().spec().dynamic().arrays_to_cache);
         x.storage().read_data_pull(&index, &ctx).unwrap();
-        // A push read of the cached region into a too small `out` fails, as an uncached one does.
+        // A push read of the cached region into an `out` whose elements overlap fails, as an
+        // uncached one does.
         let mut backing = [0i32; 16];
         let mut out =
-            unsafe { StridedBuf::from_raw_parts_mut(backing.as_mut_ptr().cast(), &[8], &[4], 4) };
+            unsafe { StridedBuf::from_raw_parts_mut(backing.as_mut_ptr().cast(), &[1], &[0], 4) };
         let res = x.storage().read_data_push(&index, &ctx, &mut out);
         assert!(res.is_err());
     }

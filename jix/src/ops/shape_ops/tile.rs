@@ -159,7 +159,6 @@ impl<S: StorageBase> StorageBase for Tile<S> {
 
         // Cases B and C gather/replicate into a destination.
         let out = out.materialize(context, out_shape, dtype, self.spec.read_layout_order);
-        let (out_buf, out_strides) = out.data_mut();
         let copier = NdCopier::new(dtype);
 
         if total <= l {
@@ -180,13 +179,8 @@ impl<S: StorageBase> StorageBase for Tile<S> {
                             index.size()[d]
                         }
                     });
-                    let dst_byte_offset = dst_dim_k_offset as usize * out_strides[k];
-                    let mut sub = unsafe {
-                        StridedBuf::from_slice_mut(
-                            &mut out_buf[dst_byte_offset..],
-                            Clone::clone(out_strides),
-                        )
-                    };
+                    let dst_byte_offset = dst_dim_k_offset as usize * out.strides()[k];
+                    let mut sub = unsafe { out.view_mut_with_offset(dst_byte_offset) };
                     let inner_index = unsafe { Index::new_unchecked(&inner_start, &inner_size) };
                     self.array.read_data_push(&inner_index, context, &mut sub)?;
                     Ok(())
@@ -206,6 +200,7 @@ impl<S: StorageBase> StorageBase for Tile<S> {
         let tmp_buf = self.array.read_data_pull(&inner_full, context)?;
         // Use the period view's own strides - it may be a lent (strided) view, not contiguous.
         let (tmp, src_strides) = tmp_buf.data();
+        let (out_buf, out_strides) = out.data_mut();
 
         let head_len = l - s_in; // 0 < head_len <= L
         let remaining = total - head_len; // > 0 since total > L
@@ -221,11 +216,10 @@ impl<S: StorageBase> StorageBase for Tile<S> {
             }
         });
         let src_off = s_in as usize * src_strides[k];
-        let src = unsafe { tmp.get_unchecked(src_off..) };
         unsafe {
             copier.copy(
-                PtrNoalias::from_slice(src),
-                PtrMutNoalias::from_slice(out_buf),
+                PtrNoalias::new(tmp.add(src_off)),
+                PtrMutNoalias::new(out_buf),
                 copy_shape.as_ref(),
                 src_strides,
                 out_strides,
@@ -261,11 +255,10 @@ impl<S: StorageBase> StorageBase for Tile<S> {
                 Ordering::Greater => out_strides[src_dim(i)],
             });
             let dst_off = head_len as usize * out_strides[k];
-            let dst = unsafe { out_buf.get_unchecked_mut(dst_off..) };
             unsafe {
                 copier.copy(
-                    PtrNoalias::from_slice(tmp),
-                    PtrMutNoalias::from_slice(dst),
+                    PtrNoalias::new(tmp),
+                    PtrMutNoalias::new(out_buf.add(dst_off)),
                     copy_shape.as_ref(),
                     src_strides_split.as_ref(),
                     dst_strides_split.as_ref(),
@@ -284,11 +277,10 @@ impl<S: StorageBase> StorageBase for Tile<S> {
                 }
             });
             let dst_off = (head_len + num_full * l) as usize * out_strides[k];
-            let dst = unsafe { out_buf.get_unchecked_mut(dst_off..) };
             unsafe {
                 copier.copy(
-                    PtrNoalias::from_slice(tmp),
-                    PtrMutNoalias::from_slice(dst),
+                    PtrNoalias::new(tmp),
+                    PtrMutNoalias::new(out_buf.add(dst_off)),
                     copy_shape.as_ref(),
                     src_strides,
                     out_strides,

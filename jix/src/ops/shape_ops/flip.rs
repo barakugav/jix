@@ -158,8 +158,8 @@ impl<S: StorageBase> StorageBase for Flip<S> {
 
             unsafe {
                 nd_copy.copy(
-                    PtrNoalias::from_slice(tmp_buf.get_unchecked(src_off..)),
-                    PtrMutNoalias::from_slice(out_buf.get_unchecked_mut(dst_off..)),
+                    PtrNoalias::new(tmp_buf.add(src_off)),
+                    PtrMutNoalias::new(out_buf.add(dst_off)),
                     slab_shape.as_ref(),
                     src_strides,
                     out_strides,

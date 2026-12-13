@@ -122,7 +122,6 @@ impl<S: StorageBase> StorageBase for Roll<S> {
         let out_shape = index.size();
         let out = out.materialize(context, out_shape, dtype, self.spec.read_layout_order);
         debug_assert!(!out_shape.contains(&0));
-        let (out_buf, out_strides) = out.data_mut();
         let mut read_region = |start_k: u64, size_k: u64, dst_dim_k_offset: u64| -> Result<()> {
             let ndim = index.ndim();
             let inner_start = dim_arr(ndim, |d| if d == k { start_k } else { index.start()[d] });
@@ -133,13 +132,8 @@ impl<S: StorageBase> StorageBase for Roll<S> {
                     index.size()[d]
                 }
             });
-            let dst_byte_offset = dst_dim_k_offset as usize * out_strides[k];
-            let mut sub = unsafe {
-                StridedBuf::from_slice_mut(
-                    &mut out_buf[dst_byte_offset..],
-                    Clone::clone(out_strides),
-                )
-            };
+            let dst_byte_offset = dst_dim_k_offset as usize * out.strides()[k];
+            let mut sub = unsafe { out.view_mut_with_offset(dst_byte_offset) };
             let inner_index = unsafe { Index::new_unchecked(&inner_start, &inner_size) };
             self.array.read_data_push(&inner_index, context, &mut sub)?;
             Ok(())

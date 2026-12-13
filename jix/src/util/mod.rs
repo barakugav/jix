@@ -114,25 +114,15 @@ impl_idx_for_primitive!(u32);
 impl_idx_for_primitive!(u64);
 
 /// Compute the byte span of a region accessed by `shape` and `strides`.
-#[inline]
+#[cfg(test)]
 pub(crate) fn strided_span_bytes(shape: &[usize], strides: &[usize], itemsize: usize) -> usize {
-    strided_span_bytes_from_iter(shape.iter().copied(), strides, itemsize)
-}
-
-#[inline]
-pub(crate) fn strided_span_bytes_from_iter(
-    shape: impl IntoIterator<Item = usize> + Clone,
-    strides: &[usize],
-    itemsize: usize,
-) -> usize {
-    if shape.clone().into_iter().any(|d| d == 0) {
+    if shape.contains(&0) {
         return 0;
     }
-    let mut biggest_offset = 0;
-    for (len, &stride) in shape.into_iter().zip(strides) {
-        biggest_offset += stride * (len - 1);
-    }
-    biggest_offset + itemsize
+    std::iter::zip(shape, strides)
+        .map(|(&len, &stride)| stride * (len - 1))
+        .sum::<usize>()
+        + itemsize
 }
 
 #[inline]
@@ -713,7 +703,14 @@ pub(crate) const REQUIRE_ALIGNED: bool = !cfg!(any(
 /// `noalias` is a *parameter* attribute, so it only lands on a direct reference-typed argument of
 /// a function that is not inlined away - which in practice means the `#[inline(never)]` inner
 /// loops.
-pub(crate) struct PtrNoalias<'a, T>(&'a [u8], PhantomData<T>);
+///
+/// The reference covers zero bytes (`&[u8; 0]`), so it makes no claim on the memory around the
+/// pointer: a strided view may step over bytes that belong to others, such as the gaps between its
+/// elements, which another thread may write. `noalias` still covers every access made through
+/// pointers derived from it, and so does the Tree Borrows model jix's unsafe code follows:
+/// nothing else may write a byte read through it while the function runs. Stacked
+/// Borrows does not allow such an access beyond the reference's zero bytes.
+pub(crate) struct PtrNoalias<'a, T>(&'a [u8; 0], PhantomData<T>);
 impl<T> Copy for PtrNoalias<'_, T> {}
 impl<T> Clone for PtrNoalias<'_, T> {
     fn clone(&self) -> Self {
@@ -722,22 +719,22 @@ impl<T> Clone for PtrNoalias<'_, T> {
 }
 
 impl<'a, T> PtrNoalias<'a, T> {
-    /// Wraps a pointer with a span of `span` bytes.
+    /// Wraps a pointer.
     ///
     /// # Safety
     ///
-    /// `ptr` must be valid for reads of `span` bytes, and nothing may write that range for `'a` -
-    /// the same contract as [`std::slice::from_raw_parts`], which is what makes the `noalias` tag
-    /// this type exists for truthful.
+    /// `ptr` must be non-null, and nothing may write a byte read through the result while a
+    /// function that takes it as an argument runs, which is what makes the `noalias` tag this type
+    /// exists for truthful.
     #[inline(always)]
-    pub(crate) unsafe fn new(ptr: *const u8, span: usize) -> Self {
-        unsafe { Self(std::slice::from_raw_parts(ptr, span), PhantomData) }
+    pub(crate) unsafe fn new(ptr: *const u8) -> Self {
+        Self(unsafe { &*ptr.cast::<[u8; 0]>() }, PhantomData)
     }
 
     /// Wraps the start of `bytes` as a `noalias` pointer to `T`.
     #[inline(always)]
     pub(crate) fn from_slice(bytes: &'a [u8]) -> Self {
-        Self(bytes, PhantomData)
+        unsafe { Self::new(bytes.as_ptr()) }
     }
 
     #[inline(always)]
@@ -749,10 +746,10 @@ impl<'a, T> PtrNoalias<'a, T> {
     ///
     /// # Safety
     ///
-    /// `offset` must not be past the end of the wrapped byte range.
+    /// The result must be in bounds of the same allocation, as for [`pointer::add`].
     #[inline(always)]
     pub(crate) unsafe fn bytes_offset(self, offset: usize) -> Self {
-        Self(unsafe { self.0.get_unchecked(offset..) }, PhantomData)
+        unsafe { Self::new(self.0.as_ptr().add(offset)) }
     }
 
     #[inline(always)]
@@ -763,26 +760,27 @@ impl<'a, T> PtrNoalias<'a, T> {
 
 /// A `*mut T` carried across a function boundary as a mutable reference, so LLVM tags it `noalias`.
 ///
-/// Same as [`PtrNoalias`], but for mutable pointers.
-pub(crate) struct PtrMutNoalias<'a, T>(&'a mut [u8], PhantomData<T>);
+/// Same as [`PtrNoalias`], but for mutable pointers: nothing else may access a byte accessed
+/// through it while a function that takes it as an argument runs.
+pub(crate) struct PtrMutNoalias<'a, T>(&'a mut [u8; 0], PhantomData<T>);
 
 impl<'a, T> PtrMutNoalias<'a, T> {
-    /// Wraps a pointer with a span of `span` bytes.
+    /// Wraps a pointer.
     ///
     /// # Safety
     ///
-    /// `ptr` must be valid for writes of `span` bytes, and nothing else may access that range for
-    /// `'a` - the same contract as [`std::slice::from_raw_parts_mut`], which is what makes the
-    /// `noalias` tag this type exists for truthful.
+    /// `ptr` must be non-null, and nothing else may access a byte accessed through the result
+    /// while a function that takes it as an argument runs, which is what makes the `noalias` tag
+    /// this type exists for truthful.
     #[inline(always)]
-    pub(crate) unsafe fn new(ptr: *mut u8, span: usize) -> Self {
-        unsafe { Self(std::slice::from_raw_parts_mut(ptr, span), PhantomData) }
+    pub(crate) unsafe fn new(ptr: *mut u8) -> Self {
+        Self(unsafe { &mut *ptr.cast::<[u8; 0]>() }, PhantomData)
     }
 
     /// Wraps the start of `bytes` as a `noalias` pointer to `T`.
     #[inline(always)]
     pub(crate) fn from_slice(bytes: &'a mut [u8]) -> Self {
-        Self(bytes, PhantomData)
+        unsafe { Self::new(bytes.as_mut_ptr()) }
     }
 
     #[inline(always)]
@@ -800,10 +798,10 @@ impl<'a, T> PtrMutNoalias<'a, T> {
     ///
     /// # Safety
     ///
-    /// `offset` must not be past the end of the wrapped byte range.
+    /// The result must be in bounds of the same allocation, as for [`pointer::add`].
     #[inline(always)]
     pub(crate) unsafe fn bytes_offset(&mut self, offset: usize) -> PtrMutNoalias<'_, T> {
-        PtrMutNoalias(unsafe { self.0.get_unchecked_mut(offset..) }, PhantomData)
+        unsafe { PtrMutNoalias::new(self.0.as_mut_ptr().add(offset)) }
     }
 
     #[inline(always)]
@@ -1181,9 +1179,9 @@ mod tests {
         assert_eq!(read_shape[1], 28, "listed dim scales toward the budget");
     }
 
-    /// `strided_span_bytes` sizes the slices behind `StridedBuf`, so it has to cover the *furthest*
-    /// element - reached by stepping every dim at once, i.e. the sum of the per-dim spans rather
-    /// than the largest of them.
+    /// `strided_span_bytes` sizes the buffers tests access through a `StridedBuf`, so it has to
+    /// cover the *furthest* element - reached by stepping every dim at once, i.e. the sum of the per-dim
+    /// spans rather than the largest of them.
     #[test]
     fn strided_span_bytes_covers_the_furthest_element() {
         #[track_caller]

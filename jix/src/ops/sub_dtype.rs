@@ -137,14 +137,14 @@ where
                 let out_shape = index.size();
                 debug_assert!(!out_shape.contains(&0));
                 let (tmp_buf, src_strides) = tmp.data();
-                let src = unsafe { tmp_buf.get_unchecked(self.sub_field_offset as usize..) };
+                let src = unsafe { tmp_buf.add(self.sub_field_offset as usize) };
 
                 let (out_buf, out_strides) = out.data_mut();
                 let copier = NdCopier::new(dst_dtype);
                 unsafe {
                     copier.copy(
-                        PtrNoalias::from_slice(src),
-                        PtrMutNoalias::from_slice(out_buf),
+                        PtrNoalias::new(src),
+                        PtrMutNoalias::new(out_buf),
                         out_shape,
                         src_strides,
                         out_strides,

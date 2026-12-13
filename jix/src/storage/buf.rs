@@ -1,12 +1,14 @@
+use std::marker::PhantomData;
+use std::ptr::NonNull;
 use std::sync::Arc;
 
 use crate::dtype::Dtype;
-use crate::error::{Result, bail, check_get_range, check_region_size, ensure};
+use crate::error::{Result, check_get_range, check_region_size, ensure};
 use crate::storage::{Index, StorageExt};
 use crate::util::buf_pool::{BufferPool, PoolBuf};
 use crate::util::{
     DimArray, DimPermutation, NdCopier, PtrMutNoalias, PtrNoalias, SliceExt, default_strides_slice,
-    dim_arr, strided_span_bytes, strides_for_layout_order,
+    dim_arr, strides_for_layout_order,
 };
 use crate::{Context, DimDyn, StorageBase};
 
@@ -49,21 +51,49 @@ pub struct StridedBuf<'a> {
     strides: DimArray<usize>,
 }
 
+// SAFETY: a `StridedBuf` owns a pool buffer, or borrows its elements for `'a` like a `&'a [u8]` or
+// `&'a mut [u8]` would.
+unsafe impl Send for StridedBuf<'_> {}
+unsafe impl Sync for StridedBuf<'_> {}
+
 enum StridedBufData<'a> {
-    Slice(&'a [u8]),
-    SliceMut(&'a mut [u8]),
-    PoolBuf { buf: PoolBuf, offset: usize },
-    PoolBufMut { buf: PoolBuf, offset: usize },
-    Shared { buf: Arc<PoolBuf>, offset: usize },
+    Borrowed {
+        ptr: NonNull<u8>,
+        #[allow(unused)]
+        lifetime: PhantomData<&'a [u8]>,
+    },
+    BorrowedMut {
+        ptr: NonNull<u8>,
+        #[allow(unused)]
+        lifetime: PhantomData<&'a mut [u8]>,
+    },
+    PoolBuf {
+        buf: PoolBuf,
+        offset: usize,
+    },
+    PoolBufMut {
+        buf: PoolBuf,
+        offset: usize,
+    },
+    Shared {
+        buf: Arc<PoolBuf>,
+        offset: usize,
+    },
 }
 
 impl<'a> StridedBuf<'a> {
+    #[inline]
+    unsafe fn new(data: StridedBufData<'a>, strides: DimArray<usize>) -> Self {
+        Self { data, strides }
+    }
+
     /// Build a read-only [`StridedBuf`] from a raw base pointer and byte `strides`.
     ///
     /// # Safety
     ///
-    /// `data` must be valid for reads according to the `shape`, `strides` and `itemsize`, and it
-    /// must remain valid for the lifetime `'a`. The memory must not be mutated during `'a`. `data`
+    /// Every element of the region, at `data + sum(i[d] * strides[d])` for an index `i` in
+    /// `shape`, must be valid for reads of `itemsize` bytes, and must not be mutated, for the
+    /// lifetime `'a`. The elements must lie in one allocation. `data`
     /// must be non-null even for an empty region, e.g. `NonNull::dangling()`.
     #[inline]
     pub unsafe fn from_raw_parts(
@@ -72,20 +102,20 @@ impl<'a> StridedBuf<'a> {
         strides: &[usize],
         itemsize: usize,
     ) -> Self {
-        let span = strided_span_bytes(shape, strides, itemsize);
-        let slice = unsafe { std::slice::from_raw_parts(data, span) };
-        unsafe { Self::from_slice(slice, strides.to_dim_vec::<DimDyn>()) }
+        let _ = (shape, itemsize);
+        unsafe { Self::from_ptr(data, strides.to_dim_vec::<DimDyn>()) }
     }
 
     /// Build a writable [`StridedBuf`] from a raw base pointer and byte `strides`.
     ///
     /// # Safety
     ///
-    /// `data` must be valid for reads and writes according to the `shape`, `strides` and
-    /// `itemsize`, and it must remain valid for the lifetime `'a`. The memory must not be accessed
-    /// through any other pointer during `'a`: when used as the `out` of a read, it must not overlap
-    /// memory read by any array in the lazy chain (e.g. a [`Plain`](crate::storage::Plain) over the
-    /// same buffer). `data` must be non-null even for an empty region, e.g. `NonNull::dangling()`.
+    /// Every element of the region, at `data + sum(i[d] * strides[d])` for an index `i` in
+    /// `shape`, must be valid for reads and writes of `itemsize` bytes for the lifetime `'a`, and
+    /// must not be accessed through any other pointer during `'a`: when used as the `out` of a
+    /// read, no element may be memory read by any array in the lazy chain (e.g. a
+    /// [`Plain`](crate::storage::Plain) over the same buffer). The elements must lie in one
+    /// allocation. `data` must be non-null even for an empty region, e.g. `NonNull::dangling()`.
     /// No two different indices may map to the same byte offset (the strides must not alias, so
     /// no broadcast dims).
     #[inline]
@@ -95,9 +125,40 @@ impl<'a> StridedBuf<'a> {
         strides: &[usize],
         itemsize: usize,
     ) -> Self {
-        let span = strided_span_bytes(shape, strides, itemsize);
-        let slice = unsafe { std::slice::from_raw_parts_mut(data, span) };
-        unsafe { Self::from_slice_mut(slice, strides.to_dim_vec::<DimDyn>()) }
+        let _ = (shape, itemsize);
+        unsafe { Self::from_ptr_mut(data, strides.to_dim_vec::<DimDyn>()) }
+    }
+
+    /// Create a read-only view at `ptr` with the given (byte) `strides`.
+    ///
+    /// # Safety
+    ///
+    /// Every element the view is read at must be valid for reads, and must not be mutated, for
+    /// the lifetime `'a` The elements must lie in one allocation. `ptr` must be non-null.
+    #[inline]
+    pub(crate) unsafe fn from_ptr(ptr: *const u8, strides: DimArray<usize>) -> Self {
+        let data = StridedBufData::Borrowed {
+            ptr: unsafe { NonNull::new_unchecked(ptr.cast_mut()) },
+            lifetime: PhantomData,
+        };
+        unsafe { Self::new(data, strides) }
+    }
+
+    /// Create a writable view at `ptr` with the given (byte) `strides`.
+    ///
+    /// # Safety
+    ///
+    /// Every element the view is accessed at must be valid for reads and writes, and must not be
+    /// accessed through any other pointer, for the lifetime `'a`. The elements must lie in one
+    /// allocation. No two different indices may map to the same byte offset (the strides must not
+    /// alias, so no broadcast dims). `ptr` must be non-null.
+    #[inline]
+    pub(crate) unsafe fn from_ptr_mut(ptr: *mut u8, strides: DimArray<usize>) -> Self {
+        let data = StridedBufData::BorrowedMut {
+            ptr: unsafe { NonNull::new_unchecked(ptr) },
+            lifetime: PhantomData,
+        };
+        unsafe { Self::new(data, strides) }
     }
 
     /// Create a read-only view into `data` with the given (byte) `strides`.
@@ -108,10 +169,7 @@ impl<'a> StridedBuf<'a> {
     /// be used with) stays in bounds of `data`.
     #[inline]
     pub(crate) unsafe fn from_slice(data: &'a [u8], strides: DimArray<usize>) -> Self {
-        Self {
-            data: StridedBufData::Slice(data),
-            strides,
-        }
+        unsafe { Self::from_ptr(data.as_ptr(), strides) }
     }
 
     /// Creates a writable view into `data` with the given (byte) `strides`.
@@ -123,10 +181,7 @@ impl<'a> StridedBuf<'a> {
     /// offset (the strides must not alias, so no broadcast dims).
     #[inline]
     pub(crate) unsafe fn from_slice_mut(data: &'a mut [u8], strides: DimArray<usize>) -> Self {
-        Self {
-            data: StridedBufData::SliceMut(data),
-            strides,
-        }
+        unsafe { Self::from_ptr_mut(data.as_mut_ptr(), strides) }
     }
 
     /// Create a writable view into a pooled buffer with the given (byte) `strides`.
@@ -136,10 +191,8 @@ impl<'a> StridedBuf<'a> {
     /// Same contract as [`from_slice_mut`](Self::from_slice_mut).
     #[inline]
     pub(crate) unsafe fn from_pool(buf: PoolBuf, strides: DimArray<usize>) -> Self {
-        Self {
-            data: StridedBufData::PoolBufMut { buf, offset: 0 },
-            strides,
-        }
+        let data = StridedBufData::PoolBufMut { buf, offset: 0 };
+        unsafe { Self::new(data, strides) }
     }
 
     /// Create a read-only view into a shared pooled buffer with the given (byte) `strides`.
@@ -149,24 +202,29 @@ impl<'a> StridedBuf<'a> {
     /// Same contract as [`from_slice`](Self::from_slice).
     #[inline]
     pub(crate) unsafe fn from_shared(buf: Arc<PoolBuf>, strides: DimArray<usize>) -> Self {
-        Self {
-            data: StridedBufData::Shared { buf, offset: 0 },
-            strides,
-        }
+        let data = StridedBufData::Shared { buf, offset: 0 };
+        unsafe { Self::new(data, strides) }
     }
 
     #[inline]
     pub(crate) fn is_writable(&self) -> bool {
         matches!(
             self.data,
-            StridedBufData::SliceMut(_) | StridedBufData::PoolBufMut { .. }
+            StridedBufData::BorrowedMut { .. } | StridedBufData::PoolBufMut { .. }
         )
     }
 
     #[inline]
     pub(crate) fn make_readonly(&mut self) {
-        self.data = match std::mem::replace(&mut self.data, StridedBufData::Slice(&[])) {
-            StridedBufData::SliceMut(s) => StridedBufData::Slice(s),
+        let empty = StridedBufData::Borrowed {
+            ptr: NonNull::dangling(),
+            lifetime: PhantomData,
+        };
+        self.data = match std::mem::replace(&mut self.data, empty) {
+            StridedBufData::BorrowedMut { ptr, .. } => StridedBufData::Borrowed {
+                ptr,
+                lifetime: PhantomData,
+            },
             StridedBufData::PoolBufMut { buf, offset } => StridedBufData::PoolBuf { buf, offset },
             data => data,
         };
@@ -178,12 +236,28 @@ impl<'a> StridedBuf<'a> {
         self.strides.as_ref()
     }
 
+    #[inline]
+    pub(crate) fn strides_arr(&self) -> DimArray<usize> {
+        self.strides.clone()
+    }
+
+    /// Re-label with `strides` in place, keeping the same backing bytes.
+    ///
+    /// # Safety
+    ///
+    /// Same contract as [`from_slice_mut`](Self::from_slice_mut) for a writable buffer. Call
+    /// [`make_readonly`](Self::make_readonly) first to relabel with aliasing strides.
+    #[inline]
+    pub(crate) unsafe fn set_strides(&mut self, strides: DimArray<usize>) {
+        self.strides = strides;
+    }
+
     /// A raw pointer to the first byte of the buffer.
     ///
     /// Access it using the strides.
     #[inline]
     pub fn data_ptr(&self) -> *const u8 {
-        self.data().0.as_ptr()
+        self.data().0
     }
 
     /// A mutable raw pointer to the first byte of the buffer.
@@ -191,34 +265,37 @@ impl<'a> StridedBuf<'a> {
     /// `None` if this is a read-only view. Access it using the strides.
     #[inline]
     pub fn data_ptr_mut(&mut self) -> Option<*mut u8> {
-        self.is_writable().then(|| self.data_mut().0.as_mut_ptr())
+        self.is_writable().then(|| self.data_mut().0)
     }
 
     #[inline]
-    pub(crate) fn data(&self) -> (&[u8], &DimArray<usize>) {
+    pub(crate) fn data(&self) -> (*const u8, &DimArray<usize>) {
         let data = match &self.data {
-            StridedBufData::Slice(s) => *s,
-            StridedBufData::SliceMut(s) => &**s,
+            StridedBufData::Borrowed { ptr, .. } | StridedBufData::BorrowedMut { ptr, .. } => {
+                ptr.as_ptr().cast_const()
+            }
             StridedBufData::PoolBuf { buf, offset }
-            | StridedBufData::PoolBufMut { buf, offset } => &buf.as_slice()[*offset..],
-            StridedBufData::Shared { buf, offset } => &buf.as_slice()[*offset..],
+            | StridedBufData::PoolBufMut { buf, offset } => buf.as_slice()[*offset..].as_ptr(),
+            StridedBufData::Shared { buf, offset } => buf.as_slice()[*offset..].as_ptr(),
         };
         (data, &self.strides)
     }
 
+    /// A writable pointer to the first byte and the strides. Panics on a read-only buffer.
     #[inline]
-    pub(crate) fn data_mut(&mut self) -> (&mut [u8], &DimArray<usize>) {
-        let strides = &self.strides;
+    pub(crate) fn data_mut(&mut self) -> (*mut u8, &DimArray<usize>) {
         let data = match &mut self.data {
-            StridedBufData::SliceMut(s) => &mut **s,
-            StridedBufData::PoolBufMut { buf, offset } => &mut buf.as_mut_slice()[*offset..],
-            StridedBufData::Slice(_)
+            StridedBufData::BorrowedMut { ptr, .. } => ptr.as_ptr(),
+            StridedBufData::PoolBufMut { buf, offset } => {
+                buf.as_mut_slice()[*offset..].as_mut_ptr()
+            }
+            StridedBufData::Borrowed { .. }
             | StridedBufData::PoolBuf { .. }
             | StridedBufData::Shared { .. } => {
                 panic!("data_mut on a read-only StridedBuf view")
             }
         };
-        (data, strides)
+        (data, &self.strides)
     }
 
     /// Whether the strides are exactly row-major packed for `shape` and `dtype`'s itemsize.
@@ -234,18 +311,7 @@ impl<'a> StridedBuf<'a> {
     pub(crate) fn is_contiguous_aligned(&self, shape: &[usize], dtype: &Dtype) -> bool {
         let (data, _strides) = self.data();
         self.is_contiguous(shape, dtype)
-            && (data.as_ptr() as usize).is_multiple_of(dtype.alignment().as_usize())
-    }
-
-    /// Re-label with `strides` in place, keeping the same backing bytes.
-    ///
-    /// # Safety
-    ///
-    /// Same contract as [`from_slice_mut`](Self::from_slice_mut) for a writable buffer. Call
-    /// [`make_readonly`](Self::make_readonly) first to relabel with aliasing strides.
-    #[inline]
-    pub(crate) unsafe fn set_strides(&mut self, strides: DimArray<usize>) {
-        self.strides = strides;
+            && (data as usize).is_multiple_of(dtype.alignment().as_usize())
     }
 
     /// Copy `src` - laid out at `src_strides` over `shape` - into this destination, honoring this
@@ -253,12 +319,13 @@ impl<'a> StridedBuf<'a> {
     ///
     /// # Safety
     ///
-    /// `src_strides` and this buffer's strides must both describe in-bounds `shape`-sized regions
-    /// of `src` and the destination bytes respectively, and both must have length `shape.len()`.
+    /// `src_strides` and this buffer's strides must both describe `shape`-sized regions of
+    /// elements readable at `src` and of this buffer respectively, and both must have length
+    /// `shape.len()`. No element of `src` may be an element of this buffer.
     #[inline]
     pub(crate) unsafe fn copy_from(
         &mut self,
-        src: &[u8],
+        src: *const u8,
         src_strides: &[usize],
         shape: &[usize],
         dtype: &Dtype,
@@ -267,8 +334,8 @@ impl<'a> StridedBuf<'a> {
         let copier = NdCopier::new(dtype);
         unsafe {
             copier.copy(
-                PtrNoalias::from_slice(src),
-                PtrMutNoalias::from_slice(dst),
+                PtrNoalias::new(src),
+                PtrMutNoalias::new(dst),
                 shape,
                 src_strides,
                 dst_strides,
@@ -285,10 +352,16 @@ impl<'a> StridedBuf<'a> {
     /// strides.
     #[inline]
     pub(crate) unsafe fn with_offset(self, n: usize) -> Self {
-        let StridedBuf { data, strides } = self;
-        let data = match data {
-            StridedBufData::Slice(s) => StridedBufData::Slice(&s[n..]),
-            StridedBufData::SliceMut(s) => StridedBufData::SliceMut(&mut s[n..]),
+        let strides = self.strides;
+        let data = match self.data {
+            StridedBufData::Borrowed { ptr, .. } => StridedBufData::Borrowed {
+                ptr: unsafe { ptr.add(n) },
+                lifetime: PhantomData,
+            },
+            StridedBufData::BorrowedMut { ptr, .. } => StridedBufData::BorrowedMut {
+                ptr: unsafe { ptr.add(n) },
+                lifetime: PhantomData,
+            },
             StridedBufData::PoolBuf { buf, offset } => StridedBufData::PoolBuf {
                 buf,
                 offset: offset + n,
@@ -302,27 +375,40 @@ impl<'a> StridedBuf<'a> {
                 offset: offset + n,
             },
         };
-        StridedBuf { data, strides }
-    }
-
-    #[allow(unused)]
-    #[inline]
-    pub(crate) fn view(&self) -> StridedBuf<'_> {
-        let (data, _) = self.data();
-        StridedBuf {
-            data: StridedBufData::Slice(data),
-            strides: self.strides.clone(),
-        }
+        unsafe { StridedBuf::new(data, strides) }
     }
 
     #[inline]
     pub(crate) fn view_mut(&mut self) -> StridedBuf<'_> {
         let strides = self.strides.clone();
-        let (data, _) = self.data_mut();
-        StridedBuf {
-            data: StridedBufData::SliceMut(data),
-            strides,
-        }
+        unsafe { self.view_mut_at(0, strides) }
+    }
+
+    /// A writable view of this buffer from byte `offset` on, with `strides`.
+    ///
+    /// # Safety
+    ///
+    /// The same contract as [`from_slice_mut`](Self::from_slice_mut), for the bytes of this buffer
+    /// from `offset` on.
+    #[inline]
+    pub(crate) unsafe fn view_mut_at(
+        &mut self,
+        offset: usize,
+        strides: DimArray<usize>,
+    ) -> StridedBuf<'_> {
+        let (ptr, _) = self.data_mut();
+        unsafe { StridedBuf::from_ptr_mut(ptr.add(offset), strides) }
+    }
+    #[inline]
+    pub(crate) unsafe fn view_mut_with_offset(&mut self, offset: usize) -> StridedBuf<'_> {
+        unsafe { self.view_mut_at(offset, self.strides.clone()) }
+    }
+    #[inline]
+    pub(crate) unsafe fn view_mut_with_strides(
+        &mut self,
+        strides: DimArray<usize>,
+    ) -> StridedBuf<'_> {
+        unsafe { self.view_mut_at(0, strides) }
     }
 
     pub(crate) fn return_to(self, pool: &BufferPool) {
@@ -332,7 +418,9 @@ impl<'a> StridedBuf<'a> {
     #[inline]
     pub(crate) fn into_bytes(self) -> StridedBufBytes {
         match self.data {
-            StridedBufData::Slice(_) | StridedBufData::SliceMut(_) => StridedBufBytes::None,
+            StridedBufData::Borrowed { .. } | StridedBufData::BorrowedMut { .. } => {
+                StridedBufBytes::None
+            }
             StridedBufData::PoolBuf { buf, .. } | StridedBufData::PoolBufMut { buf, .. } => {
                 StridedBufBytes::Pool(buf)
             }
@@ -436,18 +524,11 @@ pub(crate) fn check_out_buf_impl(
         span = disjoint_span(dims.into_iter(), itemsize);
     }
 
-    let Some(span) = span else {
-        bail!(
-            InvalidArgument,
-            "out buffer strides {:?} overlap over the region {index:?}",
-            out.strides()
-        );
-    };
-    let len = out.data().0.len();
     ensure!(
-        span <= len as u64,
+        span.is_some(),
         InvalidArgument,
-        "out buffer of {len} bytes is too small for the region {index:?}"
+        "out buffer strides {:?} overlap over the region {index:?}",
+        out.strides()
     );
     Ok(())
 }
@@ -523,11 +604,9 @@ impl<'s, 'a> OutBuf<'s, 'a> {
                 let itemsize = dtype.itemsize() as usize;
                 check_out_buf_impl(out, index, itemsize)?;
                 let (src, src_strides) = data.data();
-                assert!(
-                    src_strides.len() == index.ndim()
-                        && strided_span_bytes(index.size(), src_strides, itemsize) <= src.len()
-                );
-                // SAFETY: both the source and the destination hold the region, checked above.
+                assert_eq!(src_strides.len(), index.ndim());
+                // SAFETY: the source holds the region it was read for, and the destination holds
+                // it by the contract of the read.
                 unsafe { out.copy_from(src, src_strides, index.size(), dtype) };
                 context.return_buf_strided(data);
             }
@@ -581,9 +660,8 @@ pub(crate) unsafe fn read_data_and_map_strides<'a>(
             Ok(())
         }
         OutBufInner::Push(out) => {
-            let (data, strides) = out.data_mut();
-            let inner_strides = outer2inner_strides_fn(strides);
-            let mut inner_out = unsafe { StridedBuf::from_slice_mut(data, inner_strides) };
+            let inner_strides = outer2inner_strides_fn(out.strides());
+            let mut inner_out = unsafe { out.view_mut_at(0, inner_strides) };
             inner.read_data(inner_index, context, OutBuf::push(&mut inner_out))
         }
     }
@@ -603,36 +681,14 @@ mod tests {
     }
 
     #[test]
-    fn out_smaller_than_the_region_is_rejected() {
-        // A 1-byte writable pull result, reused as `out` of a 4-byte read.
-        let small = Array::plain_ndarray(array![1u8, 2]).unwrap().flip(0);
-        let mut out = small.to_buf_strided(&[0..1], None).unwrap();
-        let big = || Array::plain_ndarray(array![1u8, 2, 3, 4]).unwrap();
-        assert!(big().to_buf_strided_into(&[0..4], &mut out, None).is_err());
-        assert!(
-            big()
-                .flip(0)
-                .to_buf_strided_into(&[0..4], &mut out, None)
-                .is_err()
-        );
-        assert!(big().to_buf_strided_into(&[1..2], &mut out, None).is_ok());
-    }
-
-    #[test]
     fn out_overlapping_over_the_region_is_rejected() {
         // A writable pull result with strides [0, 4], reused as `out` of a 3-row read.
         let a = Array::plain_ndarray(array![1i32, 2, 3, 4]).unwrap();
         let a = a.flip(0).insert_dim(0);
         let mut out = a.to_buf_strided(&[0..1, 0..4], None).unwrap();
         let big = Array::plain_ndarray(array![[10i32, 11, 12, 13], [20, 21, 22, 23]]).unwrap();
-        assert!(
-            big.to_buf_strided_into(&[0..2, 0..4], &mut out, None)
-                .is_err()
-        );
-        assert!(
-            big.to_buf_strided_into(&[1..2, 0..4], &mut out, None)
-                .is_ok()
-        );
+        assert!(unsafe { big.to_buf_strided_into(&[0..2, 0..4], &mut out, None) }.is_err());
+        assert!(unsafe { big.to_buf_strided_into(&[1..2, 0..4], &mut out, None) }.is_ok());
     }
 
     #[test]
@@ -650,11 +706,8 @@ mod tests {
             n.to_buf_strided(&[0..2, 0..4], None).unwrap(),
         ] {
             assert!(out.data_ptr_mut().is_none());
-            assert!(
-                x.view()
-                    .to_buf_strided_into(&[0..2, 0..4], &mut out, None)
-                    .is_err()
-            );
+            let res = unsafe { x.view().to_buf_strided_into(&[0..2, 0..4], &mut out, None) };
+            assert!(res.is_err());
         }
     }
 }

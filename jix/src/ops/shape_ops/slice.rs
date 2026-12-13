@@ -191,7 +191,6 @@ impl<S: StorageBase> StorageBase for Slice<S> {
         // each sub-region from the inner array.
         let dtype = self.dtype();
         let out = out.materialize(context, out_shape, dtype, self.spec.read_layout_order);
-        let (out_buf, out_strides) = out.data_mut();
         let iter_shape = dim_arr(ndim, |dim| {
             if self.slice[dim].step == 1 {
                 1
@@ -200,7 +199,7 @@ impl<S: StorageBase> StorageBase for Slice<S> {
             }
         });
         let iter = NdIter::builder(iter_shape)
-            .with_strides_offset_ext(Clone::clone(out_strides), 0)
+            .with_strides_offset_ext(out.strides_arr(), 0)
             .build();
         let inner_size = dim_arr(ndim, |dim| {
             if self.slice[dim].step == 1 {
@@ -214,12 +213,7 @@ impl<S: StorageBase> StorageBase for Slice<S> {
                 let ds = &self.slice[dim];
                 ds.start + (index.start()[dim] + idx[dim]) * ds.step
             });
-            let mut sub = unsafe {
-                StridedBuf::from_slice_mut(
-                    &mut out_buf[dst_byte_offset..],
-                    Clone::clone(out_strides),
-                )
-            };
+            let mut sub = unsafe { out.view_mut_with_offset(dst_byte_offset) };
             let inner_index = unsafe { Index::new_unchecked(&inner_start, &inner_size) };
             self.array.read_data_push(&inner_index, context, &mut sub)?;
         }

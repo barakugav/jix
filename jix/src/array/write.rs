@@ -61,8 +61,8 @@ impl<S: StorageMut> Array<S> {
     ///
     /// For every position `p` of the region, counted from its start, the item at
     /// `ptr + sum(p[d] * strides[d])` must be valid to read as an item of the array's
-    /// [`dtype`](Self::dtype). None of these bytes may overlap the memory of the array, or be
-    /// written during the call.
+    /// [`dtype`](Self::dtype). The items must lie in one allocation, and none of their bytes may
+    /// overlap the memory of the array, or be written during the call.
     ///
     /// # Examples
     ///
@@ -318,6 +318,20 @@ mod tests {
             .slice_mut(s![2..3, 3..4, 0..3])
             .assign(&array![[[-1, -2, -3]]]);
         assert_eq!(a.to_ndarray().unwrap(), expected);
+    }
+
+    #[test]
+    fn assign_ndarray_from_a_view_whose_gaps_another_thread_writes() {
+        // The left half spans bytes [0, 24), which holds the right half's elements at [8, 16)
+        let mut nd = Array2::<i32>::from_shape_fn((2, 4), |(i, j)| (i * 4 + j) as i32);
+        let (left, mut right) = nd.view_mut().split_at(ndarray::Axis(1), 2);
+        let mut a = Array::plain_ndarray(Array2::<i32>::zeros((2, 2))).unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(move || right.fill(-1));
+            a.assign_ndarray(&[0, 0], &left).unwrap();
+        });
+        assert_eq!(a.to_ndarray().unwrap(), array![[0, 1], [4, 5]]);
+        assert_eq!(nd, array![[0, 1, -1, -1], [4, 5, -1, -1]]);
     }
 
     #[test]
