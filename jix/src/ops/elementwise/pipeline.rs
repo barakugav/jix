@@ -21,6 +21,7 @@ use crate::{Context, DimArray, DimIdx, dim_arr};
 ///
 /// Returned by [`StorageBase::read_as_elementwise_pipeline`](crate::StorageBase::read_as_elementwise_pipeline).
 /// Used internally; users rarely need it.
+#[doc(hidden)]
 #[allow(private_bounds)]
 pub trait ElementwisePipeline<T>: ElementwisePipelineImpl<T> {}
 

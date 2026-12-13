@@ -4,8 +4,8 @@
 //! [`CompactParams`](crate::storage::CompactParams).
 
 mod filter;
-
 pub use filter::*;
+
 mod bit_shuffle;
 mod byte_shuffle;
 mod delta;
@@ -62,7 +62,7 @@ impl Default for CodecParams {
 }
 impl CodecParams {
     /// Set the compression codec.
-    pub fn codec(&mut self, codec: Codec) -> &mut Self {
+    pub(crate) fn codec(&mut self, codec: Codec) -> &mut Self {
         self.codec = codec;
         self
     }
@@ -73,7 +73,7 @@ impl CodecParams {
     /// default.
     ///
     /// Fails with `InvalidArgument` if `level` does not fit in an `i8`.
-    pub fn level(&mut self, level: i32) -> Result<&mut Self> {
+    pub(crate) fn level(&mut self, level: i32) -> Result<&mut Self> {
         self.level = level.try_into().map_err(|_| {
             error!(
                 InvalidArgument,
@@ -102,7 +102,7 @@ impl CodecParams {
     /// # Errors
     ///
     /// Returns `InvalidArgument` if `filters` contains more than 4 elements.
-    pub fn filters(&mut self, filters: &[Filter]) -> Result<&mut Self> {
+    pub(crate) fn filters(&mut self, filters: &[Filter]) -> Result<&mut Self> {
         ensure!(
             filters.len() <= MAX_FILTERS,
             InvalidArgument,
@@ -112,16 +112,11 @@ impl CodecParams {
         Ok(self)
     }
 
-    /// Set whether to compress each plane, a slice along dim 0 of the data Zstd gets, on its own,
-    /// see [`CompactParams::split_byte_planes`](crate::storage::CompactParams::split_byte_planes).
-    pub fn split_byte_planes(&mut self, split: bool) -> &mut Self {
+    pub(crate) fn split_byte_planes(&mut self, split: bool) -> &mut Self {
         self.split_byte_planes = split;
         self
     }
 
-    /// Updates the params a view inherits from an op that changes the dims (a reduction or a shape
-    /// op such as a reshape): the filters that name dims of the block, which would not fit the
-    /// view, are reset to the default filters.
     pub(crate) fn update_filters_on_shape_op(&mut self) {
         let names_dims = |f: &Filter| matches!(f, Filter::Delta { .. } | Filter::DimPermute { .. });
         if self.filters.iter().any(names_dims) {
@@ -167,7 +162,6 @@ impl<'a> Encoder<'a> {
                 }
                 _ => (shape.len(), shape.first().copied().unwrap_or(0)),
             };
-            // A 1-d block would split into single items, and too many planes are not split at all
             if ndim >= 2
                 && let Some(new_n_planes) = u16::try_from(dim0).ok().and_then(NonZero::new)
             {

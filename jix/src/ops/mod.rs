@@ -69,11 +69,9 @@
 //! element type and recover compile-time tracking:
 //!
 //! ```no_run
-//! use std::path::Path;
-//!
 //! use jix::Array;
 //!
-//! let src = Array::read_from_file(Path::new("data.jix"))?;
+//! let src = Array::read_from_file("data.jix")?;
 //! // src is Array<Compact<TypeDyn>> - element-wise ops not yet available
 //!
 //! // validates the dtype at runtime

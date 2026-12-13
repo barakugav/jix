@@ -13,9 +13,9 @@ use crate::util::buf_pool::BufferPool;
 /// Filters rearrange the raw element bytes into a layout that compresses better. A pipeline of
 /// filters is applied in order when encoding and in reverse order when decoding.
 ///
-/// Each filter gets a dtype and a block shape, and gives the next filter its own: a byte or bit
-/// shuffle gives bytes ([`ByteShuffle`](Filter::ByteShuffle) adds a leading dim, one per byte of
-/// the element), a [`DimPermute`](Filter::DimPermute) permutes the shape.
+/// The dtype and block shape are provided to the filters, and may be changed by the filters.
+/// For example [`ByteShuffle`](Filter::ByteShuffle) adds a leading dim, one per
+/// byte of the element, a [`DimPermute`](Filter::DimPermute) permutes the shape, etc.
 ///
 /// For most numeric workloads [`ByteShuffle`](Filter::ByteShuffle) is the right default: it is
 /// fast and reliably improves the ratio by grouping bytes of the same significance across
@@ -31,8 +31,7 @@ pub enum Filter {
     /// byte position contiguous, which Zstd can exploit for much better compression ratios
     /// on numeric data.
     ///
-    /// The filters after it get bytes of the shape `(k, *block_shape)`, even for `k = 1`, so no
-    /// filter can follow it on a block of [`NDIM_MAX`](crate::NDIM_MAX) dims.
+    /// The filters after it get dtype of u8 and shape `(k, *block_shape)`.
     ByteShuffle,
     /// Groups bits by their position within each element across a block.
     ///
@@ -40,14 +39,12 @@ pub enum Filter {
     /// stored in a wider type, or many repeated values), at a higher CPU cost to both encode
     /// and decode.
     ///
-    /// The filters after it get the block as a 1-d run of bytes.
+    /// The filters after it get the block as a 1-d run of u8 bytes.
     BitShuffle,
     /// Replaces each element with its difference from the element before it along `dim` of the
     /// block, which is small for smooth data.
     ///
-    /// The difference is taken on the raw bits, as an unsigned int of the element's size (of each
-    /// byte for sizes other than 2, 4 and 8) that wraps around, so it is lossless for any dtype,
-    /// floats included.
+    /// The difference is taken on the raw bits, so it is lossless for any dtype, floats included.
     Delta {
         /// The block dim to take the differences along.
         dim: usize,
@@ -55,9 +52,6 @@ pub enum Filter {
     /// Reorders the dims of each block, as
     /// [`Array::permute_dims`](crate::Array::permute_dims) does for an array: dim `i` of the
     /// output is dim `dims[i]` of the block. The filters after it see the permuted block shape.
-    ///
-    /// For data of shape `(time, channels)`, `DimPermute { dims: vec![1, 0] }` puts the samples
-    /// of each channel next to each other.
     DimPermute {
         /// The block dim that becomes each output dim, a permutation of `0..ndim`.
         dims: Vec<usize>,

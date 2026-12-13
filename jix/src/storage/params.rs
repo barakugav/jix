@@ -160,9 +160,9 @@ impl<S: StorageReadParamsMut> StorageReadParamsMut for Box<S> {
 ///   compact array it reads (the default codec if it reads none), and derives its block layout
 ///   from its inputs by an approximate heuristic that tries to keep user-set params. The ops that
 ///   change the dims (reductions, `Reshape`, `PermuteDims`, `InsertDim`, `RemoveDim`, `Stack`)
-///   reset filters that name dims ([`Filter::Delta`], [`Filter::DimPermute`]) to the default
-///   filters, keeping the rest of the codec. Shape ops (e.g. `Reshape`, `PermuteDims`) are
-///   especially likely to change the block layout - consider passing explicit params to
+///   reset filters that operate on a specific dim ([`Filter::Delta`], [`Filter::DimPermute`]) to
+///   the default filters, keeping the rest of the codec. Shape ops (e.g. `Reshape`, `PermuteDims`)
+///   are especially likely to change the block layout - consider passing explicit params to
 ///   `compact_with` after them, or checking that the resulting block layout suits your access
 ///   pattern. The new array also keeps the source's read size (see [`ReadParams::set_read_size`]).
 ///

@@ -30,6 +30,9 @@ pub(crate) use nd_iter_unordered_dyn::*;
 mod bitmap;
 pub(crate) use bitmap::*;
 
+mod permutation;
+pub(crate) use permutation::*;
+
 mod sealed {
     pub trait Sealed {}
 

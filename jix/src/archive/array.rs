@@ -48,7 +48,8 @@ impl Array<Compact<TypeDyn>> {
     /// assert_eq!(array.shape(), &[2, 2]);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn read_from_file(path: &Path) -> Result<Self> {
+    pub fn read_from_file(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
         let len = path.metadata().map_err(Error::io)?.len();
         Self::read_from_file_with(path, 0, len, ArchiveValidation::default())
     }
@@ -275,16 +276,16 @@ impl<S: StorageBase> Array<S> {
     ///
     /// // Write to a new file: blocks are decompressed, modified by ops, and re-compressed one at
     /// // a time. The full array is never held in memory, not even in its compressed form.
-    /// view.write_to_file(&tmp_dir.path().join("modified.jix"))?;
+    /// view.write_to_file(tmp_dir.path().join("modified.jix"))?;
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn write_to_file(&self, path: &Path) -> Result<()> {
-        let path = std::path::absolute(path).map_err(Error::io)?;
-        let writer = BufWriter::new(std::fs::File::create_new(&path).map_err(Error::io)?);
+    pub fn write_to_file(&self, path: impl AsRef<Path>) -> Result<()> {
+        let path = path.as_ref();
+        let writer = BufWriter::new(std::fs::File::create_new(path).map_err(Error::io)?);
         let result = self.write_to(writer, CompactParams::default());
         if result.is_err() {
             // Don't leave a partial archive behind
-            let revert_result = std::fs::remove_file(&path);
+            let revert_result = std::fs::remove_file(path);
             if let Err(err) = revert_result {
                 eprintln!("Error cleaning up partial archive: {err}");
             }

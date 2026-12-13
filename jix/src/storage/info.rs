@@ -7,6 +7,7 @@ use crate::util::arrayvec::ArrayVec;
 ///
 /// Pairs a short human-readable name for the storage node with references to the storages it
 /// depends on. Chaining these across a lazy pipeline yields a tree describing the whole operation.
+#[doc(hidden)]
 pub struct ArrayStorageInfo<'a> {
     name: &'a str,
     dependencies: ArrayDependencies<'a>,

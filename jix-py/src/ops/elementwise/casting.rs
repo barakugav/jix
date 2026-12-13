@@ -10,6 +10,7 @@ use crate::util::{IntoAnyDyn, IntoPyResult};
 /// Casts each element of `array` to a new dtype.
 ///
 /// Supported casts:
+///
 /// - Between any two non-complex scalar types: `int8`, `int16`, `int32`, `int64`, `uint8`,
 ///   `uint16`, `uint32`, `uint64`, `float16`, `float32`, `float64`, `bool`.
 /// - From any non-complex scalar type to a complex type (`complex64`, `complex128`): the value

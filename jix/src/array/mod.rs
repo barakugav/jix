@@ -130,7 +130,7 @@ mod write;
 /// assert_eq!(result.shape(), &[2]);
 /// assert_eq!(result.dtype(), &i16::DTYPE);
 /// let tmp_dir = tempfile::tempdir()?;
-/// result.write_to_file(&tmp_dir.path().join("result.jix"))?;
+/// result.write_to_file(tmp_dir.path().join("result.jix"))?;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 ///

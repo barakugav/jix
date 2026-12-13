@@ -1956,9 +1956,9 @@ impl PyArray {
 ///         `numpy.dtype()` accepts. When omitted the input dtype is preserved.
 ///     params: A dictionary of block layout, codec and read settings, with the optional keys
 ///         below; other keys raise `TypeError`. Unset keys are inherited from `array` if it is a
-///         jix array (a lazy one takes the codec of the first compact array it reads, with
-///         `"delta"` and `"dim-permute"` filters reset to the defaults by ops that change the
-///         dims, such as reductions and reshapes), and chosen automatically otherwise, except
+///         jix array (a lazy one takes the codec of the first compact array it reads. Ops that
+///         change the number of dims reset the filters to default if some filters operate on a
+///         numbered dim), and chosen automatically otherwise, except
 ///         that setting any of `codec`, `compression_level`, `filters` or `split_byte_planes`
 ///         resets the others to their defaults. The block layout is critical for performance and
 ///         should match your access pattern; the codec defaults suit most workloads.
@@ -1969,11 +1969,13 @@ impl PyArray {
 ///             is auto-computed to fit approximately `block_size` bytes. A block shape set here is
 ///             kept by arrays later compacted from the result, or from lazy views over it, except
 ///             along dims an op makes irrelevant, such as a broadcast dim.
+///
 ///         - `block_size`: Target block size in bytes, used when the block shape is
 ///             auto-computed. That includes recomputing an auto-computed block shape inherited
 ///             from `array`, and resizing dims an op made irrelevant, such as a broadcast dim. A
 ///             block shape set with `block_shape`, here or when `array` was compacted, is kept as
 ///             is. Defaults to a size chosen automatically according to the CPU cache sizes.
+///
 ///         - `read_size`: The target byte range for a single read region of the returned array
 ///             and of the lazy arrays built on it, as `(min, max)`, given as either a scalar `s`
 ///             (treated as `(s, s)`) or a 2-element `(min, max)` tuple of non-negative ints. It
@@ -1999,26 +2001,35 @@ impl PyArray {
 ///
 ///             When unset, the range is inherited from `array`, or chosen automatically according
 ///             to the CPU cache sizes.
+///
 ///         - `codec`: Compression algorithm applied to each block. The only accepted value, and
 ///             the default, is `"zstd"`.
+///
 ///         - `compression_level`: Compression level passed to the codec.
 ///             Higher values compress more but are slower to encode. Defaults to 3.
+///
 ///         - `filters`: List of filters applied to the raw block bytes *before* compression,
 ///             each a name or a `(name, options)` tuple, with the options as a dict. Filters
-///             improve the compression ratio for typed numeric data: `"byte-shuffle"` groups bytes
-///             by significance (e.g. all high bytes together, then all low bytes);
-///             `"bit-shuffle"` groups bits across elements; `("delta", {"dim": 0})` replaces each
-///             element with its difference from the one before it along a block dim (here dim 0);
-///             `("dim-permute", {"dims": [1, 0]})` reorders the dims of each block (here swaps
-///             two dims). Defaults to `["byte-shuffle"]`.
-///         - `split_byte_planes`: If `True`, each plane of a block, a slice along dim 0 of the
-///             output of the last filter, is compressed on its own, with its own Zstd tables. After
-///             `"byte-shuffle"` there is a plane per byte of the element (e.g. the first byte of
-///             all elements), and with no filters a plane per index of the first block dim. Data
-///             of one dim, such as the output of `"bit-shuffle"`, or of more than 65535 planes is
-///             not split. Often compresses better, mainly when the planes are smaller than
-///             128 KiB, but many tiny planes compress worse. Usually encoding is slower and
-///             decoding is unaffected. Defaults to `False`.
+///             improve the compression ratio for typed numeric data:
+///
+///             - `"byte-shuffle"` reorders the block bytes as: first byte of all elements, then
+///               the second bytes of all elements, and so on.
+///             - `"bit-shuffle"` reorders the block bits as: first bit of all elements, then
+///               the second bits of all elements, and so on.
+///             - `("delta", {"dim": 0})` replaces each element with its difference from the
+///               element before it along a block dim (here dim 0). Most performant when operating
+///               on dim *other* than the last.
+///             - `("dim-permute", {"dims": [1, 0]})` reorders the dims of each block (here swaps
+///               two dims).
+///
+///             Defaults to `["byte-shuffle"]`.
+///
+///         - `split_byte_planes`: If `True`, each plane of a block (a slice along dim 0 of the
+///             output of the last filter) is compressed on its own, with its own Zstd tables.
+///             It is usually paired after `"byte-shuffle"`, where each plane becomes a byte plane
+///             (e.g. the first byte of all elements). Often compresses better, mainly when the
+///             planes are smaller than 128 KiB, but many tiny planes compress worse. Usually
+///             encoding is slower and decoding is unaffected. Defaults to `False`.
 ///     mutable: If `True`, the result can be mutated with `a[index] = value`. Reads and
 ///         writes of a mutable array take a lock, so they cost a little more. Defaults to
 ///         `False`.
