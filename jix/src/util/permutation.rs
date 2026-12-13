@@ -55,6 +55,28 @@ impl DimPermutation {
         Self::try_from_iter(arr.iter().map(|&dim| dim as usize))
     }
 
+    /// The identity permutation `0..ndim`.
+    ///
+    /// Panics if `ndim` is more than
+    /// [`NDIM_MAX`](crate::NDIM_MAX).
+    pub fn identity(ndim: usize) -> Self {
+        Self::try_from_iter(0..ndim).unwrap()
+    }
+
+    /// Whether the dims are in ascending order, `0..ndim`.
+    pub fn is_identity(&self) -> bool {
+        *self == Self::identity(self.ndim())
+    }
+
+    /// The inverse permutation: position `d` of it holds the position of dim `d` in `self`.
+    pub fn inverse(&self) -> Self {
+        let mut inverse = [0; NDIM_MAX];
+        for (i, dim) in self.iter().enumerate() {
+            inverse[dim] = i;
+        }
+        Self::from_slice(&inverse[..self.ndim()]).unwrap()
+    }
+
     /// The number of dims.
     pub fn ndim(&self) -> usize {
         let repr = self.repr.get().get();
@@ -124,6 +146,20 @@ mod tests {
             );
             let dim_array = perm.to_dim_array();
             assert_eq!(DimPermutation::from_dims(&dim_array), Some(perm));
+            let inverse = perm.inverse();
+            for (i, dim) in perm.iter().enumerate() {
+                assert_eq!(inverse.get(dim), Some(i));
+            }
+            assert_eq!(inverse.inverse(), perm);
+            assert_eq!(
+                perm.is_identity(),
+                perm == DimPermutation::identity(dims.len())
+            );
+        }
+        for ndim in 0..=8 {
+            let identity = DimPermutation::identity(ndim);
+            assert!(identity.is_identity());
+            assert_eq!(identity.to_vec(), (0..ndim).collect::<Vec<_>>());
         }
         for dims in [vec![1], vec![0, 0], vec![0, 2], (0..9).collect()] {
             assert_eq!(DimPermutation::from_slice(&dims), None, "{dims:?}");

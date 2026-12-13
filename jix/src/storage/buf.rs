@@ -5,10 +5,10 @@ use crate::error::{Result, bail, check_get_range, check_region_size, ensure};
 use crate::storage::{Index, StorageExt};
 use crate::util::buf_pool::{BufferPool, PoolBuf};
 use crate::util::{
-    DimArray, NdCopier, PtrMutNoalias, PtrNoalias, SliceExt, default_strides_slice, dim_arr,
-    strided_span_bytes, strides_for_layout_order,
+    DimArray, DimPermutation, NdCopier, PtrMutNoalias, PtrNoalias, SliceExt, default_strides_slice,
+    dim_arr, strided_span_bytes, strides_for_layout_order,
 };
-use crate::{Context, DimDyn, DimIdx, StorageBase};
+use crate::{Context, DimDyn, StorageBase};
 
 /// A borrowed, strided view over a region of array bytes - the value produced and consumed by
 /// [`StorageBase::read_data`](crate::StorageBase::read_data).
@@ -457,7 +457,7 @@ pub(crate) fn alloc_out_buf(
     context: &Context,
     shape: &[usize],
     dtype: &Dtype,
-    layout_order: &[DimIdx],
+    layout_order: DimPermutation,
 ) -> StridedBuf<'static> {
     let itemsize = dtype.itemsize() as usize;
     let buf = context.allocate_buf(
@@ -499,7 +499,7 @@ impl<'s, 'a> OutBuf<'s, 'a> {
         context: &Context,
         shape: &[usize],
         dtype: &Dtype,
-        layout_order: &[DimIdx],
+        layout_order: DimPermutation,
     ) -> &'s mut StridedBuf<'a> {
         match self.0 {
             OutBufInner::Push(out) => out,

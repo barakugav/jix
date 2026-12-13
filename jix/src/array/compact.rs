@@ -235,7 +235,7 @@ fn compact_into_builder_dyn<B: BlockTableBuilder, D: Dimension>(
         block_grid_shape.as_ref(),
         (min_chunk, max_chunk),
         spec.read_shape_scale_weight(),
-        spec.read_shape_scale_order().iter().map(|&i| i as usize),
+        spec.read_shape_scale_order().iter(),
     );
 
     // A chunk spans `chunk_shape_in_blocks` target blocks per dimension (element units). We read
@@ -552,7 +552,7 @@ mod tests {
         );
         // `to_plain` lays the buffer out in the hinted order (F here); `PlainBase::new` then
         // re-derives the hint from those strides, and the layout survives into the new leaf.
-        assert_eq!(plain.storage().spec().read_layout_order(), &[1, 0]);
+        assert_eq!(plain.storage().spec().read_layout_order().to_vec(), &[1, 0]);
     }
 
     #[test]

@@ -95,7 +95,7 @@ impl<S: StorageBase> Tile<S> {
             block_shape_fixed_dims,
             inner_spec.element_cost(),
             read_shape_scale_weight,
-            inner_spec.read_layout_order().to_dim_vec::<DimDyn>(),
+            inner_spec.read_layout_order(),
             codec_params,
         );
         spec.flags = spec
@@ -158,7 +158,7 @@ impl<S: StorageBase> StorageBase for Tile<S> {
         }
 
         // Cases B and C gather/replicate into a destination.
-        let out = out.materialize(context, out_shape, dtype, &self.spec.read_layout_order);
+        let out = out.materialize(context, out_shape, dtype, self.spec.read_layout_order);
         let (out_buf, out_strides) = out.data_mut();
         let copier = NdCopier::new(dtype);
 

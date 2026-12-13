@@ -224,7 +224,7 @@ where
 
         let itemsize = dtype.itemsize() as usize;
         let output_shape = index.size();
-        let out = out.materialize(context, output_shape, dtype, &self.spec.read_layout_order);
+        let out = out.materialize(context, output_shape, dtype, self.spec.read_layout_order);
         debug_assert!(!output_shape.contains(&0));
 
         // When the destination is contiguous and all dims before concat_dim have size <=1, each

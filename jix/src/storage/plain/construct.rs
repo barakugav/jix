@@ -9,7 +9,7 @@ use crate::storage::{
     CompactParams, Plain, PlainBase, PlainData, PlainDataView, PlainDataViewMut, PlainView,
     PlainViewMut,
 };
-use crate::util::{DimArray, DimIdx, IterExt, SendSync, dim_arr};
+use crate::util::{DimArray, DimIdx, DimPermutation, IterExt, SendSync, dim_arr};
 use crate::{Array, DimDyn, Dimension, ElementType, PlainArray, StorageBase, TypeDyn};
 
 impl<A: PlainData> PlainBase<A, TypeDyn> {
@@ -126,10 +126,11 @@ impl<A: PlainData> PlainBase<A, TypeDyn> {
                 read_layout_order_insert_dont_care_dim(&mut order, d);
             }
 
+            let order = DimPermutation::from_dims(&order).unwrap();
             let dynamic = spec.dynamic_mut();
             dynamic.read_shape_scale_order = crate::storage::params::scale_order_from_weights(
                 &dynamic.read_shape_scale_weight,
-                &order,
+                order,
             );
             dynamic.read_layout_order = order;
         }

@@ -115,13 +115,15 @@ impl<S> Reshape<S> {
                         _ => false,
                     });
             if one_to_one {
-                inner_spec
-                    .read_layout_order()
-                    .iter()
-                    .map(|&d| new_of[d as usize])
-                    .collect()
+                DimPermutation::try_from_iter(
+                    inner_spec
+                        .read_layout_order()
+                        .iter()
+                        .map(|d| new_of[d] as usize),
+                )
+                .unwrap()
             } else {
-                (0..new_shape.len() as DimIdx).collect::<DimArray<_>>()
+                DimPermutation::identity(new_shape.len())
             }
         };
         let mut codec_params = inner_spec.codec_params().cloned();
@@ -267,7 +269,7 @@ where
         let _cache_scope = self.cache_scope.enter(context);
         let dtype = self.dtype();
         let out_shape = index.size();
-        let out = out.materialize(context, out_shape, dtype, &self.spec.read_layout_order);
+        let out = out.materialize(context, out_shape, dtype, self.spec.read_layout_order);
         debug_assert!(!out_shape.contains(&0));
         // Gather each matched-dims block into its unmatched-dims byte offset in the destination.
         let (out_buf, out_strides) = out.data_mut();

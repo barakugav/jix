@@ -105,13 +105,14 @@ where
         let mut read_layout_order = orig_spec
             .read_layout_order()
             .iter()
-            .map(|&d| original_dims[d as usize])
+            .map(|d| original_dims[d])
             .collect::<DimArray<_>>();
         for (d, inserted) in is_inserted.iter().enumerate() {
             if *inserted {
                 read_layout_order_insert_dont_care_dim(&mut read_layout_order, d);
             }
         }
+        let read_layout_order = DimPermutation::from_dims(&read_layout_order).unwrap();
         let mut codec_params = orig_spec.codec_params().cloned();
         if let Some(params) = &mut codec_params {
             params.update_filters_on_shape_op();

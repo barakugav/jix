@@ -97,7 +97,7 @@ impl<S: StorageBase> Slice<S> {
             inner_spec.block_shape_fixed_dims(),
             inner_spec.element_cost(),
             DimArray::from_slice(inner_spec.read_shape_scale_weight()).unwrap(),
-            inner_spec.read_layout_order().to_dim_vec::<DimDyn>(),
+            inner_spec.read_layout_order(),
             codec_params,
         );
         spec.flags = spec
@@ -185,7 +185,7 @@ impl<S: StorageBase> StorageBase for Slice<S> {
         // General path: one or more dims have step > 1. nd-iter over the strided dims, and read
         // each sub-region from the inner array.
         let dtype = self.dtype();
-        let out = out.materialize(context, out_shape, dtype, &self.spec.read_layout_order);
+        let out = out.materialize(context, out_shape, dtype, self.spec.read_layout_order);
         let (out_buf, out_strides) = out.data_mut();
         let iter_shape = dim_arr(ndim, |dim| {
             if self.slice[dim].step == 1 {

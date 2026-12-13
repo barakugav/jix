@@ -755,8 +755,8 @@ impl PyArray {
                     .spec()
                     .read_layout_order()
                     .iter()
-                    .filter(|&&dim| !drop_dims[dim as usize])
-                    .map(|&dim| np_dim[dim as usize])
+                    .filter(|&dim| !drop_dims[dim])
+                    .map(|dim| np_dim[dim])
                     .chain(out_shape.len()..np_shape.len())
                     .collect::<Vec<_>>();
                 numpy_empty_ordered(np_dtype.base(), &np_shape, &order)?

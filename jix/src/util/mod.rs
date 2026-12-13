@@ -176,14 +176,13 @@ where
 pub(crate) fn strides_for_layout_order<Ix: Idx>(
     shape: &[Ix],
     itemsize: Ix,
-    layout_order: &[DimIdx],
+    layout_order: DimPermutation,
 ) -> DimArray<Ix> {
     let ndim = shape.len();
-    debug_assert_eq!(layout_order.len(), ndim);
+    debug_assert_eq!(layout_order.ndim(), ndim);
     let mut strides = dim_arr(ndim, |_| itemsize);
     let mut acc = itemsize;
-    for &d in layout_order.iter().rev() {
-        let d = d as usize;
+    for d in layout_order.iter().rev() {
         strides[d] = acc;
         acc *= shape[d];
     }

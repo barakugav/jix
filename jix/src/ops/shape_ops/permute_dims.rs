@@ -89,11 +89,13 @@ impl<S: StorageBase> PermuteDims<S> {
                 .collect(),
             inner_spec.element_cost(),
             dim_arr(ndim, |d| inner_spec.read_shape_scale_weight()[dims[d]]),
-            inner_spec
-                .read_layout_order()
-                .iter()
-                .map(|&old| inv_dims[old as usize])
-                .collect(),
+            DimPermutation::try_from_iter(
+                inner_spec
+                    .read_layout_order()
+                    .iter()
+                    .map(|old| inv_dims[old] as usize),
+            )
+            .unwrap(),
             codec_params,
         );
         spec.flags = spec

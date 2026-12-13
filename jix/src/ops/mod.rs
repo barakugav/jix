@@ -142,10 +142,10 @@ pub(crate) mod prelude {
     };
     pub(crate) use crate::util::iter::NdIter;
     pub(crate) use crate::util::{
-        ArrayExt, DimArray, DimIdx, IterExt, NdCopier, NdIterUnordered, PtrExt, PtrMutExt,
-        PtrMutNoalias, PtrNoalias, REQUIRE_ALIGNED, ScaleWeight, SliceExt, array_from_fn_inline,
-        calc_block_end, default_logical_strides, default_strides, default_strides_from_iter,
-        dim_arr, try_dim_arr,
+        ArrayExt, DimArray, DimIdx, DimPermutation, IterExt, NdCopier, NdIterUnordered, PtrExt,
+        PtrMutExt, PtrMutNoalias, PtrNoalias, REQUIRE_ALIGNED, ScaleWeight, SliceExt,
+        array_from_fn_inline, calc_block_end, default_logical_strides, default_strides,
+        default_strides_from_iter, dim_arr, try_dim_arr,
     };
     pub(crate) use crate::{
         Array, DimDyn, DimVec, Dimension, ElementType, NDIM_MAX, Storage, StorageBase, TypeDyn,

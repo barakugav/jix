@@ -108,9 +108,10 @@ where
         read_shape_scale_weight.insert(dim, ScaleWeight::NONE);
         let mut read_layout_order = shared_layout_order
             .iter()
-            .map(|&d| if d as usize >= dim { d + 1 } else { d })
+            .map(|d| (if d >= dim { d + 1 } else { d }) as DimIdx)
             .collect::<DimArray<_>>();
         read_layout_order_insert_dont_care_dim(&mut read_layout_order, dim);
+        let read_layout_order = DimPermutation::from_dims(&read_layout_order).unwrap();
         let mut codec_params = combine_codec_params(&specs);
         if let Some(params) = &mut codec_params {
             params.update_filters_on_shape_op();
@@ -209,7 +210,7 @@ where
         }
 
         let output_shape = index.size();
-        let out = out.materialize(context, output_shape, dtype, &self.spec.read_layout_order);
+        let out = out.materialize(context, output_shape, dtype, self.spec.read_layout_order);
         debug_assert!(!output_shape.contains(&0));
         let itemsize = dtype.itemsize() as usize;
         let arr_size_bytes = arr_size.as_ref().iter().product::<usize>() * itemsize;
