@@ -100,7 +100,7 @@ where
         spec.flags = spec
             .flags
             .with_read_tiling(if views {
-                x_spec.read_tiling().max(ReadTiling::SinglePass)
+                x_spec.read_tiling().pushed()
             } else {
                 ReadTiling::Tiled
             })

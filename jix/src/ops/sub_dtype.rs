@@ -73,7 +73,11 @@ where
         let inner_spec = array.spec();
         let mut spec = inner_spec.dynamic().clone();
         spec.flags = ArraySpecFlags::new()
-            .with_read_tiling(inner_spec.read_tiling().pulled_view())
+            // A pull of the parent is wider than the region: only a view is not tiled
+            .with_read_tiling(match inner_spec.read_tiling() {
+                ReadTiling::ZeroCopy => ReadTiling::ZeroCopy,
+                _ => ReadTiling::Tiled,
+            })
             .with_may_lock(inner_spec.may_lock());
         Ok(Self {
             dtype: dtype.clone(),

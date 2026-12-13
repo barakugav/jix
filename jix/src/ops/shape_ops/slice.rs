@@ -101,9 +101,10 @@ impl<S: StorageBase> Slice<S> {
             codec_params,
         );
         let mut read_tiling = inner_spec.read_tiling().forwarded();
-        if cfg!(target_pointer_width = "32") && !no_steps {
-            // The bounding box of a stepped read may not fit in memory, the read copies then
-            read_tiling = read_tiling.max(ReadTiling::SinglePass);
+        if !no_steps && (cfg!(target_pointer_width = "32") || read_tiling != ReadTiling::ZeroCopy) {
+            // A stepped read that is not a view of the bounding box (which on 32-bit may not fit
+            // in memory) pushes the inner reads into pieces of the destination
+            read_tiling = read_tiling.pushed();
         }
         spec.flags = spec
             .flags

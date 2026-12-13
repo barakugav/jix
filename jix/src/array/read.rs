@@ -474,7 +474,12 @@ impl<S: StorageBase> Array<S> {
                 thread_ctx.as_ref()
             }
         };
-        let single_read = spec.flags().read_tiling() <= ReadTiling::SinglePass || {
+        let single_read_tiling = if out.is_pull() {
+            ReadTiling::PullSinglePass
+        } else {
+            ReadTiling::SinglePass
+        };
+        let single_read = spec.flags().read_tiling() <= single_read_tiling || {
             let dtype = self.dtype();
             let nitems = index.size().iter().product::<usize>();
             let (min_nitems, _) = context.read_size().nitems(dtype.itemsize());
@@ -1179,6 +1184,19 @@ mod tests {
             r.err().map(|e| e.kind()),
             Some(ErrorKind::InvalidShapeOperation)
         );
+    }
+
+    #[test]
+    fn pull_of_a_broadcast_compact_is_a_view() {
+        // 4 TiB if the pull were materialized
+        let (m, n) = (1u64 << 20, 1u64 << 20);
+        let a = Array::compact_ndarray(&array![[1.5f32]]).unwrap();
+        let b = a.broadcast(&[m, n]);
+        let buf = b.to_buf_strided(&[0..m, 0..n], None).unwrap();
+        assert_eq!(buf.strides(), [0, 0]);
+        let p = b.permute_dims(&[1, 0]).slice((0..n, 1..m));
+        let buf = p.to_buf_strided(&[0..n, 0..m - 1], None).unwrap();
+        assert_eq!(buf.strides(), [0, 0]);
     }
 
     #[test]

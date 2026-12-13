@@ -1153,11 +1153,11 @@ pub(crate) mod flags {
     const IS_COMPACT: u8 = 0b0000_0001;
 
     const READ_TILING_SHIFT: u32 = 1;
-    const READ_TILING_SIZE: u32 = 2;
+    const READ_TILING_SIZE: u32 = 3;
     const READ_TILING_MASK: u8 = ((1 << READ_TILING_SIZE) - 1) << READ_TILING_SHIFT;
 
     /// A read may wait on a lock, like [`StorageRwLock`](crate::storage::StorageRwLock).
-    const MAY_LOCK: u8 = 0b0000_1000;
+    const MAY_LOCK: u8 = 0b0001_0000;
 
     #[allow(dead_code)]
     impl ArraySpecFlags {
@@ -1191,6 +1191,7 @@ pub(crate) mod flags {
                 _ if bits == bits_(ReadTiling::ZeroCopy) => ReadTiling::ZeroCopy,
                 _ if bits == bits_(ReadTiling::Fusable) => ReadTiling::Fusable,
                 _ if bits == bits_(ReadTiling::SinglePass) => ReadTiling::SinglePass,
+                _ if bits == bits_(ReadTiling::PullSinglePass) => ReadTiling::PullSinglePass,
                 _ if bits == bits_(ReadTiling::Tiled) => ReadTiling::Tiled,
                 // unreachable
                 _ => ReadTiling::Tiled,
@@ -1228,7 +1229,8 @@ pub(crate) mod flags {
                 ReadTiling::ZeroCopy => 0,
                 ReadTiling::Fusable => 1,
                 ReadTiling::SinglePass => 2,
-                ReadTiling::Tiled => 3,
+                ReadTiling::PullSinglePass => 3,
+                ReadTiling::Tiled => 4,
             }
         }
     }
@@ -1249,6 +1251,10 @@ pub(crate) mod flags {
         /// One top-level read writes straight into the destination, but as a pipeline leaf or a
         /// pull it fills a temporary.
         SinglePass,
+        /// A pull fills at most one temporary no bigger than the region and hands back a view of
+        /// it, like a broadcast of a [`SinglePass`](Self::SinglePass) read. A push needs the read
+        /// to be cut into tiles.
+        PullSinglePass,
         /// Needs the read to be cut into tiles.
         Tiled,
     }
@@ -1270,15 +1276,17 @@ pub(crate) mod flags {
             match self {
                 Self::ZeroCopy => Self::ZeroCopy,
                 Self::Fusable | Self::SinglePass => Self::SinglePass,
+                Self::PullSinglePass => Self::PullSinglePass,
                 Self::Tiled => Self::Tiled,
             }
         }
 
-        /// An op that pulls its input and hands back a view of it.
+        /// An op that pulls its input region, no bigger than its own, and hands back a view of it.
         pub(crate) fn pulled_view(self) -> Self {
             match self {
                 Self::ZeroCopy => Self::ZeroCopy,
-                _ => Self::Tiled,
+                Self::Tiled => Self::Tiled,
+                _ => Self::PullSinglePass,
             }
         }
 
@@ -1293,7 +1301,12 @@ pub(crate) mod flags {
         /// An op that pushes its inputs' reads into pieces of the destination.
         pub(crate) fn pushed_pieces(inputs: &[ArraySpec<'_>]) -> Self {
             let max = inputs.iter().map(|spec| spec.read_tiling()).max();
-            if max.unwrap_or(Self::ZeroCopy) <= Self::SinglePass {
+            max.unwrap_or(Self::ZeroCopy).pushed()
+        }
+
+        /// An op that pushes its input's read into the destination.
+        pub(crate) fn pushed(self) -> Self {
+            if self <= Self::SinglePass {
                 Self::SinglePass
             } else {
                 Self::Tiled
@@ -2556,20 +2569,22 @@ mod tests {
 
     #[test]
     fn read_tiling_flags_roundtrip() {
-        use super::ReadTiling::{Fusable, SinglePass, Tiled, ZeroCopy};
+        use super::ReadTiling::{Fusable, PullSinglePass, SinglePass, Tiled, ZeroCopy};
         assert_eq!(ArraySpecFlags::new().read_tiling(), Tiled);
-        for kind in [ZeroCopy, Fusable, SinglePass, Tiled] {
+        for kind in [ZeroCopy, Fusable, SinglePass, PullSinglePass, Tiled] {
             let flags = ArraySpecFlags::new().set_compact().with_read_tiling(kind);
             assert_eq!(flags.read_tiling(), kind);
             assert!(flags.is_compact());
             let flags = flags.with_read_tiling(Tiled).with_read_tiling(kind);
             assert_eq!(flags.read_tiling(), kind);
+            assert!(!flags.may_lock());
+            assert_eq!(flags.with_may_lock(true).read_tiling(), kind);
         }
     }
 
     #[test]
     fn read_tiling_of_expressions() {
-        use super::ReadTiling::{self, Fusable, SinglePass, Tiled, ZeroCopy};
+        use super::ReadTiling::{self, Fusable, PullSinglePass, SinglePass, Tiled, ZeroCopy};
         use crate::StorageBase;
         use crate::ops::{concatenate, stack};
         use crate::storage::scalar::Scalar;
@@ -2610,8 +2625,17 @@ mod tests {
         assert_eq!(kind((-plain()).permute_dims(&[1, 0])), SinglePass);
         assert_eq!(kind(compact().insert_dim(0)), SinglePass);
         assert_eq!(kind(-(-plain()).permute_dims(&[1, 0])), Tiled);
-        // Broadcast pulls its input, it is only free over a view
-        assert_eq!(kind((-row()).broadcast(&[4, 6])), Tiled);
+        // Broadcast pulls its input, it is only free over a view. Otherwise a pull fills one
+        // temporary no bigger than the region, but a push needs tiling
+        assert_eq!(kind((-row()).broadcast(&[4, 6])), PullSinglePass);
+        let broadcast = || compact().slice((0..1, ..)).broadcast(&[4, 6]);
+        assert_eq!(kind(broadcast()), PullSinglePass);
+        assert_eq!(kind(broadcast().permute_dims(&[1, 0])), PullSinglePass);
+        assert_eq!(kind(broadcast().slice((.., 1..3))), PullSinglePass);
+        let stepped = (.., crate::ops::SliceItem::new(None, None, 2));
+        assert_eq!(kind(broadcast().slice(stepped)), Tiled);
+        assert_eq!(kind(-broadcast()), Tiled);
+        assert_eq!(kind(concatenate((broadcast(), broadcast()), 0)), Tiled);
 
         // Copies
         assert_eq!(kind(plain().flip(0)), SinglePass);
