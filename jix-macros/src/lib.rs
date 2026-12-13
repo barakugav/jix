@@ -144,16 +144,6 @@ fn derive_dtyped_impl(input: syn::DeriveInput) -> syn::Result<TokenStream> {
                 .collect::<Vec<_>>();
 
             quote::quote! {
-                const __JIX_DTYPED_FIELDS: &'static [#jix_crate::dtype::DtypeField] = &[
-                    #(
-                        #jix_crate::dtype::DtypeField {
-                            name: ::std::borrow::Cow::Borrowed(#field_names),
-                            offset: ::core::mem::offset_of!(#struct_name, #field_idents) as #jix_crate::dtype::Itemsize,
-                            dtype: <#field_types as #jix_crate::dtype::Dtyped>::DTYPE,
-                        }
-                    ),*
-                ];
-
                 ::core::assert!(::core::mem::size_of::<Self>() <= #jix_crate::dtype::Itemsize::MAX as usize);
                 #(
                     ::core::assert!(
@@ -179,7 +169,17 @@ fn derive_dtyped_impl(input: syn::DeriveInput) -> syn::Result<TokenStream> {
 
                 unsafe {
                     #jix_crate::dtype::Dtype::new_struct_borrowed_unchecked(
-                        __JIX_DTYPED_FIELDS,
+                        const {
+                            &[
+                                #(
+                                    #jix_crate::dtype::DtypeField {
+                                        name: ::std::borrow::Cow::Borrowed(#field_names),
+                                        offset: ::core::mem::offset_of!(Self, #field_idents) as #jix_crate::dtype::Itemsize,
+                                        dtype: <#field_types as #jix_crate::dtype::Dtyped>::DTYPE,
+                                    }
+                                ),*
+                            ]
+                        },
                         ::core::mem::size_of::<Self>() as #jix_crate::dtype::Itemsize,
                         #jix_crate::dtype::Alignment::new(::core::mem::align_of::<Self>()).unwrap(),
                         /* is_aligned */ !#is_packed,

@@ -172,6 +172,22 @@ where
     a: u32,
 }
 
+#[derive(Copy, Clone, Dtyped)]
+#[dtyped(crate = "::jix_core")]
+#[repr(C)]
+struct Pair<T> {
+    a: T,
+    b: T,
+}
+
+#[test]
+fn generic_named_fields() {
+    let d = <Pair<u16> as Dtyped>::DTYPE;
+    assert_eq!(d.itemsize(), 4);
+    let fields = d.fields().unwrap();
+    assert_eq!((fields[1].offset, &fields[1].dtype), (2, &u16::DTYPE));
+}
+
 #[test]
 fn where_clause_is_kept() {
     assert_eq!(<Wrapper<f64> as Dtyped>::DTYPE, f64::DTYPE);
