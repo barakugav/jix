@@ -117,16 +117,15 @@ fn add_lagged<W: Word, S: Simd>(
         sums.add_lagged::<W>(src, dst)
     } else {
         dst[..lag].copy_from_slice(&src[..lag]);
-        // Vectors up to `lag` bytes wide read decoded bytes, best a whole vector stored before: a
-        // load across two stores waits for them to reach the cache, which they have 8 vectors
-        // back, and which beats words for a lag of 16 words or more
+        // Vectors reading the decoded bytes `lag` back, best whole stored vectors: a load across
+        // two stores waits for them to reach the cache, which they have 8 vectors back. Across
+        // stores, 128-bit vectors still beat words from a lag of 16 words
         let (vector, block) = (size_of::<W::Vector<S>>(), size_of::<W::Block<S>>());
-        let across_stores = lag % block != 0 && lag >= 16 * W::SIZE;
         let mut k = lag;
-        if lag % vector == 0 || lag >= 8 * vector || (across_stores && lag >= vector) {
+        if lag % vector == 0 || lag >= 8 * vector {
             k = add_lagged_vectors::<S, W::Vector<S>>(simd, src, dst, lag, k);
         }
-        if lag % block == 0 || across_stores {
+        if lag % block == 0 || lag >= 16 * W::SIZE {
             k = add_lagged_vectors::<S, W::Block<S>>(simd, src, dst, lag, k);
         }
         k
