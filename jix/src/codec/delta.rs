@@ -1,8 +1,13 @@
+use fearless_simd::{
+    Bytes, Level as SimdLevel, Simd, SimdBase, u8x16, u8x32, u16x8, u16x16, u32x4, u32x8, u64x2,
+    u64x4,
+};
+
 use crate::storage::BlockSize;
 
 /// Replaces each element with its difference from the element before it along `dim`, keeping the
 /// first one. The elements are taken as unsigned ints of their size, and wrap.
-pub(super) fn encode(src: &[u8], dst: &mut [u8], itemsize: usize, shape: &[BlockSize], dim: usize) {
+pub(crate) fn encode(src: &[u8], dst: &mut [u8], itemsize: usize, shape: &[BlockSize], dim: usize) {
     let (len, inner) = len_inner(shape, dim);
     match itemsize {
         2 => encode_impl::<u16>(src, dst, len, inner),
@@ -12,7 +17,7 @@ pub(super) fn encode(src: &[u8], dst: &mut [u8], itemsize: usize, shape: &[Block
     }
 }
 
-pub(super) fn decode(src: &[u8], dst: &mut [u8], itemsize: usize, shape: &[BlockSize], dim: usize) {
+pub(crate) fn decode(src: &[u8], dst: &mut [u8], itemsize: usize, shape: &[BlockSize], dim: usize) {
     let (len, inner) = len_inner(shape, dim);
     match itemsize {
         2 => decode_impl::<u16>(src, dst, len, inner),
@@ -28,61 +33,262 @@ fn len_inner(shape: &[BlockSize], dim: usize) -> (usize, usize) {
     (shape[dim] as usize, inner)
 }
 
-/// Each chunk of `len * inner` words is a `(len, inner)` matrix, and word `k` of it lags `inner`
-/// words behind.
+// The block is a run of chunks of `len * inner` words, each a `(len, inner)` matrix: word `k` of a
+// chunk lags `inner` words behind, `stride` bytes.
+
+#[inline(never)]
 fn encode_impl<W: Word>(src: &[u8], dst: &mut [u8], len: usize, inner: usize) {
+    fearless_simd::dispatch!(SimdLevel::new(), simd => encode_simd::<W, _>(simd, src, dst, len, inner));
+}
+
+#[inline(always)]
+fn encode_simd<W: Word, S: Simd>(simd: S, src: &[u8], dst: &mut [u8], len: usize, inner: usize) {
     assert_eq!(src.len(), dst.len());
     let (chunk, stride) = (len * inner * W::SIZE, inner * W::SIZE);
+    if src.is_empty() {
+        return;
+    }
+    // All the words but the first row, across the chunks too: the first rows of the chunks are
+    // copied over it after
+    let n = src.len() - stride;
+    sub::<W, S>(simd, &src[stride..], &src[..n], &mut dst[stride..]);
     for (src, dst) in src.chunks_exact(chunk).zip(dst.chunks_exact_mut(chunk)) {
-        dst[..stride].copy_from_slice(&src[..stride]);
-        for k in (stride..chunk).step_by(W::SIZE) {
-            W::load(&src[k..])
-                .wrapping_sub(W::load(&src[k - stride..]))
-                .store(&mut dst[k..]);
+        for (src, dst) in words::<W>(&src[..stride]).zip(dst.chunks_exact_mut(W::SIZE)) {
+            dst.copy_from_slice(src);
         }
     }
 }
 
+#[inline(never)]
 fn decode_impl<W: Word>(src: &[u8], dst: &mut [u8], len: usize, inner: usize) {
+    fearless_simd::dispatch!(SimdLevel::new(), simd => decode_simd::<W, _>(simd, src, dst, len, inner));
+}
+
+#[inline(always)]
+fn decode_simd<W: Word, S: Simd>(simd: S, src: &[u8], dst: &mut [u8], len: usize, inner: usize) {
     assert_eq!(src.len(), dst.len());
     let (chunk, stride) = (len * inner * W::SIZE, inner * W::SIZE);
+    if src.is_empty() {
+        return;
+    }
+    let sums_within_blocks =
+        (stride < 16 && chunk >= 16).then(|| SumsWithinBlocks::new(simd, stride));
     for (src, dst) in src.chunks_exact(chunk).zip(dst.chunks_exact_mut(chunk)) {
-        dst[..stride].copy_from_slice(&src[..stride]);
-        for k in (stride..chunk).step_by(W::SIZE) {
-            W::load(&src[k..])
-                .wrapping_add(W::load(&dst[k - stride..]))
-                .store(&mut dst[k..]);
-        }
+        add_lagged::<W, S>(simd, src, dst, stride, sums_within_blocks.as_ref());
     }
 }
 
-trait Word: Copy {
+/// `dst = a - b`, word by word.
+#[inline(always)]
+fn sub<W: Word, S: Simd>(simd: S, a: &[u8], b: &[u8], dst: &mut [u8]) {
+    let k = sub_vectors::<S, W::Vector<S>>(simd, a, b, dst);
+    let k = k + sub_vectors::<S, W::Block<S>>(simd, &a[k..], &b[k..], &mut dst[k..]);
+    let (a, b, dst) = (&a[k..], &b[k..], &mut dst[k..]);
+    for ((a, b), dst) in words::<W>(a)
+        .zip(words::<W>(b))
+        .zip(dst.chunks_exact_mut(W::SIZE))
+    {
+        W::load(a).wrapping_sub(W::load(b)).store(dst);
+    }
+}
+
+/// The whole vectors of `V` of [`sub`]. Returns their bytes.
+#[inline(always)]
+fn sub_vectors<S: Simd, V: SimdBase<S>>(simd: S, a: &[u8], b: &[u8], dst: &mut [u8]) -> usize {
+    let width = size_of::<V>();
+    let (a, b) = (a.chunks_exact(width), b.chunks_exact(width));
+    for ((a, b), dst) in a.zip(b).zip(dst.chunks_exact_mut(width)) {
+        store(load::<S, V>(simd, a) - load::<S, V>(simd, b), dst);
+    }
+    dst.len() / width * width
+}
+
+/// The first `lag` bytes of `src`, then `dst[k] = src[k] + dst[k - lag]`, word by word: the
+/// running sums of the words `lag` bytes apart. `sums_within_blocks` is that of `lag` if below 16.
+#[inline(always)]
+fn add_lagged<W: Word, S: Simd>(
+    simd: S,
+    src: &[u8],
+    dst: &mut [u8],
+    lag: usize,
+    sums_within_blocks: Option<&SumsWithinBlocks<S>>,
+) {
+    let k = if let Some(sums) = sums_within_blocks {
+        sums.add_lagged::<W>(src, dst)
+    } else {
+        dst[..lag].copy_from_slice(&src[..lag]);
+        // Vectors up to `lag` bytes wide read decoded bytes, best a whole vector stored before: a
+        // load across two stores waits for them to reach the cache, which they have 8 vectors
+        // back, and which beats words for a lag of 16 words or more
+        let (vector, block) = (size_of::<W::Vector<S>>(), size_of::<W::Block<S>>());
+        let across_stores = lag % block != 0 && lag >= 16 * W::SIZE;
+        let mut k = lag;
+        if lag % vector == 0 || lag >= 8 * vector || (across_stores && lag >= vector) {
+            k = add_lagged_vectors::<S, W::Vector<S>>(simd, src, dst, lag, k);
+        }
+        if lag % block == 0 || across_stores {
+            k = add_lagged_vectors::<S, W::Block<S>>(simd, src, dst, lag, k);
+        }
+        k
+    };
+    for k in (k..dst.len()).step_by(W::SIZE) {
+        W::load(&src[k..])
+            .wrapping_add(W::load(&dst[k - lag..]))
+            .store(&mut dst[k..]);
+    }
+}
+
+/// The vectors of `V` of [`add_lagged`] from byte `k`: each adds the decoded vector `lag` bytes
+/// back. Returns the byte they end at.
+#[inline(always)]
+fn add_lagged_vectors<S: Simd, V: SimdBase<S>>(
+    simd: S,
+    src: &[u8],
+    dst: &mut [u8],
+    lag: usize,
+    mut k: usize,
+) -> usize {
+    let width = size_of::<V>();
+    debug_assert!(lag >= width);
+    let src = &src[..dst.len()];
+    while k + width <= dst.len() {
+        let sum = load::<S, V>(simd, &src[k..]) + load::<S, V>(simd, &dst[k - lag..]);
+        store(sum, &mut dst[k..]);
+        k += width;
+    }
+    k
+}
+
+/// [`add_lagged`] for a lag of less than a 128-bit block, of a run of at least one: each block takes
+/// the running sums of its words `lag` bytes apart, plus the last `lag` decoded bytes before it,
+/// repeated.
+struct SumsWithinBlocks<S: Simd> {
+    /// Byte swizzles moving a block up by `lag`, `2 * lag`, `4 * lag` and `8 * lag` bytes, moving
+    /// zeros in: the steps of the running sums
+    shifts: [u8x16<S>; 4],
+    /// The byte swizzle repeating the last `lag` bytes of a block
+    repeat_last: u8x16<S>,
+}
+impl<S: Simd> SumsWithinBlocks<S> {
+    #[inline(always)]
+    fn new(simd: S, lag: usize) -> Self {
+        let up = |n: usize| u8x16::from_fn(simd, |i| if i >= n { (i - n) as u8 } else { 0x80 });
+        Self {
+            shifts: [up(lag), up(2 * lag), up(4 * lag), up(8 * lag)],
+            repeat_last: u8x16::from_fn(simd, |i| (16 - lag + i % lag) as u8),
+        }
+    }
+
+    /// The whole blocks of [`add_lagged`]. Returns their bytes.
+    #[inline(always)]
+    fn add_lagged<W: Word>(&self, src: &[u8], dst: &mut [u8]) -> usize {
+        let Self {
+            shifts,
+            repeat_last,
+        } = *self;
+        let simd = repeat_last.simd;
+        // The fastest swizzle (`pshufb`, `tbl`) moves zeros in for the indices of 0x80 or more, but
+        // where it is emulated
+        let precise = is_sse2(simd) || simd.level().is_fallback();
+        let swizzle = |v: W::Block<S>, indices| {
+            let bytes = v.to_bytes();
+            W::Block::<S>::from_bytes(if precise {
+                bytes.swizzle_dyn_precise(indices)
+            } else {
+                bytes.swizzle_dyn_within_blocks(indices)
+            })
+        };
+        let mut prev = W::Block::<S>::splat(simd, W::default());
+        for (src, dst) in src.chunks_exact(16).zip(dst.chunks_exact_mut(16)) {
+            // A shift by `lag` bytes per step, doubling: as the lag is at least a word, the shifts
+            // of 16 bytes or more, zeros, are skipped
+            let mut sums = load::<S, W::Block<S>>(simd, src);
+            sums += swizzle(sums, shifts[0]);
+            if W::SIZE <= 4 {
+                sums += swizzle(sums, shifts[1]);
+            }
+            if W::SIZE <= 2 {
+                sums += swizzle(sums, shifts[2]);
+            }
+            if W::SIZE == 1 {
+                sums += swizzle(sums, shifts[3]);
+            }
+            prev = sums + swizzle(prev, repeat_last);
+            store(prev, dst);
+        }
+        dst.len() / 16 * 16
+    }
+}
+
+#[inline(always)]
+fn is_sse2<S: Simd>(simd: S) -> bool {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    if matches!(simd.level(), SimdLevel::Sse2(_)) {
+        return true;
+    }
+    let _ = simd;
+    false
+}
+
+/// The whole words of `bytes`.
+#[inline(always)]
+fn words<W: Word>(bytes: &[u8]) -> std::slice::ChunksExact<'_, u8> {
+    bytes.chunks_exact(W::SIZE)
+}
+
+/// The vector at the start of `bytes`.
+#[inline(always)]
+fn load<S: Simd, V: SimdBase<S>>(simd: S, bytes: &[u8]) -> V {
+    V::from_bytes(V::ByteVector::from_slice(simd, &bytes[..size_of::<V>()]))
+}
+
+/// Writes `v` at the start of `bytes`.
+#[inline(always)]
+fn store<S: Simd, V: SimdBase<S>>(v: V, bytes: &mut [u8]) {
+    v.to_bytes().store_slice(&mut bytes[..size_of::<V>()]);
+}
+
+/// An unsigned int the differences are taken on, with its vectors.
+trait Word: Copy + Default {
     const SIZE: usize;
+    /// A 256-bit vector of words: wider ones are no faster, and need longer runs.
+    type Vector<S: Simd>: SimdBase<S, Element = Self>;
+    /// A 128-bit vector of words.
+    type Block<S: Simd>: SimdBase<S, Element = Self, ByteVector = u8x16<S>>;
     fn load(bytes: &[u8]) -> Self;
     fn store(self, bytes: &mut [u8]);
     fn wrapping_add(self, other: Self) -> Self;
     fn wrapping_sub(self, other: Self) -> Self;
 }
 macro_rules! impl_word {
-    ($($T:ty),*) => {$(
+    ($T:ty, $vector:ident, $block:ident) => {
         impl Word for $T {
             const SIZE: usize = size_of::<$T>();
+            type Vector<S: Simd> = $vector<S>;
+            type Block<S: Simd> = $block<S>;
+            #[inline(always)]
             fn load(bytes: &[u8]) -> Self {
                 <$T>::from_le_bytes(bytes[..Self::SIZE].try_into().unwrap())
             }
+            #[inline(always)]
             fn store(self, bytes: &mut [u8]) {
                 bytes[..Self::SIZE].copy_from_slice(&self.to_le_bytes());
             }
+            #[inline(always)]
             fn wrapping_add(self, other: Self) -> Self {
                 <$T>::wrapping_add(self, other)
             }
+            #[inline(always)]
             fn wrapping_sub(self, other: Self) -> Self {
                 <$T>::wrapping_sub(self, other)
             }
         }
-    )*};
+    };
 }
-impl_word!(u8, u16, u32, u64);
+impl_word!(u8, u8x32, u8x16);
+impl_word!(u16, u16x16, u16x8);
+impl_word!(u32, u32x8, u32x4);
+impl_word!(u64, u64x4, u64x2);
 
 #[cfg(test)]
 mod tests {
@@ -125,5 +331,78 @@ mod tests {
                 assert_eq!(decoded, src, "itemsize {itemsize} dim {dim}");
             }
         }
+    }
+
+    /// Word by word, for `(len, inner)` chunks of `W`.
+    fn encode_reference<W: Word>(src: &[u8], dst: &mut [u8], len: usize, inner: usize) {
+        let (chunk, stride) = (len * inner * W::SIZE, inner * W::SIZE);
+        for (src, dst) in src.chunks_exact(chunk).zip(dst.chunks_exact_mut(chunk)) {
+            dst[..stride].copy_from_slice(&src[..stride]);
+            for k in (stride..chunk).step_by(W::SIZE) {
+                W::load(&src[k..])
+                    .wrapping_sub(W::load(&src[k - stride..]))
+                    .store(&mut dst[k..]);
+            }
+        }
+    }
+
+    /// `encode_simd` and `decode_simd` at every SIMD level this CPU supports (not only the one
+    /// `dispatch!` picks) against the reference, for every word size, with lags of one word (the
+    /// running sums), below a 128-bit vector, below a 256-bit vector and above, and chunks of
+    /// lengths around the vector widths.
+    #[test]
+    fn simd_agrees_with_reference_all_levels() {
+        fn check<S: Simd>(simd: S) {
+            fn one<W: Word, S: Simd>(simd: S) {
+                for inner in [1, 2, 3, 5, 8, 16, 17, 32, 64, 65, 100] {
+                    for len in [1, 2, 3, 15, 16, 17, 33, 64, 100] {
+                        for outer in [1, 3] {
+                            let n = outer * len * inner * W::SIZE;
+                            let src = (0..n).map(|i| (i * 7 + i / 5) as u8).collect::<Vec<_>>();
+                            let mut expected = vec![0u8; n];
+                            encode_reference::<W>(&src, &mut expected, len, inner);
+                            let mut encoded = vec![0u8; n];
+                            simd.vectorize(|| {
+                                encode_simd::<W, S>(simd, &src, &mut encoded, len, inner)
+                            });
+                            let level = std::any::type_name::<S>();
+                            let case = format!("{level} size {} {outer}x{len}x{inner}", W::SIZE);
+                            assert_eq!(encoded, expected, "encode {case}");
+                            let mut decoded = vec![0u8; n];
+                            simd.vectorize(|| {
+                                decode_simd::<W, S>(simd, &encoded, &mut decoded, len, inner)
+                            });
+                            assert_eq!(decoded, src, "decode {case}");
+                        }
+                    }
+                }
+            }
+            one::<u8, S>(simd);
+            one::<u16, S>(simd);
+            one::<u32, S>(simd);
+            one::<u64, S>(simd);
+        }
+
+        let level = SimdLevel::new();
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        {
+            if let Some(s) = level.as_sse2() {
+                check(s);
+            }
+            if let Some(s) = level.as_sse4_2() {
+                check(s);
+            }
+            if let Some(s) = level.as_avx2() {
+                check(s);
+            }
+            if let Some(s) = level.as_avx512() {
+                check(s);
+            }
+        }
+        #[cfg(target_arch = "aarch64")]
+        if let Some(s) = level.as_neon() {
+            check(s);
+        }
+        let _ = level;
     }
 }

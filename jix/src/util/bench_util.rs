@@ -1,4 +1,5 @@
 use crate::dtype::Dtype;
+use crate::storage::BlockSize;
 use crate::util::{NdCopier, PtrMutNoalias, PtrNoalias};
 
 /// Copy `shape` elements from `src` to `dst`, using the given strides and data type.
@@ -27,4 +28,17 @@ pub unsafe fn nd_copy(
             dtype,
         )
     }
+}
+
+/// The [`Delta`](crate::codec::Filter::Delta) filter's encode of a C-order block of `shape`, of
+/// elements of `itemsize` bytes, along `dim`.
+#[doc(hidden)]
+pub fn delta_encode(src: &[u8], dst: &mut [u8], itemsize: usize, shape: &[BlockSize], dim: usize) {
+    crate::codec::delta::encode(src, dst, itemsize, shape, dim);
+}
+
+/// Reverses [`delta_encode`].
+#[doc(hidden)]
+pub fn delta_decode(src: &[u8], dst: &mut [u8], itemsize: usize, shape: &[BlockSize], dim: usize) {
+    crate::codec::delta::decode(src, dst, itemsize, shape, dim);
 }

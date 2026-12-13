@@ -8,7 +8,7 @@ pub use filter::*;
 
 mod bit_shuffle;
 mod byte_shuffle;
-mod delta;
+pub(crate) mod delta;
 mod dim_permute;
 
 use std::num::NonZero;
