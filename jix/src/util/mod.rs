@@ -46,6 +46,7 @@ pub(crate) use sealed::Sealed;
 
 use std::marker::PhantomData;
 use std::mem::MaybeUninit;
+use std::ops::{Deref, DerefMut};
 
 pub(crate) use crate::dimension::{DimArray, DimIdx, dim_arr, try_dim_arr};
 use crate::{DimVec, Dimension};
@@ -581,6 +582,45 @@ impl<T: Copy> Unaligned<T> {
     #[inline(always)]
     pub(crate) fn get(self) -> T {
         self.0
+    }
+}
+
+/// A `T` whose clone copies its bytes instead of calling `T::clone`, for a type whose clone is a
+/// copy that the compiler does not see as one.
+pub(crate) struct UnsafeCopy<T>(T);
+impl<T> UnsafeCopy<T> {
+    /// # Safety
+    ///
+    /// For every value of `T`, a copy of its bytes must be a valid clone of it, and dropping both
+    /// must be sound.
+    #[inline]
+    pub(crate) unsafe fn new(value: T) -> Self {
+        Self(value)
+    }
+}
+impl<T> Deref for UnsafeCopy<T> {
+    type Target = T;
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl<T> DerefMut for UnsafeCopy<T> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+impl<T> Clone for UnsafeCopy<T> {
+    #[inline]
+    fn clone(&self) -> Self {
+        // SAFETY: a copy of the bytes is a clone, see `new`
+        Self(unsafe { std::ptr::read(&self.0) })
+    }
+}
+impl<T: std::fmt::Debug> std::fmt::Debug for UnsafeCopy<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&**self, f)
     }
 }
 

@@ -17,8 +17,8 @@ use crate::Context;
 use crate::dtype::Alignment;
 use crate::error::{Result, ensure, error};
 use crate::storage::BlockSize;
-use crate::util::AlternatingBuffers;
 use crate::util::arrayvec::ArrayVec;
+use crate::util::{AlternatingBuffers, UnsafeCopy};
 
 /// The compression algorithm applied to each block.
 #[derive(Clone, Debug)]
@@ -45,7 +45,7 @@ pub enum Codec {
 pub(crate) struct CodecParams {
     pub(crate) codec: Codec,
     pub(crate) level: i8,
-    pub(crate) filters: ArrayVec<Filter, MAX_FILTERS>,
+    pub(crate) filters: UnsafeCopy<ArrayVec<Filter, MAX_FILTERS>>,
     pub(crate) split_byte_planes: bool,
 }
 impl Default for CodecParams {
@@ -55,7 +55,7 @@ impl Default for CodecParams {
         Self {
             codec,
             level,
-            filters: ArrayVec::from_slice([Filter::ByteShuffle].as_slice()).unwrap(),
+            filters: filters2unsafecopy(ArrayVec::from_slice(&[Filter::ByteShuffle]).unwrap()),
             split_byte_planes: false,
         }
     }
@@ -108,7 +108,7 @@ impl CodecParams {
             InvalidArgument,
             "At most {MAX_FILTERS} filters are supported"
         );
-        self.filters = ArrayVec::from_slice(filters).unwrap();
+        self.filters = filters2unsafecopy(ArrayVec::from_slice(filters).unwrap());
         Ok(self)
     }
 

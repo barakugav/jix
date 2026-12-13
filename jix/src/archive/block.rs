@@ -4,7 +4,7 @@ use std::num::NonZero;
 
 use crate::archive::common::{ArchiveReader, ArchiveWriter, Section, map_read_error};
 use crate::archive::schema;
-use crate::codec::{Codec, CodecParams, Filter, MAX_FILTERS};
+use crate::codec::{Codec, CodecParams, Filter, MAX_FILTERS, filters2unsafecopy};
 use crate::dtype::{DTYPE_NESTING_MAX, Dtype};
 use crate::error::{Error, Result, bail, ensure, error};
 use crate::storage::ArchiveValidation;
@@ -426,7 +426,7 @@ where
         let codec_params = CodecParams {
             level: level.unwrap_or(CodecParams::default_level(&codec)),
             codec,
-            filters,
+            filters: filters2unsafecopy(filters),
             split_byte_planes,
         };
 

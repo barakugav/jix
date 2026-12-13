@@ -5,9 +5,9 @@ use crate::dimension::{DimArray, NDIM_MAX};
 use crate::dtype::{Dtype, Dtyped};
 use crate::error::{Result, ensure};
 use crate::storage::BlockSize;
-use crate::util::DimPermutation;
 use crate::util::arrayvec::ArrayVec;
 use crate::util::buf_pool::BufferPool;
+use crate::util::{DimPermutation, UnsafeCopy};
 
 /// A byte transform applied to block data before compression and reversed after decompression.
 ///
@@ -57,7 +57,19 @@ pub enum Filter {
         /// The block dim that becomes each output dim, a permutation of `0..ndim`.
         dims: DimPermutation,
     },
+    //
+    // CAREFUL: if you add new variants, make sure filters2unsafecopy is still correct
 }
+pub(crate) fn filters2unsafecopy<const N: usize>(
+    filters: ArrayVec<Filter, N>,
+) -> UnsafeCopy<ArrayVec<Filter, N>> {
+    // CAREFUL: if you add new variants, make sure filters2unsafecopy is still correct
+    // const { assert!(!std::mem::needs_drop::<Filter>()) };
+
+    // SAFETY: a Filter is plain data with no drop or clone code, so a copy of its bytes is a clone
+    unsafe { UnsafeCopy::new(filters) }
+}
+
 impl Filter {
     pub(crate) fn encode(
         &self,
