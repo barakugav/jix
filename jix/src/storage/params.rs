@@ -6,7 +6,9 @@ use crate::dtype::{Dtype, Itemsize};
 use crate::error::{Result, check_dtype_size_nonzero, check_ndim, check_shape_overflow, ensure};
 use crate::storage::cache_id::{ArrayCacheId, ArrayCacheIdSet};
 use crate::storage::compact::BlockSize;
-use crate::util::{DimArray, DimBitmap, DimIdx, Idx, IterExt, ScaleWeight, scale_read_shape};
+use crate::util::{
+    DimArray, DimBitmap, DimIdx, DimPermutation, Idx, IterExt, ScaleWeight, scale_read_shape,
+};
 use crate::{Array, BLOCK_SIZE_BYTES_MAX, Dimension, StorageBase, dim_arr};
 
 const ELEMENT_COST_MAX: f32 = u64::MAX as f32; // 2^64
@@ -158,11 +160,13 @@ impl<S: StorageReadParamsMut> StorageReadParamsMut for Box<S> {
 ///   params are inherited from the source array. A compact source (not a lazy view) keeps its
 ///   block shape and codec. A lazy view (e.g. from `Add`, `Reshape`) takes the codec of the first
 ///   compact array it reads (the default codec if it reads none), and derives its block layout
-///   from its inputs by an approximate heuristic that tries to keep user-set params. Shape ops
-///   (e.g. `Reshape`, `PermuteDims`) are especially likely to change the block layout - consider
-///   passing explicit params to `compact_with` after them, or checking that the resulting block
-///   layout suits your access pattern. The new array also keeps the source's read size (see
-///   [`ReadParams::set_read_size`]).
+///   from its inputs by an approximate heuristic that tries to keep user-set params. The ops that
+///   change the dims (reductions, `Reshape`, `PermuteDims`, `InsertDim`, `RemoveDim`, `Stack`)
+///   reset filters that operate on a specific dim ([`Filter::Delta`], [`Filter::DimPermute`]) to
+///   the default filters, keeping the rest of the codec. Shape ops (e.g. `Reshape`, `PermuteDims`)
+///   are especially likely to change the block layout - consider passing explicit params to
+///   `compact_with` after them, or checking that the resulting block layout suits your access
+///   pattern. The new array also keeps the source's read size (see [`ReadParams::set_read_size`]).
 ///
 /// # Recommended usage
 ///
@@ -258,8 +262,8 @@ impl CompactParams {
     ///
     /// Defaults to [`Codec::Zstd`] when not set.
     ///
-    /// The codec, level and filters are inherited only as a group: setting any of them resets
-    /// the other two to their defaults.
+    /// The codec, level, filters and [byte plane split](Self::split_byte_planes) are inherited
+    /// only as a group: setting any of them resets the others to their defaults.
     #[must_use]
     pub fn codec(mut self, codec: Codec) -> Self {
         self.codec_params
@@ -273,8 +277,8 @@ impl CompactParams {
     /// Higher levels trade CPU time for better compression ratios. For zstd, level 3 is the
     /// default.
     ///
-    /// The codec, level and filters are inherited only as a group: setting any of them resets
-    /// the other two to their defaults.
+    /// The codec, level, filters and [byte plane split](Self::split_byte_planes) are inherited
+    /// only as a group: setting any of them resets the others to their defaults.
     ///
     /// Fails with `InvalidArgument` if `level` does not fit in an `i8`.
     pub fn level(mut self, level: i32) -> Result<Self> {
@@ -291,8 +295,8 @@ impl CompactParams {
     /// cost; [`Filter::BitShuffle`] can do better on low-entropy data at higher CPU cost. Pass an
     /// empty slice to disable filtering.
     ///
-    /// The codec, level and filters are inherited only as a group: setting any of them resets
-    /// the other two to their defaults.
+    /// The codec, level, filters and [byte plane split](Self::split_byte_planes) are inherited
+    /// only as a group: setting any of them resets the others to their defaults.
     ///
     /// # Errors
     ///
@@ -302,6 +306,30 @@ impl CompactParams {
             .get_or_insert_with(CodecParams::default)
             .filters(filters)?;
         Ok(self)
+    }
+
+    /// Sets whether to compress each plane of a block on its own. Off by default.
+    ///
+    /// The planes are the slices along dim 0 of the data Zstd gets, the output of the last filter:
+    /// one per byte of the element after a [`Filter::ByteShuffle`], or one per index of the first
+    /// block dim with no filters. Data of one dim, such as the output of a [`Filter::BitShuffle`],
+    /// or of more than 65535 planes is not split.
+    ///
+    /// The planes can have very different stats, such as the skewed high bytes and the noisy low
+    /// bytes of floats. Zstd codes the literals of up to 128 KiB with one table, so it shares a
+    /// table between the planes of a block unless they are split. Splitting often compresses
+    /// better, mainly when the planes are smaller than 128 KiB, but each plane costs a few bytes
+    /// of its own, so many tiny planes compress worse. Encoding may be slower, decoding is usually
+    /// the same.
+    ///
+    /// The codec, level, filters and byte plane split are inherited only as a group: setting any
+    /// of them resets the others to their defaults.
+    #[must_use]
+    pub fn split_byte_planes(mut self, split: bool) -> Self {
+        self.codec_params
+            .get_or_insert_with(CodecParams::default)
+            .split_byte_planes(split);
+        self
     }
 
     /// Fills in any unset fields in `self` from `array`'s storage spec.
@@ -685,7 +713,7 @@ pub(crate) struct ArraySpecDynamic {
     /// [`read_layout_order`](Self::read_layout_order) as the (stable) tie-break, so for an array
     /// with no duplication at all (every weight [`NONE`](ScaleWeight::NONE)) the two are equal.
     /// Cached here so a read does not have to sort.
-    pub(crate) read_shape_scale_order: DimArray<DimIdx>,
+    pub(crate) read_shape_scale_order: DimPermutation,
 
     /// The memory layout that is cheapest to read this array into: a permutation of `0..ndim`,
     /// **outermost (largest stride) first**. C-order is `[0, 1, .., ndim-1]`, F-order is
@@ -696,10 +724,12 @@ pub(crate) struct ArraySpecDynamic {
     /// [`alloc_out_buf`](crate::storage::alloc_out_buf)) lays the buffer out in this
     /// order so the copy runs straight through instead of transposing. It is a pure hint: it never
     /// changes which values a read produces, only the strides of a freshly allocated destination.
-    pub(crate) read_layout_order: DimArray<DimIdx>,
+    pub(crate) read_layout_order: DimPermutation,
 
     /// The codec params of the first compact array reachable from this array, `None` if there is
-    /// none. [`Array::compact`](crate::Array::compact) inherits them.
+    /// none, with filters that name dims reset by the ops that change the dims, see
+    /// [`CodecParams::update_filters_on_shape_op`]. [`Array::compact`](crate::Array::compact)
+    /// inherits them.
     pub(crate) codec_params: Option<CodecParams>,
 
     /// The set of array IDs reachable more than once from this array, that are accessed with the
@@ -731,7 +761,7 @@ impl ArraySpecOwned {
             block_shape_fixed_dims,
             1.0,
             dim_arr(ndim, |_| ScaleWeight::NONE),
-            dim_arr(ndim, |i| i as DimIdx), // default to C-order
+            DimPermutation::identity(ndim), // default to C-order
             codec_params,
         );
         dynamic.flags = flags;
@@ -809,13 +839,13 @@ impl<'a> ArraySpec<'a> {
         &self.dynamic().read_shape_scale_weight
     }
     #[inline(always)]
-    pub(crate) fn read_shape_scale_order(&self) -> &'a DimArray<DimIdx> {
-        &self.dynamic().read_shape_scale_order
+    pub(crate) fn read_shape_scale_order(&self) -> DimPermutation {
+        self.dynamic().read_shape_scale_order
     }
     #[doc(hidden)]
     #[inline(always)]
-    pub fn read_layout_order(&self) -> &'a [DimIdx] {
-        &self.dynamic().read_layout_order
+    pub fn read_layout_order(&self) -> DimPermutation {
+        self.dynamic().read_layout_order
     }
 
     // internal use only
@@ -854,7 +884,7 @@ impl<'a> ArraySpec<'a> {
             array_shape,
             read_size_nitems,
             self.read_shape_scale_weight(),
-            order.iter().map(|&d| d as usize),
+            order.iter(),
         );
         read_shape
     }
@@ -866,13 +896,13 @@ impl ArraySpecDynamic {
         block_shape_fixed_dims: DimBitmap,
         element_cost: f32,
         read_shape_scale_weight: DimArray<ScaleWeight>,
-        read_layout_order: DimArray<DimIdx>,
+        read_layout_order: DimPermutation,
         codec_params: Option<CodecParams>,
     ) -> Self {
         debug_assert_eq!(read_shape_scale_weight.len(), block_shape.len());
-        debug_assert_eq!(read_layout_order.len(), block_shape.len());
+        debug_assert_eq!(read_layout_order.ndim(), block_shape.len());
         let read_shape_scale_order =
-            scale_order_from_weights(&read_shape_scale_weight, &read_layout_order);
+            scale_order_from_weights(&read_shape_scale_weight, read_layout_order);
         Self {
             block_shape,
             block_shape_fixed_dims,
@@ -905,7 +935,7 @@ impl ArraySpecDynamic {
             }
         }
         self.read_shape_scale_order =
-            scale_order_from_weights(&self.read_shape_scale_weight, &self.read_layout_order);
+            scale_order_from_weights(&self.read_shape_scale_weight, self.read_layout_order);
     }
 
     #[inline(never)]
@@ -990,11 +1020,11 @@ impl ArraySpecDynamic {
 
 pub(crate) fn scale_order_from_weights(
     weight: &[ScaleWeight],
-    layout_order: &[DimIdx],
-) -> DimArray<DimIdx> {
-    let mut order = DimArray::from_slice(layout_order).unwrap();
+    layout_order: DimPermutation,
+) -> DimPermutation {
+    let mut order = layout_order.to_dim_array();
     order.sort_by_key(|&d| weight[d as usize]);
-    order
+    DimPermutation::from_dims(&order).unwrap()
 }
 
 /// Insert `dim` into a `read_layout_order` when its position in the order carries no meaning.
@@ -1016,7 +1046,7 @@ pub(crate) fn read_layout_order_insert_dont_care_dim(order: &mut DimArray<DimIdx
 pub(crate) fn combine_select_hints(
     specs: &[ArraySpec<'_>],
     weights: &[f64],
-) -> (f32, DimArray<ScaleWeight>, DimArray<DimIdx>) {
+) -> (f32, DimArray<ScaleWeight>, DimPermutation) {
     debug_assert_eq!(specs.len(), weights.len());
     let total = weights.iter().sum::<f64>().max(f64::MIN_POSITIVE);
     combine_hints(specs, |i| weights[i] / total)
@@ -1027,14 +1057,14 @@ pub(crate) fn combine_select_hints(
 /// Every output element reads *every* input, so the costs add (weight 1 each).
 pub(crate) fn combine_elementwise_hints(
     specs: &[ArraySpec<'_>],
-) -> (f32, DimArray<ScaleWeight>, DimArray<DimIdx>) {
+) -> (f32, DimArray<ScaleWeight>, DimPermutation) {
     combine_hints(specs, |_| 1.0)
 }
 
 fn combine_hints(
     specs: &[ArraySpec<'_>],
     input_weight: impl Fn(usize) -> f64,
-) -> (f32, DimArray<ScaleWeight>, DimArray<DimIdx>) {
+) -> (f32, DimArray<ScaleWeight>, DimPermutation) {
     let ndim = specs[0].block_shape().len();
     let weighted_cost = |i: usize| input_weight(i) * specs[i].element_cost() as f64;
     let element_cost = (0..specs.len()).map(weighted_cost).sum::<f64>() + 1.0;
@@ -1053,11 +1083,10 @@ fn combine_hints(
         .max_by(|(i_a, a), (i_b, b)| a.partial_cmp(b).unwrap().then(i_b.cmp(i_a)))
         .unwrap()
         .0;
-    let layout_order = specs[max_cost_index].read_layout_order();
     (
         element_cost as f32,
         weight,
-        DimArray::from_slice(layout_order).unwrap(),
+        specs[max_cost_index].read_layout_order(),
     )
 }
 
@@ -1259,8 +1288,8 @@ mod tests {
     use super::scale_order_from_weights;
     use crate::storage::CompactParams;
     use crate::storage::params::{
-        ArraySpecDynamic, ArraySpecFlags, ArraySpecOwned, DimBitmap, DimIdx, ELEMENT_COST_MAX,
-        ReadParams, ReadSize, combine_block_layout, combine_elementwise_hints,
+        ArraySpecDynamic, ArraySpecFlags, ArraySpecOwned, DimBitmap, DimIdx, DimPermutation,
+        ELEMENT_COST_MAX, ReadParams, ReadSize, combine_block_layout, combine_elementwise_hints,
         combine_select_hints,
     };
     use crate::util::ScaleWeight;
@@ -1309,7 +1338,7 @@ mod tests {
             fixed.iter().copied().collect(),
             element_cost,
             weight.iter().copied().collect(),
-            layout_order.iter().copied().collect(),
+            DimPermutation::from_dims(layout_order).unwrap(),
             None,
         );
         let (block_shape, fixed) = (dynamic.block_shape.clone(), dynamic.block_shape_fixed_dims);
@@ -1351,12 +1380,9 @@ mod tests {
         assert_eq!(ec, 1.0 + 1000.0 + 1.0);
         assert_weight(weight[0], 1.0 / 1002.0);
         assert_weight(weight[1], 1000.0 / 1002.0);
-        assert_eq!(layout.as_slice(), &costly_layout);
+        assert_eq!(layout, DimPermutation::from_dims(&costly_layout).unwrap());
         // The derived order runs lowest-weight first, so the costly operand's dim is scaled first.
-        assert_eq!(
-            scale_order_from_weights(&weight, &costly_layout).as_slice(),
-            &[0, 1]
-        );
+        assert_eq!(scale_order_from_weights(&weight, layout).to_vec(), &[0, 1]);
     }
 
     #[test]
@@ -1381,7 +1407,7 @@ mod tests {
         let none = [ScaleWeight::NONE; 2];
         let (a, b) = (hint_spec(8.0, none, first), hint_spec(8.0, none, second));
         let (_, _, layout) = combine_elementwise_hints(&[a.as_ref(), b.as_ref()]);
-        assert_eq!(layout.as_slice(), &first);
+        assert_eq!(layout, DimPermutation::from_dims(&first).unwrap());
     }
 
     #[test]
@@ -1483,8 +1509,8 @@ mod tests {
         );
         // The order is a pure function of the weights, so it survives the rescale.
         assert_eq!(
-            twice.storage().spec().read_shape_scale_order().as_slice(),
-            bc.storage().spec().read_shape_scale_order().as_slice()
+            twice.storage().spec().read_shape_scale_order(),
+            bc.storage().spec().read_shape_scale_order()
         );
     }
 
@@ -1492,10 +1518,11 @@ mod tests {
     fn scale_order_is_the_layout_order_when_nothing_is_duplicated() {
         // With no duplication every weight ties, and the stable sort leaves the layout order
         // intact - which is what keeps a strided leaf's contiguity preference.
-        for layout in [[0u8, 1, 2], [2, 0, 1], [1, 2, 0]] {
+        for layout in [[0, 1, 2], [2, 0, 1], [1, 2, 0]] {
+            let layout = DimPermutation::from_slice(&layout).unwrap();
             assert_eq!(
-                scale_order_from_weights(&[ScaleWeight::NONE; 3], &layout).as_slice(),
-                &layout
+                scale_order_from_weights(&[ScaleWeight::NONE; 3], layout),
+                layout
             );
         }
     }
@@ -1511,7 +1538,7 @@ mod tests {
             let sp = a.storage().spec();
             assert_eq!(sp.element_cost(), 8.0);
             assert_eq!(sp.read_shape_scale_weight(), &[ScaleWeight::NONE; 2]);
-            assert_eq!(sp.read_shape_scale_order().as_slice(), &[0, 1]);
+            assert_eq!(sp.read_shape_scale_order().to_vec(), &[0, 1]);
         }
         // Reduce over dim 1 (extent 4), re-insert the dim, and broadcast back to [3, 4].
         let bc = a.sum(1).insert_dim(1).broadcast(&[3, 4]);
@@ -1524,7 +1551,7 @@ mod tests {
             &[ScaleWeight::NONE, ScaleWeight::FULL]
         );
         assert_eq!(
-            *sp.read_shape_scale_order().last().unwrap(),
+            sp.read_shape_scale_order().iter().last().unwrap(),
             1,
             "broadcast dim should scale first, got {:?}",
             sp.read_shape_scale_order()
@@ -1550,7 +1577,7 @@ mod tests {
         // The costlier operand (the broadcasted reduction) dominates the gain: its broadcast dim
         // is scaled first, i.e. last in the order.
         assert!(sp.read_shape_scale_weight()[1] > sp.read_shape_scale_weight()[0]);
-        assert_eq!(*sp.read_shape_scale_order().last().unwrap(), 1);
+        assert_eq!(sp.read_shape_scale_order().iter().last().unwrap(), 1);
     }
 
     #[test]
@@ -1573,6 +1600,58 @@ mod tests {
     }
 
     #[test]
+    fn views_of_other_dims_reset_the_filters_that_name_dims() {
+        use crate::ops::stack;
+        use crate::storage::Filter;
+
+        fn filters<S: StorageBase>(a: &Array<S>) -> String {
+            let params = a.storage().spec().codec_params().unwrap().clone();
+            assert_eq!(params.level, 7);
+            format!("{:?}", params.filters.as_slice())
+        }
+
+        let nd = ndarray::Array2::from_shape_fn((8, 8), |(i, j)| (i * 8 + j) as i64);
+        let params = CompactParams::new().level(7).unwrap();
+        let params = params.filters(&[Filter::Delta { dim: 1 }, Filter::BitShuffle]);
+        let a = Array::compact_ndarray_with(&nd, params.unwrap()).unwrap();
+        let kept = filters(&a);
+        let reset = format!("{:?}", [Filter::ByteShuffle]);
+
+        // The same dims keep the filters
+        assert_eq!(filters(&(a.view() + a.view())), kept);
+        assert_eq!(filters(&a.view().slice((1.., ..))), kept);
+
+        // Other dims reset them, keeping the level
+        assert_eq!(filters(&a.view().sum(1)), reset);
+        assert_eq!(filters(&a.view().permute_dims(&[1, 0])), reset);
+        assert_eq!(filters(&a.view().reshape(&[64])), reset);
+        assert_eq!(filters(&a.view().insert_dim(0)), reset);
+        assert_eq!(filters(&a.view().slice((0..1, ..)).remove_dim(0)), reset);
+        assert_eq!(filters(&stack([a.view(), a.view()], 0)), reset);
+
+        // The delta dim 1 would not fit the 1-d sum
+        let sum = a.view().sum(1).compact().unwrap();
+        assert_eq!(sum.to_ndarray().unwrap(), nd.sum_axis(ndarray::Axis(1)));
+
+        // Filters that name no dims are kept
+        let params = CompactParams::new().filters(&[Filter::BitShuffle]).unwrap();
+        let bit = Array::compact_ndarray_with(&nd, params).unwrap();
+        let sum = bit.view().sum(1).compact().unwrap();
+        assert!(matches!(sum.compression_filters(), [Filter::BitShuffle]));
+
+        // A byte shuffle of single bytes adds a bytes dim too, so a cast keeps the dims of the
+        // filters after it
+        let params = CompactParams::new().filters(&[Filter::ByteShuffle, Filter::Delta { dim: 2 }]);
+        let a = Array::compact_ndarray_with(&nd, params.unwrap()).unwrap();
+        let bytes = a.view().cast::<u8>().compact().unwrap();
+        assert!(matches!(
+            bytes.compression_filters(),
+            [_, Filter::Delta { dim: 2 }]
+        ));
+        assert_eq!(bytes.to_ndarray().unwrap(), nd.mapv(|x| x as u8));
+    }
+
+    #[test]
     fn read_shape_scale_order_is_layout_order_for_compact_and_follows_gain_for_views() {
         let a = Array::compact_ndarray(
             &ndarray::Array::from_shape_vec([3, 4, 5], (0..60i32).collect()).unwrap(),
@@ -1580,11 +1659,11 @@ mod tests {
         .unwrap();
         // A compact leaf duplicates nothing, so the order is just its layout order.
         assert_eq!(
-            a.storage().spec().read_shape_scale_order().as_slice(),
+            a.storage().spec().read_shape_scale_order(),
             a.storage().spec().read_layout_order()
         );
         assert_eq!(
-            a.storage().spec().read_shape_scale_order().as_slice(),
+            a.storage().spec().read_shape_scale_order().to_vec(),
             &[0, 1, 2]
         );
 
@@ -1593,7 +1672,7 @@ mod tests {
         let bc = a.sum(1).insert_dim(1).broadcast(&[3, 4, 5]);
         let order = bc.storage().spec().read_shape_scale_order();
         assert_eq!(
-            order.as_slice(),
+            order.to_vec(),
             &[0, 2, 1],
             "broadcast dim should sort last, got {order:?}"
         );
@@ -1606,7 +1685,7 @@ mod tests {
         )
         .unwrap();
         // Compact blocks are stored C-order, so the outermost-first layout order is [0, 1, 2].
-        assert_eq!(a.storage().spec().read_layout_order(), &[0, 1, 2]);
+        assert_eq!(a.storage().spec().read_layout_order().to_vec(), &[0, 1, 2]);
     }
 
     #[test]
@@ -1615,7 +1694,7 @@ mod tests {
         let arr =
             ndarray::Array::from_shape_vec([3, 4].f(), (0..12i32).collect::<Vec<_>>()).unwrap();
         let a = Array::plain_ndarray(arr).unwrap();
-        assert_eq!(a.storage().spec().read_layout_order(), &[1, 0]);
+        assert_eq!(a.storage().spec().read_layout_order().to_vec(), &[1, 0]);
     }
 
     #[test]
@@ -1624,14 +1703,14 @@ mod tests {
         // path keeps firing.
         let c = ndarray::Array::from_shape_vec([4, 1, 5], (0..20i32).collect::<Vec<_>>()).unwrap();
         let a = Array::plain_ndarray(c).unwrap();
-        assert_eq!(a.storage().spec().read_layout_order(), &[0, 1, 2]);
+        assert_eq!(a.storage().spec().read_layout_order().to_vec(), &[0, 1, 2]);
 
         // F-order [4, 5, 1]: the size-1 dim carries the largest stride (20 items) but is never
         // stepped, so it must not be mistaken for the outermost dim.
         let f =
             ndarray::Array::from_shape_vec([4, 5, 1].f(), (0..20i32).collect::<Vec<_>>()).unwrap();
         let a = Array::plain_ndarray(f).unwrap();
-        assert_eq!(a.storage().spec().read_layout_order(), &[1, 0, 2]);
+        assert_eq!(a.storage().spec().read_layout_order().to_vec(), &[1, 0, 2]);
     }
 
     #[test]
@@ -1642,7 +1721,7 @@ mod tests {
             ndarray::Array::from_shape_vec([4, 1, 5], (0..20i32).collect::<Vec<_>>()).unwrap();
         let view = base.broadcast([4, 3, 5]).unwrap();
         let a = Array::plain_ndarray_view(view).unwrap();
-        assert_eq!(a.storage().spec().read_layout_order(), &[1, 0, 2]);
+        assert_eq!(a.storage().spec().read_layout_order().to_vec(), &[1, 0, 2]);
     }
 
     fn compact_i32(shape: [usize; 3]) -> CompactArray<i32> {
@@ -1659,11 +1738,11 @@ mod tests {
         // Reversing the dims reverses the layout: the inner dim (2) becomes the outermost output
         // dim (0), so the outermost-first order is [2, 1, 0].
         let t = a.view().permute_dims(&[2, 1, 0]);
-        assert_eq!(t.storage().spec().read_layout_order(), &[2, 1, 0]);
+        assert_eq!(t.storage().spec().read_layout_order().to_vec(), &[2, 1, 0]);
         // A rotation: output dim i reads input dim `dims[i]`, so input dim 0 (outermost) lands on
         // output dim 1, input dim 1 on output dim 2, and input dim 2 on output dim 0.
         let t = a.view().permute_dims(&[2, 0, 1]);
-        assert_eq!(t.storage().spec().read_layout_order(), &[1, 2, 0]);
+        assert_eq!(t.storage().spec().read_layout_order().to_vec(), &[1, 2, 0]);
     }
 
     #[test]
@@ -1672,7 +1751,7 @@ mod tests {
         // Layout [2, 1, 0]; reducing dim 1 leaves dims 2 and 0 in that relative order, renumbered
         // to the output's [1, 0].
         let r = a.view().permute_dims(&[2, 1, 0]).sum(1);
-        assert_eq!(r.storage().spec().read_layout_order(), &[1, 0]);
+        assert_eq!(r.storage().spec().read_layout_order().to_vec(), &[1, 0]);
     }
 
     #[test]
@@ -1680,7 +1759,7 @@ mod tests {
         let a = compact_i32([3, 1, 5]);
         // Layout [2, 1, 0]; removing the size-1 dim 1 leaves dims 2 and 0, renumbered to [1, 0].
         let r = a.view().permute_dims(&[2, 1, 0]).remove_dim(1);
-        assert_eq!(r.storage().spec().read_layout_order(), &[1, 0]);
+        assert_eq!(r.storage().spec().read_layout_order().to_vec(), &[1, 0]);
     }
 
     #[test]
@@ -1691,11 +1770,11 @@ mod tests {
         .unwrap();
         // A C-order input must stay exactly C-order so the readers' fast path keeps firing.
         let i = a.view().insert_dim(1);
-        assert_eq!(i.storage().spec().read_layout_order(), &[0, 1, 2]);
+        assert_eq!(i.storage().spec().read_layout_order().to_vec(), &[0, 1, 2]);
         // Transposed: old dims 0, 1 map to new 0, 2 and keep their [1, 0] relative order as
         // [2, 0]; the new dim splices in ahead of the first higher-numbered dim.
         let i = a.view().permute_dims(&[1, 0]).insert_dim(1);
-        assert_eq!(i.storage().spec().read_layout_order(), &[1, 2, 0]);
+        assert_eq!(i.storage().spec().read_layout_order().to_vec(), &[1, 2, 0]);
     }
 
     #[test]
@@ -1703,11 +1782,11 @@ mod tests {
         let a = compact_i32([3, 4, 5]);
         // Every output dim maps 1:1 to a source dim, so the layout carries through.
         let r = a.view().permute_dims(&[2, 1, 0]).reshape(&[5, 4, 3]);
-        assert_eq!(r.storage().spec().read_layout_order(), &[2, 1, 0]);
+        assert_eq!(r.storage().spec().read_layout_order().to_vec(), &[2, 1, 0]);
         // Merging dims 0 and 1 has no honest layout - a reshape is defined on C-order flattening -
         // so the output falls back to C-order.
         let r = a.view().permute_dims(&[2, 1, 0]).reshape(&[20, 3]);
-        assert_eq!(r.storage().spec().read_layout_order(), &[0, 1]);
+        assert_eq!(r.storage().spec().read_layout_order().to_vec(), &[0, 1]);
     }
 
     #[test]
@@ -1718,10 +1797,10 @@ mod tests {
         .unwrap();
         // A unary elementwise op only bumps element_cost; the layout passes straight through.
         let n = a.view().permute_dims(&[1, 0]).map(|x: i32| x * 2);
-        assert_eq!(n.storage().spec().read_layout_order(), &[1, 0]);
+        assert_eq!(n.storage().spec().read_layout_order().to_vec(), &[1, 0]);
         // Broadcast forwards too: a duplicated dim keeps its position.
         let b = a.view().permute_dims(&[1, 0]).broadcast(&[4, 3]);
-        assert_eq!(b.storage().spec().read_layout_order(), &[1, 0]);
+        assert_eq!(b.storage().spec().read_layout_order().to_vec(), &[1, 0]);
     }
 
     fn compact_2d_i32(shape: [usize; 2]) -> CompactArray<i32> {
@@ -1746,9 +1825,9 @@ mod tests {
 
         // The costlier operand supplies the layout, whichever side it sits on.
         let out = t.view().permute_dims(&[1, 0]).maximum(costly());
-        assert_eq!(out.storage().spec().read_layout_order(), &[0, 1]);
+        assert_eq!(out.storage().spec().read_layout_order().to_vec(), &[0, 1]);
         let out = costly().maximum(t.view().permute_dims(&[1, 0]));
-        assert_eq!(out.storage().spec().read_layout_order(), &[0, 1]);
+        assert_eq!(out.storage().spec().read_layout_order().to_vec(), &[0, 1]);
     }
 
     #[test]
@@ -1766,7 +1845,7 @@ mod tests {
 
         // Input 1 is the costliest, so its F-order layout wins over input 0's C-order.
         let out = crate::ops::concatenate((c_order.view(), costly), 0);
-        assert_eq!(out.storage().spec().read_layout_order(), &[1, 0]);
+        assert_eq!(out.storage().spec().read_layout_order().to_vec(), &[1, 0]);
     }
 
     #[test]
@@ -1786,7 +1865,7 @@ mod tests {
 
         // `y` is the costliest of the three, so its F-order layout wins - not `x`'s.
         let out = cond.view().select(c_order.view(), costly);
-        assert_eq!(out.storage().spec().read_layout_order(), &[1, 0]);
+        assert_eq!(out.storage().spec().read_layout_order().to_vec(), &[1, 0]);
     }
 
     #[test]
@@ -1801,7 +1880,10 @@ mod tests {
             ),
             1,
         );
-        assert_eq!(out.storage().spec().read_layout_order(), &[1, 2, 0]);
+        assert_eq!(
+            out.storage().spec().read_layout_order().to_vec(),
+            &[1, 2, 0]
+        );
     }
 
     #[test]
@@ -1899,7 +1981,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            c.storage().spec().read_shape_scale_order().as_slice(),
+            c.storage().spec().read_shape_scale_order().to_vec(),
             &[0, 1]
         );
 
@@ -1909,7 +1991,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            s.storage().spec().read_shape_scale_order().as_slice(),
+            s.storage().spec().read_shape_scale_order().to_vec(),
             &[0, 1]
         );
     }

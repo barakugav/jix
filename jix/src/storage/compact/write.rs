@@ -1,3 +1,4 @@
+use crate::codec::FiltersLayoutOwned;
 use crate::dtype::Alignment;
 use crate::error::{Result, check_get_range, check_region_size};
 use crate::storage::compact::{BlockLocation, BlockTable, Compact, CompactBase, Owned};
@@ -31,10 +32,11 @@ impl<ET: ElementType> CompactBase<Owned, ET> {
                 &mut self.blocks,
                 self.shape.as_slice(),
                 &self.spec.as_ref(),
+                self.filters_input_layout.as_deref(),
                 index,
                 context,
-                spec,
                 data,
+                spec,
             )
         };
 
@@ -48,14 +50,16 @@ impl<ET: ElementType> CompactBase<Owned, ET> {
 }
 
 #[inline(never)]
+#[allow(clippy::too_many_arguments)]
 unsafe fn write_data_impl<'a, D: Dimension>(
     blocks: &mut BlockTable<Owned>,
     shape: &[u64],
     own_spec: &ArraySpec<'_>,
+    filters_input_layout: Option<&FiltersLayoutOwned>,
     index: &Index<'_>,
     context: &Context,
-    spec: Option<&ArraySpec<'_>>,
     data: &mut dyn FnMut(&Index<'_>, &Context, OutBuf<'_, 'a>) -> Result<()>,
+    data_spec: Option<&ArraySpec<'_>>,
 ) -> Result<()> {
     check_get_range(shape, index)?;
     let ndim = index.ndim();
@@ -66,9 +70,12 @@ unsafe fn write_data_impl<'a, D: Dimension>(
     let block_len = block_shape.as_ref().iter().product::<u64>() as usize * itemsize;
     let copier = NdCopier::new(&dtype);
 
-    // Encode with the params of the stored blocks
+    // Decode and encode with the params of the stored blocks
     let codec_params = blocks.codec_params().clone();
-    let encoder = context.encoder(&codec_params, &dtype);
+    let filters_input_layout =
+        FiltersLayoutOwned::get(filters_input_layout, &dtype, own_spec.block_shape());
+    let decoder = context.decoder(&codec_params, &filters_input_layout);
+    let encoder = context.encoder(&codec_params, &filters_input_layout);
     let compressed_bound = encoder.encode_bound(block_len);
     let mut compressed_buf = context.allocate_buf(compressed_bound, dtype.alignment());
     let mut block_buf = context.allocate_buf(block_len, dtype.alignment());
@@ -85,7 +92,7 @@ unsafe fn write_data_impl<'a, D: Dimension>(
     // is seeded with the source block shape and scaled to the read size, so that (hopefully)
     // neither a source block nor one of ours is decoded more than once. Without a source spec,
     // we seeds it with our own (one) block shape.
-    let spec = spec.unwrap_or(own_spec);
+    let spec = data_spec.unwrap_or(own_spec);
     let src_block_shape = spec.block_shape();
     debug_assert_eq!(src_block_shape.len(), ndim);
     let mut chunk_shape_in_blocks = D::vec(ndim, |dim| {
@@ -102,7 +109,7 @@ unsafe fn write_data_impl<'a, D: Dimension>(
         touched_blocks_shape.as_ref(),
         (min_chunk, max_chunk),
         spec.read_shape_scale_weight(),
-        spec.read_shape_scale_order().iter().map(|&i| i as usize),
+        spec.read_shape_scale_order().iter(),
     );
     let max_chunk_shape = D::vec(ndim, |dim| {
         (chunk_shape_in_blocks[dim] * block_shape[dim]) as usize
@@ -178,10 +185,10 @@ unsafe fn write_data_impl<'a, D: Dimension>(
             let block_in_chunk = &mut chunk[chunk_offset..];
             if !full && in_place {
                 let block = &mut block_in_chunk[..block_len];
-                blocks.read_block(block_global_id, block, context)?;
+                blocks.read_block(block_global_id, block, &decoder)?;
             } else if !full {
                 let block = &mut block_buf.as_mut_slice()[..block_len];
-                blocks.read_block(block_global_id, block, context)?;
+                blocks.read_block(block_global_id, block, &decoder)?;
                 unsafe {
                     copier.copy(
                         PtrNoalias::from_slice(block),

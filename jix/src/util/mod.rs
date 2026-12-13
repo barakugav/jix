@@ -30,6 +30,9 @@ pub(crate) use nd_iter_unordered_dyn::*;
 mod bitmap;
 pub(crate) use bitmap::*;
 
+mod permutation;
+pub use permutation::*;
+
 mod sealed {
     pub trait Sealed {}
 
@@ -43,6 +46,7 @@ pub(crate) use sealed::Sealed;
 
 use std::marker::PhantomData;
 use std::mem::MaybeUninit;
+use std::ops::{Deref, DerefMut};
 
 pub(crate) use crate::dimension::{DimArray, DimIdx, dim_arr, try_dim_arr};
 use crate::{DimVec, Dimension};
@@ -173,14 +177,13 @@ where
 pub(crate) fn strides_for_layout_order<Ix: Idx>(
     shape: &[Ix],
     itemsize: Ix,
-    layout_order: &[DimIdx],
+    layout_order: DimPermutation,
 ) -> DimArray<Ix> {
     let ndim = shape.len();
-    debug_assert_eq!(layout_order.len(), ndim);
+    debug_assert_eq!(layout_order.ndim(), ndim);
     let mut strides = dim_arr(ndim, |_| itemsize);
     let mut acc = itemsize;
-    for &d in layout_order.iter().rev() {
-        let d = d as usize;
+    for d in layout_order.iter().rev() {
         strides[d] = acc;
         acc *= shape[d];
     }
@@ -569,7 +572,7 @@ where
 
 /// A `T` stored with alignment 1, so it can be read in place at any byte offset.
 #[repr(C, packed)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Unaligned<T>(T);
 impl<T: Copy> Unaligned<T> {
     #[inline(always)]
@@ -579,6 +582,45 @@ impl<T: Copy> Unaligned<T> {
     #[inline(always)]
     pub(crate) fn get(self) -> T {
         self.0
+    }
+}
+
+/// A `T` whose clone copies its bytes instead of calling `T::clone`, for a type whose clone is a
+/// copy that the compiler does not see as one.
+pub(crate) struct UnsafeCopy<T>(T);
+impl<T> UnsafeCopy<T> {
+    /// # Safety
+    ///
+    /// For every value of `T`, a copy of its bytes must be a valid clone of it, and dropping both
+    /// must be sound.
+    #[inline]
+    pub(crate) unsafe fn new(value: T) -> Self {
+        Self(value)
+    }
+}
+impl<T> Deref for UnsafeCopy<T> {
+    type Target = T;
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl<T> DerefMut for UnsafeCopy<T> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+impl<T> Clone for UnsafeCopy<T> {
+    #[inline]
+    fn clone(&self) -> Self {
+        // SAFETY: a copy of the bytes is a clone, see `new`
+        Self(unsafe { std::ptr::read(&self.0) })
+    }
+}
+impl<T: std::fmt::Debug> std::fmt::Debug for UnsafeCopy<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&**self, f)
     }
 }
 

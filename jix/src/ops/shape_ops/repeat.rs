@@ -78,7 +78,7 @@ impl<S: StorageBase> Repeat<S> {
             block_shape_fixed_dims,
             inner_spec.element_cost(),
             inner_spec.read_shape_scale_weight().to_dim_vec::<DimDyn>(),
-            inner_spec.read_layout_order().to_dim_vec::<DimDyn>(),
+            inner_spec.read_layout_order(),
             codec_params,
         );
         spec.flags = spec
@@ -143,7 +143,7 @@ impl<S: StorageBase> StorageBase for Repeat<S> {
         let inner = self.array.read_data_pull(&inner_index, context)?;
         let (inner_buf, inner_strides) = inner.data();
 
-        let out = out.materialize(context, out_shape, dtype, &self.spec.read_layout_order);
+        let out = out.materialize(context, out_shape, dtype, self.spec.read_layout_order);
         let (out_buf, out_strides) = out.data_mut();
         let copier = NdCopier::new(dtype);
 

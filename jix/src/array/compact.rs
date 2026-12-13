@@ -1,5 +1,5 @@
 use super::Array;
-use crate::codec::CodecParams;
+use crate::codec::{CodecParams, compute_filters_input_layout};
 use crate::dtype::Dtype;
 use crate::error::{Result, check_region_size};
 use crate::storage::compact::{BlockTableBuilder, OwnedBlockTableBuilder};
@@ -28,7 +28,10 @@ impl<S: StorageBase> Array<S> {
     /// preserve the user's choices and match the new layout. It is not perfect: to set parameters
     /// explicitly, use [`compact_with`](Array::compact_with). The codec settings (codec, level and
     /// filters) are also inherited: from the source if it is compact, else from the first compact
-    /// array the lazy view reads, else the defaults. The read size is kept as well.
+    /// array the lazy view reads, else the defaults. An op that changes the dims (e.g. a reduction,
+    /// `reshape`, `permute_dims`) resets the filters to the default configuration, when one of the
+    /// filters operate on a specific dimension (e.g. [`Filter::Delta`](crate::storage::Filter::Delta)).
+    /// The read size is kept as well.
     ///
     /// To materialize a lazy chain straight into a file without holding the whole result
     /// (compressed or decompressed) in memory, see [`write_to_file`](Array::write_to_file) and its
@@ -60,9 +63,9 @@ impl<S: StorageBase> Array<S> {
     /// Compress the data of this array into a new `Array<Compact>` with explicit [`CompactParams`].
     ///
     /// Like [`compact`](Array::compact). Fields not set in `params` are inherited from the source
-    /// storage, except that setting any of the codec, level or filters resets the other two to
-    /// their defaults. The [read size](Array::read_params) of `self` sets how much of it is read at
-    /// a time.
+    /// storage, except that setting any of the codec, level, filters or byte plane split resets the
+    /// others to their defaults. The [read size](Array::read_params) of `self` sets how much of it
+    /// is read at a time.
     ///
     /// # Errors
     ///
@@ -205,7 +208,10 @@ fn compact_into_builder_dyn<B: BlockTableBuilder, D: Dimension>(
     let block_grid_lstrides = default_logical_strides(&block_grid_shape);
 
     let codec_params = params.codec_params.clone().unwrap_or_default();
-    let encoder = context.encoder(&codec_params, dtype);
+    let filters_input_layout =
+        compute_filters_input_layout(&codec_params.filters, dtype, block_shape.as_ref())?;
+    let filters_input_layout = filters_input_layout.layouts();
+    let encoder = context.encoder(&codec_params, &filters_input_layout);
 
     let itemsize = dtype.itemsize() as usize;
     let alignment = dtype.alignment();
@@ -229,7 +235,7 @@ fn compact_into_builder_dyn<B: BlockTableBuilder, D: Dimension>(
         block_grid_shape.as_ref(),
         (min_chunk, max_chunk),
         spec.read_shape_scale_weight(),
-        spec.read_shape_scale_order().iter().map(|&i| i as usize),
+        spec.read_shape_scale_order().iter(),
     );
 
     // A chunk spans `chunk_shape_in_blocks` target blocks per dimension (element units). We read
@@ -546,7 +552,7 @@ mod tests {
         );
         // `to_plain` lays the buffer out in the hinted order (F here); `PlainBase::new` then
         // re-derives the hint from those strides, and the layout survives into the new leaf.
-        assert_eq!(plain.storage().spec().read_layout_order(), &[1, 0]);
+        assert_eq!(plain.storage().spec().read_layout_order().to_vec(), &[1, 0]);
     }
 
     #[test]

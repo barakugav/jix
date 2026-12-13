@@ -192,20 +192,20 @@ impl<S: StorageBase> Array<S> {
         let mut array = {
             let spec = self.storage.spec();
             let layout_order = spec.read_layout_order();
-            if layout_order
-                .iter()
-                .enumerate()
-                .all(|(i, &dim)| i == dim as usize)
-            {
+            if layout_order.is_identity() {
                 // C-order hint
                 ndarray::Array::uninit(out_shape)
             } else {
                 // Custom layout hint
                 let mut alloc_shape = D::zeros(ndim);
                 let mut inv_order = D::zeros(ndim);
-                for dim in 0..ndim {
-                    alloc_shape[dim] = out_shape[layout_order[dim] as usize];
-                    inv_order[layout_order[dim] as usize] = dim;
+                for (dim, (order_dim, inv_dim)) in layout_order
+                    .iter()
+                    .zip(layout_order.inverse().iter())
+                    .enumerate()
+                {
+                    alloc_shape[dim] = out_shape[order_dim];
+                    inv_order[dim] = inv_dim;
                 }
                 ndarray::Array::uninit(alloc_shape).permuted_axes(inv_order)
             }
@@ -699,9 +699,9 @@ impl<S: StorageBase> Array<S> {
         // Lay the buffer out in the order the storage hints
         let mut strides = dim_arr(shape.len(), |_| 0);
         let mut nbytes = itemsize;
-        for &dim in self.storage.spec().read_layout_order().iter().rev() {
-            strides[dim as usize] = nbytes;
-            nbytes *= shape_usize[dim as usize].max(1);
+        for dim in self.storage.spec().read_layout_order().iter().rev() {
+            strides[dim] = nbytes;
+            nbytes *= shape_usize[dim].max(1);
         }
         let nbytes = if is_empty { 0 } else { nbytes };
         let mut allocation =

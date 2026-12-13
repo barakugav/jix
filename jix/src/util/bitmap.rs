@@ -80,6 +80,20 @@ impl DimBitmap {
         self.len += 1;
         self.set(pos, value);
     }
+
+    /// The number of set flags.
+    pub(crate) fn count_ones(&self) -> usize {
+        self.bits.count_ones() as usize
+    }
+
+    /// The highest dimension whose flag is set, `None` if none is.
+    pub(crate) fn highest(&self) -> Option<usize> {
+        if self.bits == 0 {
+            None
+        } else {
+            Some(7 - self.bits.leading_zeros() as usize)
+        }
+    }
 }
 
 impl FromIterator<bool> for DimBitmap {

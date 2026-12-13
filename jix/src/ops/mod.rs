@@ -69,11 +69,9 @@
 //! element type and recover compile-time tracking:
 //!
 //! ```no_run
-//! use std::path::Path;
-//!
 //! use jix::Array;
 //!
-//! let src = Array::read_from_file(Path::new("data.jix"))?;
+//! let src = Array::read_from_file("data.jix")?;
 //! // src is Array<Compact<TypeDyn>> - element-wise ops not yet available
 //!
 //! // validates the dtype at runtime
@@ -144,10 +142,10 @@ pub(crate) mod prelude {
     };
     pub(crate) use crate::util::iter::NdIter;
     pub(crate) use crate::util::{
-        ArrayExt, DimArray, DimIdx, IterExt, NdCopier, NdIterUnordered, PtrExt, PtrMutExt,
-        PtrMutNoalias, PtrNoalias, REQUIRE_ALIGNED, ScaleWeight, SliceExt, array_from_fn_inline,
-        calc_block_end, default_logical_strides, default_strides, default_strides_from_iter,
-        dim_arr, try_dim_arr,
+        ArrayExt, DimArray, DimIdx, DimPermutation, IterExt, NdCopier, NdIterUnordered, PtrExt,
+        PtrMutExt, PtrMutNoalias, PtrNoalias, REQUIRE_ALIGNED, ScaleWeight, SliceExt,
+        array_from_fn_inline, calc_block_end, default_logical_strides, default_strides,
+        default_strides_from_iter, dim_arr, try_dim_arr,
     };
     pub(crate) use crate::{
         Array, DimDyn, DimVec, Dimension, ElementType, NDIM_MAX, Storage, StorageBase, TypeDyn,

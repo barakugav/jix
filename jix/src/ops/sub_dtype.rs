@@ -171,32 +171,16 @@ impl<S: StorageBase> Array<S> {
     /// Returns a view of one named field of a struct dtype. See [`SubDtype`] for details and
     /// examples.
     ///
-    /// If the field dtype is not statically known, use
-    /// [`dtype_sub_field_dyn()`](Self::dtype_sub_field_dyn) instead.
-    ///
     /// # Panics
     ///
     /// Panics if the array dtype is not a struct dtype, has an inner shape or has no field with the
-    /// given name, or if the field dtype is zero-sized or not `T`.
+    /// given name, or if the field dtype is zero-sized or not `T` (in case `T` is not
+    /// [`TypeDyn`](crate::TypeDyn)).
     #[track_caller]
     pub fn dtype_sub_field<T>(self, sub_field: &str) -> Array<SubDtype<S, T>>
     where
         T: Dtyped,
     {
-        SubDtype::new_array(self, sub_field).unwrap()
-    }
-
-    /// Returns a view of one named field of a struct dtype, for dynamically-typed fields. See
-    /// [`SubDtype`] for details and examples.
-    ///
-    /// If the field type is statically known, prefer [`dtype_sub_field()`](Self::dtype_sub_field).
-    ///
-    /// # Panics
-    ///
-    /// Panics if the array dtype is not a struct dtype, has an inner shape or has no field with the
-    /// given name, or if the field dtype is zero-sized.
-    #[track_caller]
-    pub fn dtype_sub_field_dyn(self, sub_field: &str) -> Array<SubDtype<S, TypeDyn>> {
         SubDtype::new_array(self, sub_field).unwrap()
     }
 }

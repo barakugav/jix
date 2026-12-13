@@ -104,13 +104,18 @@ where
             .enumerate()
             .filter_map(|(d, &w)| (!is_removed[d]).then_some(w))
             .collect();
-        let read_layout_order = inner_spec
-            .read_layout_order()
-            .iter()
-            .filter(|&&d| !is_removed[d as usize])
-            .map(|&d| out_dim(d as usize))
-            .collect();
-        let codec_params = inner_spec.codec_params().cloned();
+        let read_layout_order = DimPermutation::try_from_iter(
+            inner_spec
+                .read_layout_order()
+                .iter()
+                .filter(|&d| !is_removed[d])
+                .map(|d| out_dim(d) as usize),
+        )
+        .unwrap();
+        let mut codec_params = inner_spec.codec_params().cloned();
+        if let Some(params) = &mut codec_params {
+            params.update_filters_on_shape_op();
+        }
         let mut spec = ArraySpecDynamic::new(
             block_shape,
             block_shape_fixed_dims,

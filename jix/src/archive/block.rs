@@ -4,7 +4,7 @@ use std::num::NonZero;
 
 use crate::archive::common::{ArchiveReader, ArchiveWriter, Section, map_read_error};
 use crate::archive::schema;
-use crate::codec::{Codec, CodecParams, Filter, MAX_FILTERS};
+use crate::codec::{Codec, CodecParams, Filter, MAX_FILTERS, filters2unsafecopy};
 use crate::dtype::{DTYPE_NESTING_MAX, Dtype};
 use crate::error::{Error, Result, bail, ensure, error};
 use crate::storage::ArchiveValidation;
@@ -13,7 +13,9 @@ use crate::storage::compact::{
     Owned,
 };
 use crate::util::arrayvec::ArrayVec;
-use crate::util::{SendSync, cast_slice, cast_slice_mut, value_as_bytes, value_from_io};
+use crate::util::{
+    DimPermutation, SendSync, cast_slice, cast_slice_mut, value_as_bytes, value_from_io,
+};
 
 /// Extension of [`BlockTableStorage`] that can populate its `Data<T>` arrays from an archive.
 ///
@@ -136,6 +138,7 @@ where
                 kind: Some(match codec_params.codec {
                     Codec::Zstd => schema::codec::Kind::Zstd(schema::ZstdCodec {
                         level: codec_params.level as i32,
+                        split_byte_planes: codec_params.split_byte_planes,
                     }),
                 }),
             }),
@@ -146,6 +149,16 @@ where
                     kind: Some(match f {
                         Filter::ByteShuffle => schema::filter::Kind::ByteShuffle(()),
                         Filter::BitShuffle => schema::filter::Kind::BitShuffle(()),
+                        Filter::Delta { dim } => schema::filter::Kind::Delta(schema::DeltaFilter {
+                            dim: *dim as u32,
+                            kind: schema::delta_filter::Kind::Unsigned as i32,
+                        }),
+                        Filter::DimPermute { dims } => {
+                            schema::filter::Kind::Rearrange(schema::RearrangeFilter {
+                                permute: dims.iter().map(|d| d as u32).collect(),
+                                ..Default::default()
+                            })
+                        }
                     }),
                 })
                 .collect(),
@@ -273,9 +286,10 @@ where
             .codec
             .and_then(|c| c.kind)
             .ok_or_else(|| error!(InvalidArchive, "unknown or missing codec in header"))?;
-        let (codec, level) = match codec {
+        let (codec, level, split_byte_planes) = match codec {
             schema::codec::Kind::Zstd(zstd) => {
-                (Codec::Zstd, NonZero::new(zstd.level).map(NonZero::get))
+                let level = NonZero::new(zstd.level).map(NonZero::get);
+                (Codec::Zstd, level, zstd.split_byte_planes)
             }
         };
         let level = level
@@ -294,14 +308,46 @@ where
             .filters
             .iter()
             .map(|f| {
-                Ok(match f.kind {
+                Ok(Some(match &f.kind {
                     Some(schema::filter::Kind::ByteShuffle(())) => Filter::ByteShuffle,
                     Some(schema::filter::Kind::BitShuffle(())) => Filter::BitShuffle,
+                    Some(schema::filter::Kind::Delta(f)) => {
+                        ensure!(
+                            f.kind() == schema::delta_filter::Kind::Unsigned,
+                            InvalidArchive,
+                            "unsupported delta filter kind"
+                        );
+                        Filter::Delta {
+                            dim: u8::try_from(f.dim).map_err(|_| {
+                                error!(InvalidArchive, "delta filter dim {} is too large", f.dim)
+                            })?,
+                        }
+                    }
+                    Some(schema::filter::Kind::Rearrange(f)) => {
+                        ensure!(
+                            f.split_counts.is_empty()
+                                && f.split_sizes.is_empty()
+                                && f.merge_counts.is_empty(),
+                            InvalidArchive,
+                            "only a permute is supported of the rearrange filters"
+                        );
+                        if f.permute.is_empty() {
+                            return Ok(None); // An empty permute leaves the block as is
+                        }
+                        let dims =
+                            DimPermutation::try_from_iter(f.permute.iter().map(|&d| d as usize));
+                        Filter::DimPermute {
+                            dims: dims.ok_or_else(|| {
+                                error!(InvalidArchive, "invalid permute filter {:?}", f.permute)
+                            })?,
+                        }
+                    }
                     None => {
                         bail!(InvalidArchive, "unknown filter in header");
                     }
-                })
+                }))
             })
+            .filter_map(Result::transpose)
             .collect::<Result<ArrayVec<_, MAX_FILTERS>>>()?;
 
         // Read body data sections
@@ -380,7 +426,8 @@ where
         let codec_params = CodecParams {
             level: level.unwrap_or(CodecParams::default_level(&codec)),
             codec,
-            filters,
+            filters: filters2unsafecopy(filters),
+            split_byte_planes,
         };
 
         Self::new(
@@ -496,7 +543,7 @@ mod tests {
     use crate::codec::CodecParams;
     use crate::dtype::Dtyped;
     use crate::storage::ArchiveValidation;
-    use crate::storage::compact::tests::build_from_items;
+    use crate::storage::compact::tests::{build_from_items, filters_layout_1d};
     use crate::storage::compact::{BlockSize, BlockTable, Owned};
     use crate::util::cast_slice;
 
@@ -522,10 +569,12 @@ mod tests {
         let itemsize = table.dtype().itemsize() as usize;
         let mut buf = vec![0u8; table.nitems as usize * itemsize];
         let block_bytes = table.block_size as usize * itemsize;
+        let context = Context::default();
+        let filters_input_layout = filters_layout_1d(table);
+        let filters_input_layout = filters_input_layout.layouts();
+        let decoder = table.decoder(&context, &filters_input_layout);
         for (i, block) in buf.chunks_mut(block_bytes).enumerate() {
-            table
-                .read_block(i as u64, block, &Context::default())
-                .unwrap();
+            table.read_block(i as u64, block, &decoder).unwrap();
         }
         buf
     }

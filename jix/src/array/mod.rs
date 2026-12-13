@@ -130,7 +130,7 @@ mod write;
 /// assert_eq!(result.shape(), &[2]);
 /// assert_eq!(result.dtype(), &i16::DTYPE);
 /// let tmp_dir = tempfile::tempdir()?;
-/// result.write_to_file(&tmp_dir.path().join("result.jix"))?;
+/// result.write_to_file(tmp_dir.path().join("result.jix"))?;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 ///
@@ -369,8 +369,8 @@ impl<S: StorageBase> Array<S> {
     pub fn from_storage(storage: S) -> Self {
         #[cfg(debug_assertions)]
         {
+            use crate::NDIM_MAX;
             use crate::util::IterExt;
-            use crate::{DimIdx, NDIM_MAX};
 
             let shape = storage.shape();
             let ndim = shape.len();
@@ -389,14 +389,8 @@ impl<S: StorageBase> Array<S> {
             debug_assert_eq!(spec.block_shape_fixed_dims().len(), ndim);
             let read_size = spec.read_params().read_size;
             debug_assert!(0 < read_size.min && read_size.min <= read_size.max);
-            debug_assert!(
-                spec.read_shape_scale_order().len() == ndim
-                    && (0..ndim).all(|d| spec.read_shape_scale_order().contains(&(d as DimIdx)))
-            );
-            debug_assert!(
-                spec.read_layout_order().len() == ndim
-                    && (0..ndim).all(|d| spec.read_layout_order().contains(&(d as DimIdx)))
-            );
+            debug_assert_eq!(spec.read_shape_scale_order().ndim(), ndim);
+            debug_assert_eq!(spec.read_layout_order().ndim(), ndim);
             debug_assert!(spec.element_cost().is_finite() && spec.element_cost() >= 0.0);
         }
 

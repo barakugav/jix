@@ -120,7 +120,7 @@ impl<S: StorageBase> StorageBase for Flip<S> {
         let inner_index = unsafe { Index::new_unchecked(&inner_start, index.size()) };
         let tmp = self.array.read_data_pull(&inner_index, context)?;
         let (tmp_buf, src_strides) = tmp.data();
-        let out = out.materialize(context, out_shape, dtype, &self.spec.read_layout_order);
+        let out = out.materialize(context, out_shape, dtype, self.spec.read_layout_order);
         debug_assert!(!out_shape.contains(&0));
         let (out_buf, out_strides) = out.data_mut();
 

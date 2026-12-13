@@ -199,13 +199,18 @@ impl<S: StorageBase, K> ReductionOp<S, K> {
                 .enumerate()
                 .filter_map(|(d, &w)| (!is_reduced[d]).then_some(w))
                 .collect();
-            let read_layout_order = inner_spec
-                .read_layout_order()
-                .iter()
-                .filter(|&&d| !is_reduced[d as usize])
-                .map(|&d| dim_orig2new(d as usize))
-                .collect();
-            let codec_params = inner_spec.codec_params().cloned();
+            let read_layout_order = DimPermutation::try_from_iter(
+                inner_spec
+                    .read_layout_order()
+                    .iter()
+                    .filter(|&d| !is_reduced[d])
+                    .map(|d| dim_orig2new(d) as usize),
+            )
+            .unwrap();
+            let mut codec_params = inner_spec.codec_params().cloned();
+            if let Some(params) = &mut codec_params {
+                params.update_filters_on_shape_op();
+            }
             let mut spec = ArraySpecDynamic::new(
                 dim_new2orig
                     .iter()
@@ -293,7 +298,7 @@ where
                 index,
                 context,
                 out,
-                &self.spec.read_layout_order,
+                self.spec.read_layout_order,
             )
         })
     }
@@ -333,7 +338,7 @@ fn read_data_dispatch(
     index: &Index<'_>,
     context: &Context,
     out: OutBuf<'_, '_>,
-    read_layout_order: &[DimIdx],
+    read_layout_order: DimPermutation,
 ) -> Result<()> {
     let read_data_fn = match is_reduced.len() {
         1 => read_data_impl::<Dim<1>>,
@@ -376,7 +381,7 @@ fn read_data_impl<InnerD>(
     index: &Index<'_>,
     context: &Context,
     out: OutBuf<'_, '_>,
-    read_layout_order: &[DimIdx],
+    read_layout_order: DimPermutation,
 ) -> Result<()>
 where
     InnerD: Dimension,

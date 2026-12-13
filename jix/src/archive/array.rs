@@ -48,7 +48,8 @@ impl Array<Compact<TypeDyn>> {
     /// assert_eq!(array.shape(), &[2, 2]);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn read_from_file(path: &Path) -> Result<Self> {
+    pub fn read_from_file(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
         let len = path.metadata().map_err(Error::io)?.len();
         Self::read_from_file_with(path, 0, len, ArchiveValidation::default())
     }
@@ -275,16 +276,16 @@ impl<S: StorageBase> Array<S> {
     ///
     /// // Write to a new file: blocks are decompressed, modified by ops, and re-compressed one at
     /// // a time. The full array is never held in memory, not even in its compressed form.
-    /// view.write_to_file(&tmp_dir.path().join("modified.jix"))?;
+    /// view.write_to_file(tmp_dir.path().join("modified.jix"))?;
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn write_to_file(&self, path: &Path) -> Result<()> {
-        let path = std::path::absolute(path).map_err(Error::io)?;
-        let writer = BufWriter::new(std::fs::File::create_new(&path).map_err(Error::io)?);
+    pub fn write_to_file(&self, path: impl AsRef<Path>) -> Result<()> {
+        let path = path.as_ref();
+        let writer = BufWriter::new(std::fs::File::create_new(path).map_err(Error::io)?);
         let result = self.write_to(writer, CompactParams::default());
         if result.is_err() {
             // Don't leave a partial archive behind
-            let revert_result = std::fs::remove_file(&path);
+            let revert_result = std::fs::remove_file(path);
             if let Err(err) = revert_result {
                 eprintln!("Error cleaning up partial archive: {err}");
             }
@@ -674,11 +675,11 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)] // zstd
-    fn read_keeps_the_file_level() {
+    fn read_keeps_the_file_codec_params() {
         let src = ndarray::Array1::from_shape_fn(4096, |i| (i * i % 251) as u32);
-        let compact = |level: i32| {
-            let params = CompactParams::new().block_shape(&[1024]).unwrap();
-            Array::compact_ndarray_with(&src, params.level(level).unwrap()).unwrap()
+        let compact = |params: CompactParams| {
+            let params = params.block_shape(&[1024]).unwrap();
+            Array::compact_ndarray_with(&src, params).unwrap()
         };
         let blocks = |a: &CompactArray<u32>| {
             let blocks = &a.storage().0.blocks;
@@ -693,18 +694,23 @@ mod tests {
             let b = Array::read_from(bytes, None, ArchiveValidation::Strict).unwrap();
             b.into_typed::<u32>().unwrap()
         }
-        let a = compact(19);
-        // The levels compress differently, so the blocks show which one was used
-        assert_ne!(blocks(&a), blocks(&compact(3)));
+        for params in [
+            CompactParams::new().level(19).unwrap(),
+            CompactParams::new().split_byte_planes(true),
+        ] {
+            let a = compact(params);
+            // Each changes how the blocks compress, so the blocks show which params were used
+            assert_ne!(blocks(&a), blocks(&compact(CompactParams::new())));
 
-        // Both from a compact array and from a lazy view over it
-        let mut b = write_read(&a);
-        assert_eq!(blocks(&write_read(&(a.clone() + 0u32))), blocks(&a));
+            // Both from a compact array and from a lazy view over it
+            let mut b = write_read(&a);
+            assert_eq!(blocks(&write_read(&(a.clone() + 0u32))), blocks(&a));
 
-        // Compactions and mutations use the level too
-        assert_eq!(blocks(&b.compact().unwrap()), blocks(&a));
-        b.assign_ndarray(&[0], &src).unwrap();
-        assert_eq!(blocks(&b), blocks(&a));
+            // Compactions and mutations use the params too
+            assert_eq!(blocks(&b.compact().unwrap()), blocks(&a));
+            b.assign_ndarray(&[0], &src).unwrap();
+            assert_eq!(blocks(&b), blocks(&a));
+        }
     }
 
     #[test]
@@ -713,13 +719,51 @@ mod tests {
         let set_level = |level| {
             move |_: &mut schema::ArrayHeader, b: &mut schema::BlockTableHeader| {
                 b.codec = Some(schema::Codec {
-                    kind: Some(schema::codec::Kind::Zstd(schema::ZstdCodec { level })),
+                    kind: Some(schema::codec::Kind::Zstd(schema::ZstdCodec {
+                        level,
+                        ..Default::default()
+                    })),
                 });
             }
         };
         assert!(read_edited(&a, set_level(-128)).is_ok());
         let err = read_edited(&a, set_level(128)).unwrap_err();
         assert_eq!(err.kind(), crate::error::ErrorKind::InvalidArchive);
+    }
+
+    #[test]
+    fn header_rearrange_other_than_a_permute_is_rejected() {
+        let a = Array::compact_ndarray(&ndarray::array![[0u8, 1], [2, 3]]).unwrap();
+        let set_rearrange = |rearrange: schema::RearrangeFilter| {
+            move |_: &mut schema::ArrayHeader, b: &mut schema::BlockTableHeader| {
+                b.filters = vec![schema::Filter {
+                    kind: Some(schema::filter::Kind::Rearrange(rearrange.clone())),
+                }];
+            }
+        };
+        let permute = schema::RearrangeFilter {
+            permute: vec![1, 0],
+            ..Default::default()
+        };
+        assert!(read_edited(&a, set_rearrange(permute.clone())).is_ok());
+
+        // An empty permute leaves the block as is, so it adds no filter
+        let read = read_edited(&a, set_rearrange(Default::default())).unwrap();
+        assert!(read.compression_filters().is_empty());
+        for rearrange in [
+            schema::RearrangeFilter {
+                split_counts: vec![2, 1],
+                split_sizes: vec![2, 1, 2],
+                ..permute.clone()
+            },
+            schema::RearrangeFilter {
+                merge_counts: vec![2],
+                ..permute
+            },
+        ] {
+            let err = read_edited(&a, set_rearrange(rearrange)).unwrap_err();
+            assert_eq!(err.kind(), crate::error::ErrorKind::InvalidArchive);
+        }
     }
 
     #[test]

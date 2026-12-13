@@ -970,8 +970,8 @@ mod tests {
                 panic!("expected two dependencies")
             };
             // `view()` wraps the storage anew, so tell the operands apart by their layout.
-            assert_eq!(dep_a.spec().read_layout_order(), &[0, 1]);
-            assert_eq!(dep_b.spec().read_layout_order(), &[1, 0]);
+            assert_eq!(dep_a.spec().read_layout_order().to_vec(), &[0, 1]);
+            assert_eq!(dep_b.spec().read_layout_order().to_vec(), &[1, 0]);
         };
         let gt = a.view().greater(b.view());
         let ge = a.view().greater_equal(b.view());
@@ -982,10 +982,10 @@ mod tests {
         // where the swapped `Less` alone would pick `b`'s F order.
         for spec in [gt.storage().spec(), ge.storage().spec()] {
             assert_eq!(spec.read_params(), a.storage().spec().read_params());
-            assert_eq!(spec.read_layout_order(), &[0, 1]);
+            assert_eq!(spec.read_layout_order().to_vec(), &[0, 1]);
         }
         let lt = b.view().less(a.view());
-        assert_eq!(lt.storage().spec().read_layout_order(), &[1, 0]);
+        assert_eq!(lt.storage().spec().read_layout_order().to_vec(), &[1, 0]);
     }
 
     #[test]

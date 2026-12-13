@@ -7,7 +7,7 @@ pub(crate) use construct::{BlockTableBuilder, OwnedBlockTableBuilder};
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use crate::codec::CodecParams;
+use crate::codec::{CodecParams, FiltersLayoutOwned};
 use crate::dtype::Dtype;
 use crate::error::Result;
 use crate::storage::cache_id::ArrayCacheId;
@@ -129,6 +129,12 @@ where
 
     pub(crate) spec: ArraySpecOwned,
     cache_id: ArrayCacheId,
+
+    /// The input layout of each filter of the blocks.
+    ///
+    /// If we have zero or one filters, we dont store this field, and use the base layout - the
+    /// array dtype and block_shape.
+    filters_input_layout: Option<Box<FiltersLayoutOwned>>,
 }
 
 impl<S, ET> CompactBase<S, ET>
@@ -613,7 +619,7 @@ pub(crate) mod tests {
     use crate::{Array, StorageBase};
 
     // re-export
-    pub(crate) use super::construct::tests::build_from_items;
+    pub(crate) use super::construct::tests::{build_from_items, filters_layout_1d};
 
     #[test]
     fn methods_describe_blocks_and_codec() {

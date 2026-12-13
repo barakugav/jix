@@ -66,7 +66,7 @@
 //! // full result in memory - blocks are decompressed, transformed, re-compressed
 //! // and written one at a time.
 //! let tmp_dir = tempfile::tempdir()?;
-//! result.write_to_file(&tmp_dir.path().join("result.jix"))?;
+//! result.write_to_file(tmp_dir.path().join("result.jix"))?;
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
@@ -258,11 +258,9 @@
 //!   against the file header at runtime) and unlock element-wise operations:
 //!
 //! ```no_run
-//! use std::path::Path;
-//!
 //! use jix::Array;
 //!
-//! let src = Array::read_from_file(Path::new("data.jix"))?;
+//! let src = Array::read_from_file("data.jix")?;
 //! // src: Array<Compact<TypeDyn>> - element type unknown at compile time
 //! // src: Array<S::ElementType = TypeDyn>
 //!
@@ -398,7 +396,7 @@
 //! let processed = src.into_typed::<f32>()?.exp().map(|x| x + 1.0f32);
 //!
 //! // Streaming write: blocks are decompressed, transformed, and re-compressed one at a time.
-//! processed.write_to_file(&tmp_dir.path().join("modified.jix"))?;
+//! processed.write_to_file(tmp_dir.path().join("modified.jix"))?;
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!

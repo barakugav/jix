@@ -1,6 +1,6 @@
 use std::marker::PhantomData;
 
-use crate::codec::CodecParams;
+use crate::codec::{CodecParams, compute_filters_input_layout};
 use crate::dtype::Dtype;
 use crate::element_type::check_element_type;
 use crate::error::{Result, ensure};
@@ -235,6 +235,10 @@ where
                 .product::<u64>(),
             blocks.nblocks()
         );
+        let filters = &blocks.codec_params().filters;
+        let filters_input_layout =
+            compute_filters_input_layout(filters, blocks.dtype(), block_shape)?;
+        let filters_input_layout = (filters.len() > 1).then(|| Box::new(filters_input_layout));
         let cache_id = ArrayCacheId::new();
         spec.dynamic_mut().add_cache_id(cache_id);
         Ok(Self {
@@ -243,6 +247,7 @@ where
             element_type: PhantomData,
             spec,
             cache_id,
+            filters_input_layout,
         })
     }
 
@@ -256,6 +261,7 @@ where
             shape: self.shape.clone(),
             element_type: PhantomData,
             spec: self.spec.clone(),
+            filters_input_layout: self.filters_input_layout.clone(),
         }
     }
 
@@ -274,6 +280,7 @@ where
             element_type: PhantomData,
             spec,
             cache_id,
+            filters_input_layout: self.filters_input_layout.clone(),
         })
     }
 
@@ -289,6 +296,7 @@ where
             shape: self.shape,
             element_type: PhantomData,
             spec: self.spec,
+            filters_input_layout: self.filters_input_layout,
         })
     }
 }
@@ -307,6 +315,7 @@ impl<ET> Clone for CompactView<'_, ET> {
             element_type: PhantomData,
             spec: base.spec.clone(),
             cache_id: base.cache_id,
+            filters_input_layout: base.filters_input_layout.clone(),
         })
     }
 }
@@ -314,7 +323,7 @@ impl<ET> Clone for CompactView<'_, ET> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::{BlockSize, BlockTable, BlockTableBuilder, OwnedBlockTableBuilder};
-    use crate::codec::CodecParams;
+    use crate::codec::{CodecParams, FiltersLayoutOwned, compute_filters_input_layout};
     use crate::dtype::Dtyped;
     use crate::storage::CompactParams;
     use crate::storage::compact::{BlockTableStorage, Owned};
@@ -327,8 +336,19 @@ pub(crate) mod tests {
     {
         let block_bytes = table.block_size as usize * table.dtype().itemsize() as usize;
         let mut buf = vec![0u8; block_bytes];
-        table.read_block(idx as u64, &mut buf, context).unwrap();
+        let filters_input_layout = filters_layout_1d(table);
+        let filters_input_layout = filters_input_layout.layouts();
+        let decoder = table.decoder(context, &filters_input_layout);
+        table.read_block(idx as u64, &mut buf, &decoder).unwrap();
         buf
+    }
+
+    /// The input layout of the filters of `table`, whose blocks are 1D.
+    pub(crate) fn filters_layout_1d<S: BlockTableStorage>(
+        table: &BlockTable<S>,
+    ) -> FiltersLayoutOwned {
+        let filters = &table.codec_params().filters;
+        compute_filters_input_layout(filters, table.dtype(), &[table.block_size]).unwrap()
     }
 
     pub(crate) fn build_from_items<T: Dtyped>(
@@ -344,7 +364,12 @@ pub(crate) mod tests {
         let mut builder = builder.unwrap();
         let context = Context::default();
         let dtype = T::DTYPE;
-        let encoder = context.encoder(codec_params, &dtype);
+        let filters = &codec_params.filters;
+        let block_shape = [block_size];
+        let filters_input_layout =
+            compute_filters_input_layout(filters, &dtype, &block_shape).unwrap();
+        let filters_input_layout = filters_input_layout.layouts();
+        let encoder = context.encoder(codec_params, &filters_input_layout);
         let mut buf = vec![0u8; encoder.encode_bound(block_bytes)];
         let data = unsafe { cast_slice::<T, u8>(items) };
         for (i, block) in data.chunks_exact(block_bytes).enumerate() {
@@ -405,7 +430,10 @@ pub(crate) mod tests {
         let mut buf =
             AlignedBytes::with_capacity_exact(T::DTYPE.alignment().as_usize(), block_bytes);
         unsafe { buf.set_len(block_bytes) };
-        storage.read_block(idx as u64, &mut buf, &context).unwrap();
+        let filters_input_layout = filters_layout_1d(storage);
+        let filters_input_layout = filters_input_layout.layouts();
+        let decoder = storage.decoder(&context, &filters_input_layout);
+        storage.read_block(idx as u64, &mut buf, &decoder).unwrap();
         unsafe { cast_slice::<u8, T>(&buf) }.to_vec()
     }
 

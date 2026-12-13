@@ -64,6 +64,7 @@ pub use params::{CompactParams, ReadParams, StorageReadParamsMut};
 
 pub use crate::archive::ArchiveValidation;
 pub use crate::codec::{Codec, Filter};
+pub use crate::util::DimPermutation;
 
 mod any;
 pub use any::*;
