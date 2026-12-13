@@ -31,7 +31,7 @@ mod bitmap;
 pub(crate) use bitmap::*;
 
 mod permutation;
-pub(crate) use permutation::*;
+pub use permutation::*;
 
 mod sealed {
     pub trait Sealed {}
@@ -572,7 +572,7 @@ where
 
 /// A `T` stored with alignment 1, so it can be read in place at any byte offset.
 #[repr(C, packed)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Unaligned<T>(T);
 impl<T: Copy> Unaligned<T> {
     #[inline(always)]

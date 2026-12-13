@@ -23,3 +23,4 @@
 - add Filter::Delta
 - consider removing the `params` arg, use kwrgs instead
 - support reading mmap-like from borrowed buf
+- add some fast paths for writes, such as scalars - avoid creating a jix array

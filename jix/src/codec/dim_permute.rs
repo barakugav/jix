@@ -1,7 +1,7 @@
 use crate::dimension::{DimArray, dim_arr};
 use crate::dtype::Dtype;
 use crate::storage::BlockSize;
-use crate::util::{NdCopier, PtrMutNoalias, PtrNoalias, default_strides_slice};
+use crate::util::{DimPermutation, NdCopier, PtrMutNoalias, PtrNoalias, default_strides_slice};
 
 /// Writes the C-order block of `shape` to `dst` with its dims reordered: dim `i` of `dst` is dim
 /// `dims[i]` of `src`.
@@ -10,7 +10,7 @@ pub(super) fn encode(
     dst: &mut [u8],
     dtype: &Dtype,
     shape: &[BlockSize],
-    dims: &[usize],
+    dims: DimPermutation,
 ) {
     assert_eq!(src.len(), dst.len());
     let (encoded_shape, src_strides, encoded_strides) = layout(dtype, shape, dims, src.len());
@@ -33,7 +33,7 @@ pub(super) fn decode(
     dst: &mut [u8],
     dtype: &Dtype,
     shape: &[BlockSize],
-    dims: &[usize],
+    dims: DimPermutation,
 ) {
     assert_eq!(src.len(), dst.len());
     let (encoded_shape, dst_strides, encoded_strides) = layout(dtype, shape, dims, src.len());
@@ -55,15 +55,15 @@ pub(super) fn decode(
 fn layout(
     dtype: &Dtype,
     shape: &[BlockSize],
-    dims: &[usize],
+    dims: DimPermutation,
     nbytes: usize,
 ) -> (DimArray<usize>, DimArray<usize>, DimArray<usize>) {
     let itemsize = dtype.itemsize() as usize;
     let shape = dim_arr(shape.len(), |d| shape[d] as usize);
     assert_eq!(nbytes, shape.iter().product::<usize>() * itemsize);
     let strides = default_strides_slice(&shape, itemsize);
-    let out_shape = dim_arr(dims.len(), |i| shape[dims[i]]);
-    let src_strides = dim_arr(dims.len(), |i| strides[dims[i]]);
+    let out_shape = dims.iter().map(|d| shape[d]).collect::<DimArray<_>>();
+    let src_strides = dims.iter().map(|d| strides[d]).collect();
     let out_strides = default_strides_slice(&out_shape, itemsize);
     (out_shape, src_strides, out_strides)
 }
@@ -81,14 +81,26 @@ mod tests {
             .flat_map(|x| x.to_le_bytes())
             .collect::<Vec<_>>();
         let mut encoded = vec![0u8; src.len()];
-        encode(&src, &mut encoded, &u16::DTYPE, &[2, 3], &[1, 0]);
+        encode(
+            &src,
+            &mut encoded,
+            &u16::DTYPE,
+            &[2, 3],
+            DimPermutation::from_slice(&[1, 0]).unwrap(),
+        );
         let got = encoded
             .chunks(2)
             .map(|b| u16::from_le_bytes([b[0], b[1]]))
             .collect::<Vec<_>>();
         assert_eq!(got, [1, 4, 2, 5, 3, 6]);
         let mut decoded = vec![0u8; src.len()];
-        decode(&encoded, &mut decoded, &u16::DTYPE, &[2, 3], &[1, 0]);
+        decode(
+            &encoded,
+            &mut decoded,
+            &u16::DTYPE,
+            &[2, 3],
+            DimPermutation::from_slice(&[1, 0]).unwrap(),
+        );
         assert_eq!(decoded, src);
     }
 
@@ -97,9 +109,21 @@ mod tests {
         let src = (0..60u32).flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>();
         for dims in [[0, 1, 2], [2, 1, 0], [1, 2, 0], [2, 0, 1]] {
             let mut encoded = vec![0u8; src.len()];
-            encode(&src, &mut encoded, &u32::DTYPE, &[3, 4, 5], &dims);
+            encode(
+                &src,
+                &mut encoded,
+                &u32::DTYPE,
+                &[3, 4, 5],
+                DimPermutation::from_slice(&dims).unwrap(),
+            );
             let mut decoded = vec![0u8; src.len()];
-            decode(&encoded, &mut decoded, &u32::DTYPE, &[3, 4, 5], &dims);
+            decode(
+                &encoded,
+                &mut decoded,
+                &u32::DTYPE,
+                &[3, 4, 5],
+                DimPermutation::from_slice(&dims).unwrap(),
+            );
             assert_eq!(decoded, src, "dims {dims:?}");
         }
     }
@@ -112,7 +136,13 @@ mod tests {
             .unwrap();
         let src = nd.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>();
         let mut encoded = vec![0u8; src.len()];
-        encode(&src, &mut encoded, &u32::DTYPE, &[3, 4, 5], &[1, 2, 0]);
+        encode(
+            &src,
+            &mut encoded,
+            &u32::DTYPE,
+            &[3, 4, 5],
+            DimPermutation::from_slice(&[1, 2, 0]).unwrap(),
+        );
         let permuted = crate::Array::compact_ndarray(&nd)
             .unwrap()
             .permute_dims(&[1, 2, 0]);

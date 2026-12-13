@@ -13,7 +13,9 @@ use crate::storage::compact::{
     Owned,
 };
 use crate::util::arrayvec::ArrayVec;
-use crate::util::{SendSync, cast_slice, cast_slice_mut, value_as_bytes, value_from_io};
+use crate::util::{
+    DimPermutation, SendSync, cast_slice, cast_slice_mut, value_as_bytes, value_from_io,
+};
 
 /// Extension of [`BlockTableStorage`] that can populate its `Data<T>` arrays from an archive.
 ///
@@ -153,7 +155,7 @@ where
                         }),
                         Filter::DimPermute { dims } => {
                             schema::filter::Kind::Rearrange(schema::RearrangeFilter {
-                                permute: dims.iter().map(|&d| d as u32).collect(),
+                                permute: dims.iter().map(|d| d as u32).collect(),
                                 ..Default::default()
                             })
                         }
@@ -316,7 +318,9 @@ where
                             "unsupported delta filter kind"
                         );
                         Filter::Delta {
-                            dim: f.dim as usize,
+                            dim: u8::try_from(f.dim).map_err(|_| {
+                                error!(InvalidArchive, "delta filter dim {} is too large", f.dim)
+                            })?,
                         }
                     }
                     Some(schema::filter::Kind::Rearrange(f)) => {
@@ -330,8 +334,12 @@ where
                         if f.permute.is_empty() {
                             return Ok(None); // An empty permute leaves the block as is
                         }
+                        let dims =
+                            DimPermutation::try_from_iter(f.permute.iter().map(|&d| d as usize));
                         Filter::DimPermute {
-                            dims: f.permute.iter().map(|&d| d as usize).collect(),
+                            dims: dims.ok_or_else(|| {
+                                error!(InvalidArchive, "invalid permute filter {:?}", f.permute)
+                            })?,
                         }
                     }
                     None => {

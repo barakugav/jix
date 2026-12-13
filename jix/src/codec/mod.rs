@@ -158,7 +158,7 @@ impl<'a> Encoder<'a> {
                 Some(Filter::ByteShuffle) => (shape.len() + 1, itemsize as BlockSize),
                 Some(Filter::BitShuffle) => (1, 0),
                 Some(Filter::DimPermute { dims }) => {
-                    (shape.len(), dims.first().map_or(0, |&d| shape[d]))
+                    (shape.len(), dims.get(0).map_or(0, |d| shape[d]))
                 }
                 _ => (shape.len(), shape.first().copied().unwrap_or(0)),
             };
@@ -397,7 +397,14 @@ impl<'a> Decoder<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::util::DimPermutation;
     use crate::{dtype::Dtype, error::ErrorKind};
+
+    fn dim_permute(dims: &[usize]) -> Filter {
+        Filter::DimPermute {
+            dims: DimPermutation::from_slice(dims).unwrap(),
+        }
+    }
 
     #[test]
     fn level_out_of_i8_range_errors() {
@@ -443,7 +450,7 @@ mod tests {
     #[cfg_attr(miri, ignore)] // zstd
     fn split_byte_planes_splits_along_dim_0() {
         use crate::dtype::Dtyped;
-        use Filter::{BitShuffle, ByteShuffle, Delta, DimPermute};
+        use Filter::{BitShuffle, ByteShuffle, Delta};
 
         // Noisy low bytes and skewed high bytes, which code best with a table per plane
         let mut x = 0xe05431c3107381a9u64;
@@ -467,7 +474,7 @@ mod tests {
             (&[4096], vec![], false),
             (&[64, 64], vec![], true),
             (&[64, 64], vec![Delta { dim: 1 }], true),
-            (&[64, 64], vec![DimPermute { dims: vec![1, 0] }], true),
+            (&[64, 64], vec![dim_permute(&[1, 0])], true),
             (&[64, 64], vec![BitShuffle], false),
         ] {
             let encoded = [false, true].map(|split| {
@@ -535,7 +542,7 @@ mod tests {
         let nd = ndarray::Array2::from_shape_fn((50, 7), |(t, c)| (t * t) as f32 - c as f32);
         let filters = [
             Filter::Delta { dim: 0 },
-            Filter::DimPermute { dims: vec![1, 0] },
+            dim_permute(&[1, 0]),
             Filter::Delta { dim: 0 },
             Filter::ByteShuffle,
         ];
@@ -553,7 +560,7 @@ mod tests {
         let loaded = Array::read_from(buf, None, ArchiveValidation::Strict).unwrap();
         assert!(matches!(
             loaded.compression_filters(),
-            [Filter::Delta { dim: 0 }, Filter::DimPermute { dims }, ..] if dims == &[1, 0]
+            [Filter::Delta { dim: 0 }, Filter::DimPermute { dims }, ..] if dims.to_vec() == [1, 0]
         ));
         assert_eq!(
             loaded.into_typed::<f32>().unwrap().to_ndarray().unwrap(),
@@ -571,9 +578,7 @@ mod tests {
         let filters = [
             Filter::ByteShuffle,
             Filter::Delta { dim: 1 },
-            Filter::DimPermute {
-                dims: vec![0, 2, 1],
-            },
+            dim_permute(&[0, 2, 1]),
         ];
         let params = CompactParams::new()
             .block_shape(&[16, 4])
@@ -585,11 +590,11 @@ mod tests {
 
         // The block has 2 dims, but the filters after the byte shuffle get 3
         let params = CompactParams::new()
-            .filters(&[Filter::DimPermute { dims: vec![1, 0] }, Filter::ByteShuffle])
+            .filters(&[dim_permute(&[1, 0]), Filter::ByteShuffle])
             .unwrap();
         assert!(Array::compact_ndarray_with(&nd, params).is_ok());
         let params = CompactParams::new()
-            .filters(&[Filter::ByteShuffle, Filter::DimPermute { dims: vec![1, 0] }])
+            .filters(&[Filter::ByteShuffle, dim_permute(&[1, 0])])
             .unwrap();
         assert!(Array::compact_ndarray_with(&nd, params).is_err());
     }
@@ -601,8 +606,8 @@ mod tests {
 
         let nd = ndarray::Array2::<u16>::zeros((8, 8));
         for filters in [
-            vec![Filter::DimPermute { dims: vec![0] }],
-            vec![Filter::DimPermute { dims: vec![0, 0] }],
+            vec![dim_permute(&[0])],
+            vec![dim_permute(&[2, 1, 0])],
             vec![Filter::Delta { dim: 2 }],
         ] {
             let params = CompactParams::new().filters(&filters).unwrap();

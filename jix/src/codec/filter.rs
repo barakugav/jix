@@ -1,10 +1,11 @@
 use crate::codec::bit_shuffle::BitShuffleFilter;
 use crate::codec::byte_shuffle::ByteShuffleFilter;
 use crate::codec::{MAX_FILTERS, delta, dim_permute};
-use crate::dimension::{DimArray, NDIM_MAX, dim_arr};
+use crate::dimension::{DimArray, NDIM_MAX};
 use crate::dtype::{Dtype, Dtyped};
 use crate::error::{Result, ensure};
 use crate::storage::BlockSize;
+use crate::util::DimPermutation;
 use crate::util::arrayvec::ArrayVec;
 use crate::util::buf_pool::BufferPool;
 
@@ -47,14 +48,14 @@ pub enum Filter {
     /// The difference is taken on the raw bits, so it is lossless for any dtype, floats included.
     Delta {
         /// The block dim to take the differences along.
-        dim: usize,
+        dim: u8,
     },
     /// Reorders the dims of each block, as
     /// [`Array::permute_dims`](crate::Array::permute_dims) does for an array: dim `i` of the
     /// output is dim `dims[i]` of the block. The filters after it see the permuted block shape.
     DimPermute {
         /// The block dim that becomes each output dim, a permutation of `0..ndim`.
-        dims: Vec<usize>,
+        dims: DimPermutation,
     },
 }
 impl Filter {
@@ -70,9 +71,9 @@ impl Filter {
             Filter::ByteShuffle => ByteShuffleFilter.encode(src, dst, dtype, buf_pool),
             Filter::BitShuffle => BitShuffleFilter.encode(src, dst, dtype, buf_pool),
             Filter::Delta { dim } => {
-                delta::encode(src, dst, dtype.itemsize() as usize, shape, *dim)
+                delta::encode(src, dst, dtype.itemsize() as usize, shape, *dim as usize)
             }
-            Filter::DimPermute { dims } => dim_permute::encode(src, dst, dtype, shape, dims),
+            Filter::DimPermute { dims } => dim_permute::encode(src, dst, dtype, shape, *dims),
         }
     }
 
@@ -88,9 +89,9 @@ impl Filter {
             Filter::ByteShuffle => ByteShuffleFilter.decode(src, dst, dtype, buf_pool),
             Filter::BitShuffle => BitShuffleFilter.decode(src, dst, dtype, buf_pool),
             Filter::Delta { dim } => {
-                delta::decode(src, dst, dtype.itemsize() as usize, shape, *dim)
+                delta::decode(src, dst, dtype.itemsize() as usize, shape, *dim as usize)
             }
-            Filter::DimPermute { dims } => dim_permute::decode(src, dst, dtype, shape, dims),
+            Filter::DimPermute { dims } => dim_permute::decode(src, dst, dtype, shape, *dims),
         }
     }
 }
@@ -184,7 +185,7 @@ pub(crate) fn compute_filters_input_layout(
                 layout.dtype = u8::DTYPE;
             }
             Filter::Delta { dim } => ensure!(
-                *dim < shape.len(),
+                (*dim as usize) < shape.len(),
                 InvalidArgument,
                 "Delta dim {dim} is out of range for the {} block dims",
                 shape.len()
@@ -192,11 +193,11 @@ pub(crate) fn compute_filters_input_layout(
             Filter::DimPermute { dims } => {
                 let ndim = shape.len();
                 ensure!(
-                    dims.len() == ndim && (0..ndim).all(|d| dims.contains(&d)),
+                    dims.ndim() == ndim,
                     InvalidArgument,
                     "DimPermute dims {dims:?} are not a permutation of the {ndim} block dims"
                 );
-                layout.shape = dim_arr(ndim, |i| shape[dims[i]]);
+                layout.shape = dims.iter().map(|d| shape[d]).collect();
             }
         }
     }
@@ -256,6 +257,7 @@ pub(super) mod tests {
     fn layouts_follow_the_filters() {
         use crate::codec::filter::{Filter, compute_filters_input_layout};
         use crate::dtype::Dtype;
+        use crate::util::DimPermutation;
 
         let shapes = |filters: &[Filter], dtype: &Dtype, block_shape: &[u32]| {
             let stored = compute_filters_input_layout(filters, dtype, block_shape).unwrap();
@@ -266,7 +268,9 @@ pub(super) mod tests {
                 .collect::<Vec<_>>()
         };
         let filters = [
-            Filter::DimPermute { dims: vec![1, 0] },
+            Filter::DimPermute {
+                dims: DimPermutation::from_slice(&[1, 0]).unwrap(),
+            },
             Filter::ByteShuffle,
             Filter::Delta { dim: 2 },
             Filter::BitShuffle,

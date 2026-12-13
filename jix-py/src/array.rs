@@ -4,7 +4,8 @@ use std::sync::OnceLock;
 
 use jix_core::__private::ReadTiling;
 use jix_core::storage::{
-    Codec, CompactParams, CompactStorageMethods, Filter, StorageAnyMut, StorageRwLock, StridedBuf,
+    Codec, CompactParams, CompactStorageMethods, DimPermutation, Filter, StorageAnyMut,
+    StorageRwLock, StridedBuf,
 };
 use jix_core::{Array, ArrayAny, ArrayAnyMut, StorageBase, StorageMut, TypeDyn};
 use numpy::npyffi::npy_intp;
@@ -2217,7 +2218,15 @@ pub(crate) fn resolve_array_params(
                         dim: option("dim")?.extract(py)?,
                     },
                     "dim-permute" => Filter::DimPermute {
-                        dims: option("dims")?.extract(py)?,
+                        dims: {
+                            let dims: Vec<usize> = option("dims")?.extract(py)?;
+                            DimPermutation::from_slice(&dims).ok_or_else(|| {
+                                PyValueError::new_err(format!(
+                                    "Invalid dim permutation: {:?}",
+                                    dims
+                                ))
+                            })?
+                        },
                     },
                     _ => {
                         let msg = format!("Unsupported filter: {name}");
