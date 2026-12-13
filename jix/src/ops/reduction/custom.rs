@@ -91,6 +91,7 @@ impl<S: StorageBase, F> Reduce<S, F> {
 struct ReduceKernel<F>(F);
 impl<T, F> ReductionOpKernel<T> for ReduceKernel<F>
 where
+    T: Dtyped,
     F: Fn(T, T) -> T,
 {
     type Output = T;

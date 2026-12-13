@@ -235,7 +235,7 @@ pub(crate) mod traits {
         /// The output element type: `f64` for integer and `bool8` inputs, otherwise the input type.
         type Output;
         /// Accumulator state - the running sum.
-        type State;
+        type State: crate::dtype::Dtyped;
         /// Whether the sum this mean accumulates is exact.
         const IS_PRECISE_SUM: bool;
         /// Return the initial (empty) accumulator.
@@ -374,7 +374,7 @@ define_reduction_op!(
 );
 impl<T> ReductionOpKernel<T> for SumKernel
 where
-    T: crate::scalar::Sum,
+    T: crate::scalar::Sum<Output: Dtyped>,
 {
     type Output = <T as crate::scalar::Sum>::Output;
     type State = <T as crate::scalar::Sum>::Output;
@@ -470,7 +470,7 @@ define_reduction_op!(
 );
 impl<T> ReductionOpKernel<T> for ProductKernel
 where
-    T: crate::scalar::Product,
+    T: crate::scalar::Product<Output: Dtyped>,
 {
     type Output = <T as crate::scalar::Product>::Output;
     type State = <T as crate::scalar::Product>::Output;
