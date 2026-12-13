@@ -112,7 +112,10 @@ where
                 read_layout_order_insert_dont_care_dim(&mut read_layout_order, d);
             }
         }
-        let codec_params = orig_spec.codec_params().cloned();
+        let mut codec_params = orig_spec.codec_params().cloned();
+        if let Some(params) = &mut codec_params {
+            params.update_filters_on_shape_op();
+        }
         let mut spec = ArraySpecDynamic::new(
             block_shape,
             block_shape_fixed_dims,

@@ -118,6 +118,16 @@ impl CodecParams {
         self.split_byte_planes = split;
         self
     }
+
+    /// Updates the params a view inherits from an op that changes the dims (a reduction or a shape
+    /// op such as a reshape): the filters that name dims of the block, which would not fit the
+    /// view, are reset to the default filters.
+    pub(crate) fn update_filters_on_shape_op(&mut self) {
+        let names_dims = |f: &Filter| matches!(f, Filter::Delta { .. } | Filter::DimPermute { .. });
+        if self.filters.iter().any(names_dims) {
+            self.filters = Self::default().filters;
+        }
+    }
 }
 
 pub(crate) struct Encoder<'a> {

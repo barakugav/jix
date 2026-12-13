@@ -158,11 +158,13 @@ impl<S: StorageReadParamsMut> StorageReadParamsMut for Box<S> {
 ///   params are inherited from the source array. A compact source (not a lazy view) keeps its
 ///   block shape and codec. A lazy view (e.g. from `Add`, `Reshape`) takes the codec of the first
 ///   compact array it reads (the default codec if it reads none), and derives its block layout
-///   from its inputs by an approximate heuristic that tries to keep user-set params. Shape ops
-///   (e.g. `Reshape`, `PermuteDims`) are especially likely to change the block layout - consider
-///   passing explicit params to `compact_with` after them, or checking that the resulting block
-///   layout suits your access pattern. The new array also keeps the source's read size (see
-///   [`ReadParams::set_read_size`]).
+///   from its inputs by an approximate heuristic that tries to keep user-set params. The ops that
+///   change the dims (reductions, `Reshape`, `PermuteDims`, `InsertDim`, `RemoveDim`, `Stack`)
+///   reset filters that name dims ([`Filter::Delta`], [`Filter::DimPermute`]) to the default
+///   filters, keeping the rest of the codec. Shape ops (e.g. `Reshape`, `PermuteDims`) are
+///   especially likely to change the block layout - consider passing explicit params to
+///   `compact_with` after them, or checking that the resulting block layout suits your access
+///   pattern. The new array also keeps the source's read size (see [`ReadParams::set_read_size`]).
 ///
 /// # Recommended usage
 ///
@@ -723,7 +725,9 @@ pub(crate) struct ArraySpecDynamic {
     pub(crate) read_layout_order: DimArray<DimIdx>,
 
     /// The codec params of the first compact array reachable from this array, `None` if there is
-    /// none. [`Array::compact`](crate::Array::compact) inherits them.
+    /// none, with filters that name dims reset by the ops that change the dims, see
+    /// [`CodecParams::update_filters_on_shape_op`]. [`Array::compact`](crate::Array::compact)
+    /// inherits them.
     pub(crate) codec_params: Option<CodecParams>,
 
     /// The set of array IDs reachable more than once from this array, that are accessed with the
@@ -1594,6 +1598,58 @@ mod tests {
         assert!(matches!(c.compression_filters(), [Filter::BitShuffle]));
         let c = (-plain.view()).reshape(&[4, 4]).compact().unwrap();
         assert!(matches!(c.compression_filters(), [Filter::ByteShuffle]));
+    }
+
+    #[test]
+    fn views_of_other_dims_reset_the_filters_that_name_dims() {
+        use crate::ops::stack;
+        use crate::storage::Filter;
+
+        fn filters<S: StorageBase>(a: &Array<S>) -> String {
+            let params = a.storage().spec().codec_params().unwrap().clone();
+            assert_eq!(params.level, 7);
+            format!("{:?}", params.filters.as_slice())
+        }
+
+        let nd = ndarray::Array2::from_shape_fn((8, 8), |(i, j)| (i * 8 + j) as i64);
+        let params = CompactParams::new().level(7).unwrap();
+        let params = params.filters(&[Filter::Delta { dim: 1 }, Filter::BitShuffle]);
+        let a = Array::compact_ndarray_with(&nd, params.unwrap()).unwrap();
+        let kept = filters(&a);
+        let reset = format!("{:?}", [Filter::ByteShuffle]);
+
+        // The same dims keep the filters
+        assert_eq!(filters(&(a.view() + a.view())), kept);
+        assert_eq!(filters(&a.view().slice((1.., ..))), kept);
+
+        // Other dims reset them, keeping the level
+        assert_eq!(filters(&a.view().sum(1)), reset);
+        assert_eq!(filters(&a.view().permute_dims(&[1, 0])), reset);
+        assert_eq!(filters(&a.view().reshape(&[64])), reset);
+        assert_eq!(filters(&a.view().insert_dim(0)), reset);
+        assert_eq!(filters(&a.view().slice((0..1, ..)).remove_dim(0)), reset);
+        assert_eq!(filters(&stack([a.view(), a.view()], 0)), reset);
+
+        // The delta dim 1 would not fit the 1-d sum
+        let sum = a.view().sum(1).compact().unwrap();
+        assert_eq!(sum.to_ndarray().unwrap(), nd.sum_axis(ndarray::Axis(1)));
+
+        // Filters that name no dims are kept
+        let params = CompactParams::new().filters(&[Filter::BitShuffle]).unwrap();
+        let bit = Array::compact_ndarray_with(&nd, params).unwrap();
+        let sum = bit.view().sum(1).compact().unwrap();
+        assert!(matches!(sum.compression_filters(), [Filter::BitShuffle]));
+
+        // A byte shuffle of single bytes adds a bytes dim too, so a cast keeps the dims of the
+        // filters after it
+        let params = CompactParams::new().filters(&[Filter::ByteShuffle, Filter::Delta { dim: 2 }]);
+        let a = Array::compact_ndarray_with(&nd, params.unwrap()).unwrap();
+        let bytes = a.view().cast::<u8>().compact().unwrap();
+        assert!(matches!(
+            bytes.compression_filters(),
+            [_, Filter::Delta { dim: 2 }]
+        ));
+        assert_eq!(bytes.to_ndarray().unwrap(), nd.mapv(|x| x as u8));
     }
 
     #[test]

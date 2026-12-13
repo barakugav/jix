@@ -28,7 +28,10 @@ impl<S: StorageBase> Array<S> {
     /// preserve the user's choices and match the new layout. It is not perfect: to set parameters
     /// explicitly, use [`compact_with`](Array::compact_with). The codec settings (codec, level and
     /// filters) are also inherited: from the source if it is compact, else from the first compact
-    /// array the lazy view reads, else the defaults. The read size is kept as well.
+    /// array the lazy view reads, else the defaults. An op that changes the dims (e.g. a reduction,
+    /// `reshape`, `permute_dims`) resets filters that name dims, such as
+    /// [`Filter::Delta`](crate::storage::Filter::Delta), to the default filters. The read size is
+    /// kept as well.
     ///
     /// To materialize a lazy chain straight into a file without holding the whole result
     /// (compressed or decompressed) in memory, see [`write_to_file`](Array::write_to_file) and its

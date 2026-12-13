@@ -111,7 +111,10 @@ where
             .map(|&d| if d as usize >= dim { d + 1 } else { d })
             .collect::<DimArray<_>>();
         read_layout_order_insert_dont_care_dim(&mut read_layout_order, dim);
-        let codec_params = combine_codec_params(&specs);
+        let mut codec_params = combine_codec_params(&specs);
+        if let Some(params) = &mut codec_params {
+            params.update_filters_on_shape_op();
+        }
         let mut spec = ArraySpecDynamic::new(
             block_shape,
             block_shape_fixed_dims,

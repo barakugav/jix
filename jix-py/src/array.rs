@@ -1956,11 +1956,12 @@ impl PyArray {
 ///         `numpy.dtype()` accepts. When omitted the input dtype is preserved.
 ///     params: A dictionary of block layout, codec and read settings, with the optional keys
 ///         below; other keys raise `TypeError`. Unset keys are inherited from `array` if it is a
-///         jix array (a lazy one takes the codec of the first compact array it reads), and chosen
-///         automatically otherwise, except that setting any of `codec`, `compression_level`,
-///         `filters` or `split_byte_planes` resets the others to their defaults. The block layout
-///         is critical for performance and should match your access pattern; the codec defaults
-///         suit most workloads.
+///         jix array (a lazy one takes the codec of the first compact array it reads, with
+///         `"delta"` and `"dim-permute"` filters reset to the defaults by ops that change the
+///         dims, such as reductions and reshapes), and chosen automatically otherwise, except
+///         that setting any of `codec`, `compression_level`, `filters` or `split_byte_planes`
+///         resets the others to their defaults. The block layout is critical for performance and
+///         should match your access pattern; the codec defaults suit most workloads.
 ///
 ///         - `block_shape`: The block shape, as a list of integers (one per dimension), each
 ///             clamped to the array boundary. For example, if you always read row slices,

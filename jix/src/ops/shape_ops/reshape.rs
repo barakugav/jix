@@ -124,7 +124,10 @@ impl<S> Reshape<S> {
                 (0..new_shape.len() as DimIdx).collect::<DimArray<_>>()
             }
         };
-        let codec_params = inner_spec.codec_params().cloned();
+        let mut codec_params = inner_spec.codec_params().cloned();
+        if let Some(params) = &mut codec_params {
+            params.update_filters_on_shape_op();
+        }
         let mut spec = ArraySpecDynamic::new(
             block_shape,
             block_shape_fixed_dims,
