@@ -385,3 +385,14 @@ fn for_each_unrolled(n: usize, mut f: impl FnMut(usize)) {
 pub(crate) fn is_f64_on_sse2<S: Simd, V: SimdFloat<S>>(x: &V) -> bool {
     simd_level(x.token()) == SimdLevel::Sse2 && size_of::<V::Element>() == 8
 }
+
+/// Whether the byte swizzles of `simd` are emulated, byte by byte (SSE2 has no `pshufb`): slower
+/// than words, and taking the indices modulo 16, so that an index of 0x80 moves no zero in.
+#[inline(always)]
+pub(crate) fn emulates_swizzles(level: fearless_simd::Level) -> bool {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    if matches!(level, SimdLevel::Sse2(_)) {
+        return true;
+    }
+    level.is_fallback()
+}
