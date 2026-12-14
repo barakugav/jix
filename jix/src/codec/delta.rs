@@ -70,10 +70,10 @@ fn decode_simd<W: Word, S: Simd>(simd: S, src: &[u8], dst: &mut [u8], len: usize
         return;
     }
     // A vector reads the vector stored at its place in the row before, as a load across two
-    // stores waits for them to reach the cache: row by row of `stride` bytes, or within each
-    // 128-bit block for a shorter stride. Picked once for all the chunks, so that each loop holds
-    // only its own values
-    if stride < 16 && chunk >= 16 && !emulates_swizzles(simd) {
+    // stores waits for them to reach the cache: row by row of `stride` bytes, or, for a stride of
+    // at most a 128-bit block, within each block, carrying the last one in a register rather than
+    // reloading it. Picked once for all the chunks, so that each loop holds only its own values
+    if stride <= 16 && chunk >= 16 && !emulates_swizzles(simd) {
         let sums = SumsWithinBlocks::new(simd, stride);
         add_lagged::<W>(src, dst, chunk, stride, |src, dst| {
             sums.add_lagged::<W>(src, dst)
@@ -169,7 +169,7 @@ fn add_rows<W: Word, S: Simd>(simd: S, src: &[u8], dst: &mut [u8], lag: usize) -
     dst.len()
 }
 
-/// [`add_lagged`] for a lag of less than a 128-bit block, of a run of at least one: each block takes
+/// [`add_lagged`] for a lag of at most a 128-bit block, of a run of at least one: each block takes
 /// the running sums of its words `lag` bytes apart, plus the last `lag` decoded bytes before it,
 /// repeated. Only where the byte swizzles are not emulated (see [`emulates_swizzles`]).
 struct SumsWithinBlocks<S: Simd> {
@@ -203,8 +203,8 @@ impl<S: Simd> SumsWithinBlocks<S> {
         };
         let mut prev = W::Block::<S>::splat(simd, W::default());
         for (src, dst) in src.chunks_exact(16).zip(dst.chunks_exact_mut(16)) {
-            // A shift by `lag` bytes per step, doubling: as the lag is at least a word, the shifts
-            // of 16 bytes or more, zeros, are skipped
+            // A shift by `lag` bytes per step, doubling: the shifts of 16 bytes or more add zeros,
+            // and those that the lag of at least a word makes so are skipped
             let mut sums = load::<S, W::Block<S>>(simd, src);
             sums += swizzle(sums, shifts[0]);
             if W::SIZE <= 4 {
