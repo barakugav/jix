@@ -206,7 +206,8 @@ fn add_rows<W: Word, S: Simd>(simd: S, src: &[u8], dst: &mut [u8], lag: usize) -
 /// repeated. Only where the byte swizzles are not emulated (see [`emulates_swizzles`]).
 struct SumsWithinBlocks<S: Simd> {
     /// Byte swizzles moving a block up by `lag`, `2 * lag`, `4 * lag` and `8 * lag` bytes, moving
-    /// zeros in (`pshufb` and `tbl` do for an index of 0x80): the steps of the running sums
+    /// zeros in (`pshufb`, `tbl` and the wasm swizzle do for an index of 0x80, which fearless_simd
+    /// leaves to the platform): the steps of the running sums
     shifts: [u8x16<S>; 4],
     /// The byte swizzle repeating the last `lag` bytes of a block
     repeat_last: u8x16<S>,
@@ -255,7 +256,7 @@ impl<S: Simd> SumsWithinBlocks<S> {
 }
 
 /// Whether the byte swizzles of `simd` are emulated, byte by byte (SSE2 has no `pshufb`): slower
-/// than words.
+/// than words, and taking the indices modulo 16, so that an index of 0x80 moves no zero in.
 #[inline(always)]
 fn emulates_swizzles<S: Simd>(simd: S) -> bool {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
