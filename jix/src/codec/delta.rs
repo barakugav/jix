@@ -69,10 +69,33 @@ fn decode_simd<W: Word, S: Simd>(simd: S, src: &[u8], dst: &mut [u8], len: usize
     if src.is_empty() {
         return;
     }
-    let sums_within_blocks = (stride < 16 && chunk >= 16 && !emulates_swizzles(simd))
-        .then(|| SumsWithinBlocks::new(simd, stride));
-    for (src, dst) in src.chunks_exact(chunk).zip(dst.chunks_exact_mut(chunk)) {
-        add_lagged::<W, S>(simd, src, dst, stride, sums_within_blocks.as_ref());
+    // Vectors read whole vectors decoded before, as a load across two stores waits for them to
+    // reach the cache: as wide as the stride is a multiple of, else, for rows of two vectors or
+    // more, row by row, where a vector reads the one stored at its place in the row before. Picked
+    // once for all the chunks, so that each loop holds only its own values
+    let (vector, block) = (size_of::<W::Vector<S>>(), size_of::<W::Block<S>>());
+    if stride < 16 && chunk >= 16 && !emulates_swizzles(simd) {
+        let sums = SumsWithinBlocks::new(simd, stride);
+        add_lagged::<W>(src, dst, chunk, stride, |src, dst| {
+            sums.add_lagged::<W>(src, dst)
+        });
+    } else if stride.is_multiple_of(vector) {
+        add_lagged::<W>(src, dst, chunk, stride, |src, dst| {
+            add_lagged_vectors::<S, W::Vector<S>>(simd, src, dst, stride)
+        });
+    } else if stride >= 2 * vector {
+        add_lagged::<W>(src, dst, chunk, stride, |src, dst| {
+            add_rows::<W, S>(simd, src, dst, stride)
+        });
+    } else if stride.is_multiple_of(block) {
+        add_lagged::<W>(src, dst, chunk, stride, |src, dst| {
+            add_lagged_vectors::<S, W::Block<S>>(simd, src, dst, stride)
+        });
+    } else {
+        add_lagged::<W>(src, dst, chunk, stride, |src, dst| {
+            dst[..stride].copy_from_slice(&src[..stride]);
+            stride
+        });
     }
 }
 
@@ -117,50 +140,33 @@ fn add_sub_vectors<S: Simd, V: SimdBase<S>, const SUB: bool>(
     dst.len() / width * width
 }
 
-/// The first `lag` bytes of `src`, then `dst[k] = src[k] + dst[k - lag]`, word by word: the
-/// running sums of the words `lag` bytes apart. `sums_within_blocks` is that of `lag` if below 16.
+/// Decodes each chunk: the first `lag` bytes of `src`, then `dst[k] = src[k] + dst[k - lag]`, word
+/// by word, the running sums of the words `lag` bytes apart. `start` decodes the start of a chunk
+/// and returns its length: the words after are added one by one.
 #[inline(always)]
-fn add_lagged<W: Word, S: Simd>(
-    simd: S,
+fn add_lagged<W: Word>(
     src: &[u8],
     dst: &mut [u8],
+    chunk: usize,
     lag: usize,
-    sums_within_blocks: Option<&SumsWithinBlocks<S>>,
+    start: impl Fn(&[u8], &mut [u8]) -> usize,
 ) {
-    let k = if let Some(sums) = sums_within_blocks {
-        sums.add_lagged::<W>(src, dst)
-    } else {
-        dst[..lag].copy_from_slice(&src[..lag]);
-        // Vectors reading whole vectors decoded before, as a load across two stores waits for them
-        // to reach the cache: as wide as `lag` is a multiple of, else, for rows of two vectors or
-        // more, row by row of `lag` bytes (each `src` plus the row before), where a vector reads
-        // the one stored at its place in the row before
-        let (vector, block) = (size_of::<W::Vector<S>>(), size_of::<W::Block<S>>());
-        if lag.is_multiple_of(vector) {
-            add_lagged_vectors::<S, W::Vector<S>>(simd, src, dst, lag)
-        } else if lag >= 2 * vector {
-            let (mut prev, mut rest) = dst.split_at_mut(lag);
-            for src in src[lag..].chunks_exact(lag) {
-                let (row, next) = rest.split_at_mut(lag);
-                add_sub::<W, S, ADD>(simd, src, prev, row);
-                (prev, rest) = (row, next);
-            }
-            dst.len()
-        } else if lag.is_multiple_of(block) {
-            add_lagged_vectors::<S, W::Block<S>>(simd, src, dst, lag)
-        } else {
-            lag
+    for (src, dst) in src.chunks_exact(chunk).zip(dst.chunks_exact_mut(chunk)) {
+        let mut k = start(src, dst);
+        // Which lets the compiler drop the bounds checks of the loop
+        assert!(W::SIZE <= lag && lag <= k && k <= dst.len());
+        let src = &src[..dst.len()];
+        while dst.len() - k >= W::SIZE {
+            W::load(&src[k..])
+                .wrapping_add(W::load(&dst[k - lag..]))
+                .store(&mut dst[k..]);
+            k += W::SIZE;
         }
-    };
-    for k in (k..dst.len()).step_by(W::SIZE) {
-        W::load(&src[k..])
-            .wrapping_add(W::load(&dst[k - lag..]))
-            .store(&mut dst[k..]);
     }
 }
 
-/// The vectors of `V` of [`add_lagged`] after the first `lag` bytes: each adds the decoded vector
-/// `lag` bytes back. Returns the byte they end at.
+/// The start of [`add_lagged`] in vectors of `V`, each `src` plus the decoded vector `lag` bytes
+/// back.
 #[inline(always)]
 fn add_lagged_vectors<S: Simd, V: SimdBase<S>>(
     simd: S,
@@ -168,6 +174,7 @@ fn add_lagged_vectors<S: Simd, V: SimdBase<S>>(
     dst: &mut [u8],
     lag: usize,
 ) -> usize {
+    dst[..lag].copy_from_slice(&src[..lag]);
     let width = size_of::<V>();
     // Which lets the compiler drop the bounds checks of the loop
     assert!(width <= lag && lag <= dst.len());
@@ -179,6 +186,19 @@ fn add_lagged_vectors<S: Simd, V: SimdBase<S>>(
         k += width;
     }
     k
+}
+
+/// [`add_lagged`] row by row of `lag` bytes, each `src` plus the row before.
+#[inline(always)]
+fn add_rows<W: Word, S: Simd>(simd: S, src: &[u8], dst: &mut [u8], lag: usize) -> usize {
+    dst[..lag].copy_from_slice(&src[..lag]);
+    let (mut prev, mut rest) = dst.split_at_mut(lag);
+    for src in src[lag..].chunks_exact(lag) {
+        let (row, next) = rest.split_at_mut(lag);
+        add_sub::<W, S, ADD>(simd, src, prev, row);
+        (prev, rest) = (row, next);
+    }
+    dst.len()
 }
 
 /// [`add_lagged`] for a lag of less than a 128-bit block, of a run of at least one: each block takes
@@ -201,7 +221,7 @@ impl<S: Simd> SumsWithinBlocks<S> {
         }
     }
 
-    /// The whole blocks of [`add_lagged`]. Returns their bytes.
+    /// The start of [`add_lagged`]: its whole blocks.
     #[inline(always)]
     fn add_lagged<W: Word>(&self, src: &[u8], dst: &mut [u8]) -> usize {
         let Self {
