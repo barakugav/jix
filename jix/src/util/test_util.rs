@@ -884,7 +884,8 @@ fn build_test_array<T: Dtyped>(
                 let (ptr, align, _len, cap) = buf.into_raw_parts();
                 let ptr = NonNull::new(ptr).unwrap();
                 let layout = Layout::from_size_align(cap, align).unwrap();
-                unsafe { crate::storage::PlainDataOwned::from_raw_parts(ptr, layout) }
+                // Immutable, the strides may broadcast
+                unsafe { crate::storage::PlainDataOwnedImmutable::from_raw_parts(ptr, layout) }
             };
             let storage = unsafe {
                 crate::storage::PlainBase::<_, TypeDyn>::new(
@@ -974,16 +975,50 @@ fn assert_array_matches_with<S, T, D>(
     // Erase the storage to `&dyn StorageBase` and the dimension to `IxDyn` so the comparison
     // body (`assert_array_matches_with_dyn`) is monomorphized once instead of once per
     // (storage type x ndim).
-    let storage: &dyn StorageBase = &actual.storage;
-    let actual = Array::from_storage(storage);
+    let actual = Array::from_storage(DynStorage(&actual.storage));
     let expected = expected.view().into_dyn();
     assert_array_matches_dyn::<T>(&actual, expected, eq);
+}
+
+/// A `&dyn StorageBase` as a storage, for reads only: its spec is the inner one, but it can't
+/// forward `read_as_elementwise_pipeline`, so an element-wise op must not be built over it.
+struct DynStorage<'a>(&'a dyn StorageBase);
+impl crate::util::Sealed for DynStorage<'_> {}
+impl StorageBase for DynStorage<'_> {
+    type ElementType = TypeDyn;
+
+    fn read_data<'a>(
+        &'a self,
+        index: &Index<'_>,
+        context: &crate::Context,
+        out: crate::storage::OutBuf<'_, 'a>,
+    ) -> crate::error::Result<()> {
+        self.0.read_data(index, context, out)
+    }
+
+    fn shape(&self) -> &[u64] {
+        self.0.shape()
+    }
+
+    fn dtype(&self) -> &crate::dtype::Dtype {
+        self.0.dtype()
+    }
+
+    fn spec(&self) -> crate::storage::ArraySpec<'_> {
+        self.0.spec()
+    }
+
+    fn info(&self) -> crate::storage::ArrayStorageInfo<'_> {
+        self.0.info()
+    }
+
+    crate::ops::impl_element_type_change_default!();
 }
 
 /// Storage- and dimension-agnostic core of [`assert_array_matches_with`]: checks storage
 /// invariants, then compares the full read and 16 random sub-range reads against `expected`.
 fn assert_array_matches_dyn<T>(
-    actual: &Array<&dyn StorageBase>,
+    actual: &Array<DynStorage<'_>>,
     expected: ndarray::ArrayViewD<'_, T>,
     eq: &dyn Fn(&T, &T) -> bool,
 ) where

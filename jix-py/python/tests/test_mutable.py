@@ -1,5 +1,7 @@
 import copy
+import operator
 import pickle
+import re
 import threading
 
 import numpy as np
@@ -190,6 +192,18 @@ def test_setitem_python_int_out_of_range_raises(kind):
     np.testing.assert_array_equal(a.numpy(), [255, 0])
 
 
+def test_shares_storage_visits_a_shared_sub_expression_once():
+    a = jix.compact(np.full(4, 2.0), mutable=True)
+    x = a + 0
+    for _ in range(60):
+        x = 0.5 * (x + a / x)  # reads the previous x twice, 2^60 paths
+    t = jix.compact(np.zeros(4), mutable=True)
+    assert not jix.shares_storage(x, t)
+    assert jix.shares_storage(x, a)
+    t[...] = x
+    np.testing.assert_allclose(t.numpy(), np.sqrt(2.0))
+
+
 @pytest.mark.parametrize("kind", KINDS)
 def test_shares_storage(kind):
     a = new_mutable(kind, np.zeros((3, 4)))
@@ -244,6 +258,73 @@ def test_views_see_writes(kind):
     assert t[2, 1] == 10
     a[...] = 0
     np.testing.assert_array_equal(view.numpy(), [4, 4, 4])
+
+
+NO_OP_OPS = {
+    "floor": jix.floor,
+    "ceil": jix.ceil,
+    "round": jix.round,
+    "clamp": lambda a: a.clamp(),
+    "pos": lambda a: +a,
+    "abs": abs,
+    "real": lambda a: a.real,
+    "byteswap": jix.byteswap,
+    "where_scalar": lambda a: jix.where(True, a, 0),
+    "where_same": lambda a: jix.where(np.array(True), a, a),
+    "broadcast": lambda a: a.broadcast(a.shape),
+    "insert_dim": lambda a: a.insert_dim(()),
+    "squeeze": lambda a: a.squeeze(),
+    "permute_dims": lambda a: a.permute_dims([0, 1]),
+    "reshape": lambda a: a.reshape(a.shape),
+    "concat": lambda a: jix.concat([a]),
+    "repeat": lambda a: a.repeat(1, 0),
+    "flip": lambda a: a.flip(()),
+    "roll": lambda a: a.roll(0, 0),
+    "tile": lambda a: a.tile(1, 0),
+}
+
+
+@pytest.mark.parametrize("op", NO_OP_OPS.values(), ids=NO_OP_OPS.keys())
+def test_no_op_result_of_a_mutable_array_is_read_only(op):
+    # uint8: rounding, abs, real and byteswap are no-ops for it
+    a = jix.compact(np.arange(6, dtype=np.uint8).reshape(2, 3), mutable=True)
+    r = op(a)
+    assert not r.mutable
+    a[0, 0] = 99
+    assert r.numpy().flat[0] == 99
+
+
+IN_PLACE_OPS = {
+    "+": operator.iadd,
+    "-": operator.isub,
+    "*": operator.imul,
+    "/": operator.itruediv,
+    "//": operator.ifloordiv,
+    "%": operator.imod,
+    "**": operator.ipow,
+    "&": operator.iand,
+    "|": operator.ior,
+    "^": operator.ixor,
+    "<<": operator.ilshift,
+    ">>": operator.irshift,
+}
+
+
+@pytest.mark.parametrize("op", IN_PLACE_OPS)
+@pytest.mark.parametrize("mutable", [False, True])
+def test_in_place_op_raises(op, mutable):
+    a = jix.compact(np.arange(4, dtype=np.int64), mutable=mutable)
+    with pytest.raises(TypeError, match=f"use `a = a {re.escape(op)} b`"):
+        IN_PLACE_OPS[op](a, 1)
+
+
+def test_readonly():
+    a = jix.compact(np.arange(4, dtype=np.int32), mutable=True)
+    r = a.readonly()
+    assert not r.mutable and r.dtype == a.dtype
+    a[0] = 7
+    assert r[0] == 7
+    assert r.readonly() is r
 
 
 @pytest.mark.parametrize("copy_fn", [copy.copy, copy.deepcopy, lambda a: pickle.loads(pickle.dumps(a))])

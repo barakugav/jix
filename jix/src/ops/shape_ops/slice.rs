@@ -100,9 +100,14 @@ impl<S: StorageBase> Slice<S> {
             inner_spec.read_layout_order(),
             codec_params,
         );
+        let mut read_tiling = inner_spec.read_tiling().forwarded();
+        if cfg!(target_pointer_width = "32") && !no_steps {
+            // The bounding box of a stepped read may not fit in memory, the read copies then
+            read_tiling = read_tiling.max(ReadTiling::SinglePass);
+        }
         spec.flags = spec
             .flags
-            .with_read_tiling(inner_spec.read_tiling().forwarded())
+            .with_read_tiling(read_tiling)
             .with_may_lock(inner_spec.may_lock());
         spec.add_cache_ids_from(&[inner_spec]);
         let cache_scope = spec.with_cache_scope();
@@ -161,7 +166,7 @@ impl<S: StorageBase> StorageBase for Slice<S> {
             })
             .collect::<Option<DimArray<_>>>();
         let box_size = box_size.filter(|b| check_region_size(b, itemsize).is_ok());
-        if self.spec.flags.read_tiling() == ReadTiling::ZeroCopy
+        if self.array.spec().flags().read_tiling() == ReadTiling::ZeroCopy
             && let Some(box_size) = box_size
             && let OutBufInner::Pull(slot) = out.0
         {
@@ -458,8 +463,7 @@ mod tests {
     use super::SliceItem;
     use crate::array::Array;
     use crate::storage::{Index, StorageExt};
-    use crate::util::StorageExtTests;
-    use crate::util::{ScalarStrategy, arr_params, shape_strategy};
+    use crate::util::{ScalarStrategy, StorageExtTests, arr_params, shape_strategy};
     use crate::{CompactArray, Context, PlainArray, StorageBase};
 
     fn make2d(vals: Vec<i32>, rows: usize, cols: usize) -> CompactArray<i32> {

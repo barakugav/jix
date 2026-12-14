@@ -57,27 +57,30 @@ pub(crate) fn shares_storage_impl(a: &dyn StorageBase, b: &dyn StorageBase) -> b
     .is_some()
 }
 
-/// Visits `storage` and the storages it depends on
+/// Visits `storage` and the storages it depends on, each once
 fn visit_storages<T>(
     storage: &dyn StorageBase,
     f: &mut dyn FnMut(&dyn StorageBase) -> ControlFlow<T>,
 ) -> Option<T> {
-    visit_storages_impl(storage, f).break_value()
+    visit_storages_impl(storage, &mut HashSet::new(), f).break_value()
 }
 fn visit_storages_impl<T>(
     storage: &dyn StorageBase,
+    visited: &mut HashSet<*const dyn StorageBase>,
     f: &mut dyn FnMut(&dyn StorageBase) -> ControlFlow<T>,
 ) -> ControlFlow<T> {
-    #[allow(clippy::collapsible_if)]
     if std::mem::size_of_val(storage) != 0 {
-        if let ControlFlow::Break(val) = f(storage) {
-            return ControlFlow::Break(val);
+        // Only compared, never dereferenced, so its lifetime can be erased.
+        let ptr = unsafe {
+            std::mem::transmute::<*const (dyn StorageBase + '_), *const dyn StorageBase>(storage)
+        };
+        if !visited.insert(ptr) {
+            return ControlFlow::Continue(());
         }
+        f(storage)?;
     }
     for &dep in storage.info().dependencies() {
-        if let ControlFlow::Break(val) = visit_storages_impl(dep, f) {
-            return ControlFlow::Break(val);
-        }
+        visit_storages_impl(dep, visited, f)?;
     }
     ControlFlow::Continue(())
 }

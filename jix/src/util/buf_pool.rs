@@ -120,9 +120,8 @@ impl PoolBuf {
 
 #[cfg(test)]
 mod tests {
-    use crate::util::cpu_cache::CACHE_LINE_SIZE;
-
     use super::*;
+    use crate::util::cpu_cache::CACHE_LINE_SIZE;
 
     #[test]
     fn small_alignments_share_one_free_list() {

@@ -97,16 +97,14 @@ impl<T> CompactArray<T> {
     /// ```
     pub fn compact_ndarray_with<S, D>(
         array: &ndarray::ArrayBase<S, D>,
-        mut params: CompactParams,
+        params: CompactParams,
     ) -> Result<Self>
     where
         D: ndarray::Dimension,
         S: ndarray::Data<Elem = T>,
         T: Dtyped,
     {
-        let array = Array::plain_ndarray_ref(array)?;
-        params.tune(array.shape(), array.dtype())?;
-        array.compact_with(params)
+        Array::plain_ndarray_ref(array)?.compact_with(params)
     }
 }
 

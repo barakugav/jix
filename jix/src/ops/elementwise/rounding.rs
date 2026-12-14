@@ -4,7 +4,8 @@ use crate::ops::prelude::*;
 pub(crate) mod traits {
     use fearless_simd::{Select, Simd, SimdFloat};
 
-    use crate::scalar::{simd::is_f64_on_sse2, traits_util::float_op1};
+    use crate::scalar::simd::is_f64_on_sse2;
+    use crate::scalar::traits_util::float_op1;
 
     float_op1!(
         /// Flooring operation, as [`f32::floor`].

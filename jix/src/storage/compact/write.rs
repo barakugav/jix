@@ -1,3 +1,5 @@
+use std::mem::MaybeUninit;
+
 use crate::codec::FiltersLayoutOwned;
 use crate::dtype::Alignment;
 use crate::error::{Result, check_get_range, check_region_size};
@@ -45,6 +47,8 @@ impl<ET: ElementType> CompactBase<Owned, ET> {
             self.blocks.block_data.truncate(data_len)
         })?;
 
+        // TODO: this operation is not "write-safe", meaning it can fail and leave the storage in
+        // an inconsistent state. Fix it
         self.blocks.shrink_data()
     }
 }
@@ -108,6 +112,7 @@ unsafe fn write_data_impl<'a, D: Dimension>(
         touched_blocks_shape.as_ref(),
         touched_blocks_shape.as_ref(),
         (min_chunk, max_chunk),
+        isize::MAX as u64 / block_len.max(1) as u64,
         spec.read_shape_scale_weight(),
         spec.read_shape_scale_order().iter(),
     );
@@ -126,8 +131,8 @@ unsafe fn write_data_impl<'a, D: Dimension>(
     let new_locs_len = nblocks * size_of::<NewLoc>();
     let new_locs_align = Alignment::new(align_of::<NewLoc>()).unwrap();
     let mut new_locs_buf = context.allocate_buf(new_locs_len, new_locs_align);
-    let new_locs =
-        unsafe { cast_slice_mut::<u8, NewLoc>(&mut new_locs_buf.as_mut_slice()[..new_locs_len]) };
+    let new_locs = &mut new_locs_buf.as_mut_slice()[..new_locs_len];
+    let new_locs = unsafe { cast_slice_mut::<u8, MaybeUninit<NewLoc>>(new_locs) };
     let mut new_locs_count = 0;
 
     let chunk_iter = NdIter::builder(D::vec(ndim, |dim| {
@@ -252,10 +257,10 @@ unsafe fn write_data_impl<'a, D: Dimension>(
             let compressed = &mut compressed_buf.as_mut_slice()[..compressed_bound];
             let compressed_len = encoder.encode(block, compressed)?;
             let loc = blocks.append_block_data(&compressed[..compressed_len]);
-            new_locs[new_locs_count] = NewLoc {
+            new_locs[new_locs_count].write(NewLoc {
                 block_idx: block_global_id,
                 loc,
-            };
+            });
             new_locs_count += 1;
         }
     }
@@ -264,7 +269,8 @@ unsafe fn write_data_impl<'a, D: Dimension>(
     context.return_buf(block_buf);
     context.return_buf(compressed_buf);
 
-    for new_loc in &*new_locs {
+    for new_loc in &new_locs[..new_locs_count] {
+        let new_loc = unsafe { new_loc.assume_init_ref() };
         blocks.blocks_loc[new_loc.block_idx as usize] = new_loc.loc;
     }
     context.return_buf(new_locs_buf);
@@ -283,6 +289,7 @@ impl BlockTable<Owned> {
 
     /// Repack the data buffer once the bytes of replaced blocks are over half the bytes in use.
     pub(crate) fn shrink_data(&mut self) -> Result<()> {
+        // TODO: keep a running count of the used bytes, this sum makes every write O(nblocks)
         let used = self
             .blocks_loc
             .iter()

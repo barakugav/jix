@@ -96,7 +96,7 @@ def test_log_base_divides():
     np.testing.assert_array_equal(jix.log(np.array([16.0, 64.0]), base=4).numpy(), [2.0, 3.0])
 
 
-@pytest.mark.parametrize("base", [1.0, 0.0, -0.0, -2.0])
+@pytest.mark.parametrize("base", [1.0, 0.0, -0.0, -2.0, float("nan")])
 def test_log_invalid_base(base):
     with pytest.raises(ValueError, match="base"):
         jix.log(np.array([2.0]), base=base)

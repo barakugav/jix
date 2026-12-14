@@ -6,6 +6,7 @@ use crate::ops::reduction::common::{
 };
 
 pub(crate) mod traits {
+    use crate::dtype::Dtyped;
     #[cfg(feature = "num-complex")]
     use crate::scalar::Complex;
     use crate::scalar::bool8;
@@ -14,7 +15,9 @@ pub(crate) mod traits {
     use crate::util::{ArrayExt, array2_map_inline};
 
     /// Welford accumulator used by [`Variance`].
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, Dtyped)]
+    #[dtyped(crate = "crate")]
+    #[repr(C)]
     pub struct VarianceState<M> {
         /// Running mean in the type-specific accumulator domain.
         mean: M,
@@ -39,7 +42,7 @@ pub(crate) mod traits {
         /// type for complex inputs (`Complex<f32> -> f32`, `Complex<f64> -> f64`).
         type Output;
         /// Welford accumulator state.
-        type State;
+        type State: Dtyped;
         /// Return the initial (empty) accumulator.
         fn init() -> Self::State;
         /// Fold `item` into the running Welford accumulator.
@@ -530,6 +533,40 @@ mod tests {
         let var_row = a.view().var(1, 0.0).to_ndarray::<Ix1>().unwrap();
         assert!((var_row[[0]] - 0.6666).abs() < 0.001);
     }
+    #[test]
+    fn variance_with_zero_sized_state() {
+        #[derive(Clone, Copy, crate::dtype::Dtyped)]
+        #[dtyped(crate = "crate")]
+        #[repr(C)]
+        struct Num {
+            v: u32,
+        }
+        #[derive(Clone, Copy, crate::dtype::Dtyped)]
+        #[dtyped(crate = "crate")]
+        #[repr(C)]
+        struct Empty {}
+        // A kernel that needs only the item count
+        impl crate::scalar::Variance for Num {
+            type Output = f64;
+            type State = Empty;
+            fn init() -> Empty {
+                Empty {}
+            }
+            fn update(state: Empty, _item: Num) -> Empty {
+                state
+            }
+            fn merge_states(a: Empty, _b: Empty) -> Empty {
+                a
+            }
+            fn finalize(_state: Empty, _ddof: f64, nitems: u64, _sqrt: bool) -> f64 {
+                nitems as f64
+            }
+        }
+        let a = Array::compact_ndarray(&array![1u32, 2, 3, 4, 5, 6, 7, 8]).unwrap();
+        let v = a.transmute_elements::<Num>().var(0usize, 0.0);
+        assert_eq!(v.to_ndarray::<Ix0>().unwrap()[[]], 8.0);
+    }
+
     #[test]
     fn std() {
         let a = Array::compact_ndarray(&array![[7i32, 8, 9], [4, 5, 6]]).unwrap();

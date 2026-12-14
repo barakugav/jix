@@ -77,7 +77,7 @@ fn raw_ident_field() {
 
 // Names in the user's scope that the generated code used to pick up.
 mod shadowed {
-    #![allow(unused_macros)]
+    #![allow(unused_macros, clippy::extra_unused_type_parameters)]
     use jix_core::dtype::Dtyped;
 
     const fn size_of<T>() -> usize {
@@ -90,6 +90,8 @@ mod shadowed {
         ($($t:tt)*) => {};
     }
     const BASE_OFFSET: usize = 3;
+    #[allow(non_upper_case_globals)]
+    const fields_size: usize = 0;
 
     #[derive(Copy, Clone, Dtyped)]
     #[dtyped(crate = "::jix_core")]
@@ -149,6 +151,47 @@ fn repr_transparent_forwards_inner_dtype() {
     assert_eq!(Meters::DTYPE, f32::DTYPE);
     assert_eq!(Meters::DTYPE.itemsize() as usize, size_of::<Meters>());
     assert_eq!(Meters::DTYPE.scalar_kind(), f32::DTYPE.scalar_kind());
+}
+
+// ---- where clauses ----
+
+#[derive(Copy, Clone, Dtyped)]
+#[dtyped(crate = "::jix_core")]
+#[repr(transparent)]
+struct Wrapper<T>(T)
+where
+    T: Copy;
+
+#[derive(Copy, Clone, Dtyped)]
+#[dtyped(crate = "::jix_core")]
+#[repr(C)]
+struct WithWhere
+where
+    u32: Copy,
+{
+    a: u32,
+}
+
+#[derive(Copy, Clone, Dtyped)]
+#[dtyped(crate = "::jix_core")]
+#[repr(C)]
+struct Pair<T> {
+    a: T,
+    b: T,
+}
+
+#[test]
+fn generic_named_fields() {
+    let d = <Pair<u16> as Dtyped>::DTYPE;
+    assert_eq!(d.itemsize(), 4);
+    let fields = d.fields().unwrap();
+    assert_eq!((fields[1].offset, &fields[1].dtype), (2, &u16::DTYPE));
+}
+
+#[test]
+fn where_clause_is_kept() {
+    assert_eq!(<Wrapper<f64> as Dtyped>::DTYPE, f64::DTYPE);
+    assert_eq!(WithWhere::DTYPE.fields().unwrap()[0].dtype, u32::DTYPE);
 }
 
 // ---- zero-sized struct ----

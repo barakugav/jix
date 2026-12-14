@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use crate::error::{Result, check_ndim, check_ranges, check_region, check_region_size, ensure};
+use crate::error::{Result, check_ndim, check_ranges, check_region, ensure};
 use crate::storage::params::ReadTiling;
 use crate::storage::plain::strides_from_ndarray;
 use crate::storage::{Index, StorageMut, StridedBuf, check_out_buf, split_ranges};
@@ -108,7 +108,6 @@ impl<S: StorageMut> Array<S> {
         );
         let dtype = self.dtype().clone();
         let itemsize = dtype.itemsize() as usize;
-        check_region_size(size, itemsize)?;
         if size.contains(&0) {
             return Ok(());
         }
@@ -199,11 +198,11 @@ impl<S: StorageMut> Array<S> {
         let context = match context {
             Some(context) => context,
             None => {
-                let needs_decompressor = self.storage.spec().flags().read_tiling()
-                    != ReadTiling::ZeroCopy
+                let target_spec = self.storage.spec();
+                let needs_decompressor = target_spec.flags().read_tiling() != ReadTiling::ZeroCopy
                     || spec.flags().read_tiling() != ReadTiling::ZeroCopy;
-                thread_ctx =
-                    Context::thread_ctx_with(spec.read_params().clone(), needs_decompressor);
+                let read_params = target_spec.read_params().clone();
+                thread_ctx = Context::thread_ctx_with(read_params, needs_decompressor);
                 thread_ctx.as_ref()
             }
         };

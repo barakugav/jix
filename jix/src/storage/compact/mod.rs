@@ -1,8 +1,8 @@
 mod construct;
+pub(crate) use construct::{BlockTableBuilder, OwnedBlockTableBuilder};
+
 mod read;
 mod write;
-
-pub(crate) use construct::{BlockTableBuilder, OwnedBlockTableBuilder};
 
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -615,11 +615,10 @@ impl BlockTableStorage for Mmap {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use crate::storage::CompactParams;
-    use crate::{Array, StorageBase};
-
     // re-export
     pub(crate) use super::construct::tests::{build_from_items, filters_layout_1d};
+    use crate::storage::CompactParams;
+    use crate::{Array, StorageBase};
 
     #[test]
     fn methods_describe_blocks_and_codec() {
@@ -644,8 +643,9 @@ pub(crate) mod tests {
 
     #[test]
     fn methods_through_pointers() {
-        use crate::__private::BlockShapeFixedDims;
         use std::rc::Rc;
+
+        use crate::__private::BlockShapeFixedDims;
 
         let nd = ndarray::Array2::from_shape_fn((5, 7), |(i, j)| (i * 7 + j) as i32);
         let params = CompactParams::new().block_shape(&[2, 3]).unwrap();

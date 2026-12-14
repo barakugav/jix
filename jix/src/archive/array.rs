@@ -71,8 +71,7 @@ impl Array<Compact<TypeDyn>> {
     ///
     /// ```
     /// use jix::Array;
-    /// use jix::storage::ArchiveValidation;
-    /// use jix::storage::CompactParams;
+    /// use jix::storage::{ArchiveValidation, CompactParams};
     /// use ndarray::array;
     ///
     /// let tmp_dir = tempfile::tempdir()?;
@@ -120,8 +119,7 @@ impl Array<Compact<TypeDyn>> {
     /// use std::io::Cursor;
     ///
     /// use jix::Array;
-    /// use jix::storage::ArchiveValidation;
-    /// use jix::storage::CompactParams;
+    /// use jix::storage::{ArchiveValidation, CompactParams};
     /// use ndarray::array;
     ///
     /// // Serialize to an in-memory buffer and read it back.
@@ -320,8 +318,7 @@ impl<S: StorageBase> Array<S> {
     /// use std::io::Cursor;
     ///
     /// use jix::Array;
-    /// use jix::storage::ArchiveValidation;
-    /// use jix::storage::CompactParams;
+    /// use jix::storage::{ArchiveValidation, CompactParams};
     /// use ndarray::array;
     ///
     /// let a = Array::compact_ndarray(&array![[1i32, 2, 3, 4], [5, 6, 7, 8]])?;
@@ -574,6 +571,15 @@ mod tests {
     }
 
     #[test]
+    fn read_from_a_position_past_i64_max_fails() {
+        let a = Array::compact_ndarray(&ndarray::array![1i32, 2, 3]).unwrap();
+        let mut buf = Cursor::new(Vec::new());
+        a.write_to(&mut buf, CompactParams::default()).unwrap();
+        buf.set_position(1 << 63);
+        assert!(Array::read_from(buf, None, ArchiveValidation::Strict).is_err());
+    }
+
+    #[test]
     fn deepest_struct_dtype_round_trips() {
         use crate::dtype::{DTYPE_NESTING_MAX, Dtype};
         let mut dtype = u8::DTYPE;
@@ -671,6 +677,23 @@ mod tests {
                 .unwrap(),
             src
         );
+    }
+
+    #[test]
+    fn compaction_of_a_view_of_a_read_array_makes_the_original_blocks() {
+        let a = Array::compact_ndarray(&ndarray::array![1.5f32]).unwrap();
+        let mut bytes = Cursor::new(Vec::new());
+        a.write_to(&mut bytes, CompactParams::default()).unwrap();
+        let read = Array::read_from(Cursor::new(bytes.into_inner()), None, Default::default());
+        let read = read.unwrap().into_typed::<f32>().unwrap();
+
+        let compact_broadcast = |a: CompactArray<f32>| {
+            let b = a.broadcast(&[1_000_000]).compact().unwrap();
+            b.block_shape().to_vec()
+        };
+        let block_shape = compact_broadcast(a);
+        assert!(block_shape[0] > 1);
+        assert_eq!(compact_broadcast(read), block_shape);
     }
 
     #[test]
@@ -787,6 +810,33 @@ mod tests {
             let result = Array::read_from(Cursor::new(bytes), None, ArchiveValidation::Strict);
             assert!(result.is_err());
         }
+    }
+
+    #[test]
+    fn overlapping_block_locations_fail_strict_validation() {
+        let nd = ndarray::array![0u8, 1, 2, 3];
+        let params = CompactParams::new().block_shape(&[1]).unwrap();
+        let a = Array::compact_ndarray_with(&nd, params).unwrap();
+        let mut bytes = Cursor::new(Vec::new());
+        a.write_to(&mut bytes, CompactParams::default()).unwrap();
+        let mut bytes = bytes.into_inner();
+        // Skip the magic and the three messages to the TOC, then point every block location, right
+        // after the TOC, at the whole data section: each copy of a block would copy all of it.
+        let mut toc = 4;
+        for _ in 0..3 {
+            let len = prost::decode_length_delimiter(&bytes[toc..]).unwrap();
+            toc += prost::length_delimiter_len(len) + len;
+        }
+        let data_len = u64::from_le_bytes(bytes[toc + 24..toc + 32].try_into().unwrap());
+        for i in 0..4 {
+            let loc = toc + 32 + 12 * i;
+            bytes[loc..loc + 8].copy_from_slice(&0u64.to_le_bytes());
+            bytes[loc + 8..loc + 12].copy_from_slice(&(data_len as u32).to_le_bytes());
+        }
+        let read = |validation| Array::read_from(Cursor::new(bytes.clone()), None, validation);
+        assert!(read(ArchiveValidation::Minimal).is_ok());
+        let err = read(ArchiveValidation::Strict).unwrap_err();
+        assert_eq!(err.kind(), crate::error::ErrorKind::InvalidArchive);
     }
 
     #[test]

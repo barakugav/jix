@@ -158,7 +158,7 @@ pub fn log<'py>(array: &Bound<'py, PyAny>, base: Option<f64>) -> PyResult<PyArra
         ],
     );
     let base = base.unwrap_or(core::f64::consts::E);
-    if base <= 0.0 || base == 1.0 {
+    if !(base > 0.0 && base != 1.0) {
         return Err(PyValueError::new_err(format!(
             "log base must be a positive number other than 1, got {base}"
         )));

@@ -30,7 +30,7 @@ pub fn floor<'py>(array: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyArray>> {
     #[allow(clippy::collapsible_if)]
     if let Some((rank, _precision)) = array.rank_precision() {
         if matches!(rank, Rank::UInt | Rank::Int) {
-            return array.into_py_array(py);
+            return PyArray::readonly(&array.into_py_array(py)?);
         }
     }
 
@@ -64,7 +64,7 @@ pub fn ceil<'py>(array: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyArray>> {
     #[allow(clippy::collapsible_if)]
     if let Some((rank, _precision)) = array.rank_precision() {
         if matches!(rank, Rank::UInt | Rank::Int) {
-            return array.into_py_array(py);
+            return PyArray::readonly(&array.into_py_array(py)?);
         }
     }
 
@@ -101,7 +101,7 @@ pub fn round<'py>(array: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyArray>> {
     #[allow(clippy::collapsible_if)]
     if let Some((rank, _precision)) = array.rank_precision() {
         if matches!(rank, Rank::UInt | Rank::Int) {
-            return array.into_py_array(py);
+            return PyArray::readonly(&array.into_py_array(py)?);
         }
     }
 

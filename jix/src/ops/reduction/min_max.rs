@@ -6,30 +6,44 @@ use crate::ops::reduction::common::{
 };
 
 pub(crate) mod traits {
+    use crate::dtype::Dtyped;
     use crate::scalar::bool8;
     #[cfg(feature = "half")]
     use crate::scalar::f16;
     use crate::util::array2_map_inline;
 
+    /// The state of [`ArgMax`] and [`ArgMin`]: the running best item and its stream position.
+    #[derive(Clone, Copy, Dtyped)]
+    #[dtyped(crate = "crate")]
+    #[repr(C, packed)] // `Dtyped` requires no padding
+    pub struct ArgState<T> {
+        /// The stream position of the best item.
+        pub index: u64,
+        /// The best item.
+        pub value: T,
+    }
+
     macro_rules! define_arg_trait {
         ($Trait:ident, $what:literal) => {
             #[doc = concat!("Scalar kernel trait for the `arg", $what, "` reduction: the position of the ", $what, "imum.")]
             ///
-            /// The state is `(index, value)` of the running best. `NaN` propagates: the first
+            /// The state is the running best, an [`ArgState`]. `NaN` propagates: the first
             /// `NaN` is the best, beating every number and every later `NaN`. On ties the earlier
             /// index wins. Both as in NumPy.
             pub trait $Trait {
                 /// Fold `item`, at stream position `idx`, into `state`.
-                fn update(state: (u64, Self), item: Self, idx: u64) -> (u64, Self);
+                fn update(state: ArgState<Self>, item: Self, idx: u64) -> ArgState<Self>
+                where
+                    Self: Sized;
                 /// [`update`](Self::update) on each lane, vectorized with `simd` where the types
                 /// have SIMD support.
                 #[inline(always)]
                 fn update_bulk<const N: usize, S: fearless_simd::Simd>(
-                    states: [(u64, Self); N],
+                    states: [ArgState<Self>; N],
                     items: [Self; N],
                     indices: [u64; N],
                     simd: S,
-                ) -> [(u64, Self); N]
+                ) -> [ArgState<Self>; N]
                 where
                     Self: Sized
                 {
@@ -42,7 +56,9 @@ pub(crate) mod traits {
                     )
                 }
                 /// Combine two states folded over disjoint subsets of the stream.
-                fn merge_states(a: (u64, Self), b: (u64, Self)) -> (u64, Self);
+                fn merge_states(a: ArgState<Self>, b: ArgState<Self>) -> ArgState<Self>
+                where
+                    Self: Sized;
             }
         };
     }
@@ -57,17 +73,18 @@ pub(crate) mod traits {
             #[allow(clippy::eq_op, clippy::neg_cmp_op_on_partial_ord)]
             impl $Trait for $T {
                 #[inline(always)]
-                fn update(state: (u64, Self), item: Self, idx: u64) -> (u64, Self) {
+                fn update(state: ArgState<Self>, item: Self, idx: u64) -> ArgState<Self> {
                     // Items come in stream order: a tie keeps the earlier one.
-                    if state.1 == state.1 && !(state.1 $not_better item) {
-                        (idx, item)
+                    let best = state.value;
+                    if best == best && !(best $not_better item) {
+                        ArgState { index: idx, value: item }
                     } else {
                         state
                     }
                 }
                 #[inline(always)]
-                fn merge_states(a: (u64, Self), b: (u64, Self)) -> (u64, Self) {
-                    let ((ai, av), (bi, bv)) = (a, b);
+                fn merge_states(a: ArgState<Self>, b: ArgState<Self>) -> ArgState<Self> {
+                    let (ai, av, bi, bv) = (a.index, a.value, b.index, b.value);
                     let b_better = av == av && !(av $not_better bv);
                     let a_better = bv == bv && !(bv $not_better av);
                     // Neither is better on equal values, or two `NaN`s: the lower index.
@@ -127,7 +144,7 @@ define_reduction_op!(
 );
 impl<T> ReductionOpKernel<T> for MaxKernel
 where
-    T: crate::scalar::Maximum<Output = T>,
+    T: crate::scalar::Maximum<Output = T> + Dtyped,
 {
     type Output = T;
     type State = T;
@@ -207,7 +224,7 @@ define_reduction_op!(
 );
 impl<T> ReductionOpKernel<T> for MinKernel
 where
-    T: crate::scalar::Minimum<Output = T>,
+    T: crate::scalar::Minimum<Output = T> + Dtyped,
 {
     type Output = T;
     type State = T;
@@ -288,16 +305,18 @@ define_reduction_op!(
 );
 impl<T> ReductionOpKernel<T> for ArgMaxKernel
 where
-    T: crate::scalar::ArgMax,
+    T: crate::scalar::ArgMax + Dtyped,
 {
     type Output = u64;
-    /// `(best_idx, best_val)`.
-    type State = (u64, T);
+    type State = crate::scalar::ArgState<T>;
 
     #[inline(always)]
     fn init_state(&self, init_item: Option<(T, Option<u64>)>) -> Self::State {
         let (item, idx) = init_item.unwrap();
-        (idx.unwrap(), item)
+        crate::scalar::ArgState {
+            index: idx.unwrap(),
+            value: item,
+        }
     }
     #[inline(always)]
     fn update_state(&self, state: Self::State, item: T, idx: Option<u64>) -> Self::State {
@@ -319,7 +338,7 @@ where
     }
     #[inline(always)]
     fn finalize_state(&self, state: Self::State, _nitems: u64) -> Self::Output {
-        state.0
+        state.index
     }
     const SUPPORTS_EMPTY: bool = false;
     const PREFER_TREE_MERGE: bool = false;
@@ -370,16 +389,18 @@ define_reduction_op!(
 );
 impl<T> ReductionOpKernel<T> for ArgMinKernel
 where
-    T: crate::scalar::ArgMin,
+    T: crate::scalar::ArgMin + Dtyped,
 {
     type Output = u64;
-    /// `(best_idx, best_val)`.
-    type State = (u64, T);
+    type State = crate::scalar::ArgState<T>;
 
     #[inline(always)]
     fn init_state(&self, init_item: Option<(T, Option<u64>)>) -> Self::State {
         let (item, idx) = init_item.unwrap();
-        (idx.unwrap(), item)
+        crate::scalar::ArgState {
+            index: idx.unwrap(),
+            value: item,
+        }
     }
     #[inline(always)]
     fn update_state(&self, state: Self::State, item: T, idx: Option<u64>) -> Self::State {
@@ -401,7 +422,7 @@ where
     }
     #[inline(always)]
     fn finalize_state(&self, state: Self::State, _nitems: u64) -> Self::Output {
-        state.0
+        state.index
     }
     const SUPPORTS_EMPTY: bool = false;
     const PREFER_TREE_MERGE: bool = false;

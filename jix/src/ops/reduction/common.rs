@@ -25,7 +25,7 @@ pub(crate) trait ReductionOpKernel<T> {
     ///
     /// States may be leaked: if any kernel method panics, the engine unwinds without dropping
     /// the states it holds. This is never UB, but. may leak resources.
-    type State;
+    type State: Dtyped;
 
     /// Build the initial accumulator. `init_item` is the first stream element together with
     /// its true global stream position (0-based), or `None` when the kernel was invoked on an
@@ -242,7 +242,7 @@ impl<S: StorageBase, K> ReductionOp<S, K> {
             array.spec(),
             &dims,
             Dtype::new_ref::<K::Output>(),
-            size_of::<K::State>(),
+            Dtype::new_ref::<K::State>().itemsize() as usize, // instead of size_of to force evaluation of K::State as Dtype
             K::SUPPORTS_EMPTY,
         )?;
 
@@ -874,7 +874,7 @@ where
         } else if let Some(lanes) = K::ONE_CELL_LANES {
             lanes
         } else {
-            let per_vector = prev_power_of_two(S::u8s::LEN / size_of::<K::State>());
+            let per_vector = prev_power_of_two(S::u8s::LEN / const_max(size_of::<K::State>(), 1));
             let lanes = 8 * per_vector;
             const_max(const_min(lanes, PAIRWISE_SPLIT_THRESHOLD / 2), 8)
         };
@@ -2379,16 +2379,21 @@ pub(crate) mod tests {
         struct ZeroSizedOutputKernel;
         impl super::ReductionOpKernel<i32> for ZeroSizedOutputKernel {
             type Output = Empty;
-            type State = ();
-            fn init_state(&self, _init_item: Option<(i32, Option<u64>)>) -> Self::State {}
+            type State = Empty;
+            fn init_state(&self, _init_item: Option<(i32, Option<u64>)>) -> Self::State {
+                Empty {}
+            }
             fn update_state(
                 &self,
-                _state: Self::State,
+                state: Self::State,
                 _item: i32,
                 _idx: Option<u64>,
             ) -> Self::State {
+                state
             }
-            fn merge_states(&self, _a: Self::State, _b: Self::State) -> Self::State {}
+            fn merge_states(&self, a: Self::State, _b: Self::State) -> Self::State {
+                a
+            }
             fn finalize_state(&self, _state: Self::State, _nitems: u64) -> Self::Output {
                 Empty {}
             }

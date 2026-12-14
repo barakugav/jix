@@ -5,10 +5,9 @@ use std::path::Path;
 use jix_core::Array;
 use jix_core::StorageBase;
 use jix_core::storage::{CompactParams, StorageReadParamsMut};
-use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::inspect::{PyStaticConstant, PyStaticExpr};
 use pyo3::prelude::*;
-use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBytes, PyDict};
 use pyo3::{type_hint_identifier, type_hint_subscript};
 
@@ -218,18 +217,16 @@ impl<'a, 'py> FromPyObject<'a, 'py> for ArchiveValidation {
 ///     path_or_writer: A file path or any seekable binary file-like object with `.write()`,
 ///         `.seek()`, and `.tell()` methods (e.g. `io.BytesIO`, an open file handle). The writer
 ///         must support seeking backwards, so a file object opened in append mode (`"ab"`)
-///         raises; use `append=True` with a path instead. As with `io.RawIOBase`,
-///         `.write(b)` must only access `b` during the call, and must not keep `b` or any view of
-///         it (a slice, `np.frombuffer(b)`, ...) after it returns. `b` points into jix's memory and
-///         its release after the call is best effort: a view kept past it reads freed memory.
+///         raises; use `append=True` with a path instead. `.write(b)` gets a `bytes` object.
 ///     append: When `False` (default), the file is created and must not already exist.
 ///         When `True`, the array is appended to an existing file (or a new one is created).
 ///         Ignored when `path_or_writer` is a file-like object.
 ///     params: A dictionary with the optional keys `block_shape`, `block_size`, `codec`,
 ///         `compression_level`, `filters` and `split_byte_planes`, see
 ///         [`jix.compact()`][jix.compact]; other keys raise `TypeError` (`read_size` too, as it is
-///         not stored in the file). Unset keys are inherited from the source array. Ignored when
-///         the source is already compact.
+///         not stored in the file). Unset keys are inherited from the source array, except that
+///         setting any of `codec`, `compression_level` or `filters` resets the other two to their
+///         defaults. Ignored when the source is already compact.
 ///
 /// Examples:
 ///     ```python
@@ -300,8 +297,7 @@ pub fn write_array(
                 }
                 Err(err) => return Err(err.into()),
             };
-            let result = write_array_impl(array, BufWriter::new(&file), params);
-            if result.is_err() {
+            write_array_impl(array, BufWriter::new(&file), params).inspect_err(|_| {
                 // Don't leave a partial archive behind
                 let revert_result = match original_file_size {
                     Some(original_size) => file.set_len(original_size),
@@ -313,16 +309,17 @@ pub fn write_array(
                 if let Err(err) = revert_result {
                     eprintln!("Error cleaning up partial archive: {err}");
                 }
-            }
-            result
+            })
         })
     } else if path_or_writer.hasattr("write")? {
-        // cant detach the GIL here since the writer is a Python object
-        let mut writer = BufWriter::new(PyWriter::new(path_or_writer.clone())?);
-        let result = write_array_impl(array, &mut writer, params);
-        // Drop the buffer of a failed write instead of writing it again on drop
-        let _ = writer.into_parts();
-        result
+        let writer = PyWriter::new(path_or_writer)?;
+        py.detach(|| {
+            let mut writer = BufWriter::new(writer);
+            write_array_impl(array, &mut writer, params).inspect_err(|_| {
+                // Drop the buffer of a failed write instead of flushing it again on drop
+                let _ = writer.into_parts();
+            })
+        })
     } else {
         Err(PyTypeError::new_err(
             "Expected a file path or a file-like object with a 'write' method",
@@ -395,10 +392,10 @@ impl Read for PyReader<'_> {
 impl Seek for PyReader<'_> {
     #[inline]
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
-        let (offset, whence): (i64, i32) = match pos {
-            SeekFrom::Start(n) => (n as i64, 0),
-            SeekFrom::Current(n) => (n, 1),
-            SeekFrom::End(n) => (n, 2),
+        let (offset, whence): (i128, i32) = match pos {
+            SeekFrom::Start(n) => (n.into(), 0),
+            SeekFrom::Current(n) => (n.into(), 1),
+            SeekFrom::End(n) => (n.into(), 2),
         };
         let result = self.seek_fn.call1((offset, whence)).map_err(py_to_io_err)?;
         if !result.is_none() {
@@ -419,124 +416,98 @@ impl Seek for PyReader<'_> {
 }
 
 /// Wraps any Python file-like object that has `.write()`, `.seek()`, `.tell()` and optionally
-/// `.flush()` methods.
-struct PyWriter<'py> {
-    write_fn: Bound<'py, PyAny>,
-    seek_fn: Bound<'py, PyAny>,
-    tell_fn: Bound<'py, PyAny>,
-    flush_fn: Option<Bound<'py, PyAny>>,
+/// `.flush()` methods. It is used detached, and attaches for each call.
+struct PyWriter {
+    write_fn: Py<PyAny>,
+    seek_fn: Py<PyAny>,
+    tell_fn: Py<PyAny>,
+    flush_fn: Option<Py<PyAny>>,
 }
 
-impl<'py> PyWriter<'py> {
-    fn new(inner: Bound<'py, PyAny>) -> PyResult<Self> {
+impl PyWriter {
+    fn new(inner: &Bound<'_, PyAny>) -> PyResult<Self> {
         Ok(Self {
             write_fn: inner
                 .getattr("write")
-                .map_err(|_| PyTypeError::new_err("Object must have a 'write' method"))?,
+                .map_err(|_| PyTypeError::new_err("Object must have a 'write' method"))?
+                .unbind(),
             seek_fn: inner
                 .getattr("seek")
-                .map_err(|_| PyTypeError::new_err("Object must have a 'seek' method"))?,
+                .map_err(|_| PyTypeError::new_err("Object must have a 'seek' method"))?
+                .unbind(),
             tell_fn: inner
                 .getattr("tell")
-                .map_err(|_| PyTypeError::new_err("Object must have a 'tell' method"))?,
-            flush_fn: inner.getattr("flush").ok(),
+                .map_err(|_| PyTypeError::new_err("Object must have a 'tell' method"))?
+                .unbind(),
+            flush_fn: inner.getattr("flush").ok().map(Bound::unbind),
         })
     }
 }
 
-impl Write for PyWriter<'_> {
+impl Write for PyWriter {
     #[inline]
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let py = self.write_fn.py();
-
-        // SAFETY: A read-only memoryview pointing directly into `buf`. Python's write() must not
-        // keep the memoryview or any view derived from it after returning, the same contract
-        // CPython's BufferedWriter puts on raw.write() (documented in write_array). A view that
-        // holds a buffer export makes release() fail, which is reported as an error below.
-        let py_buf: Bound<'_, PyAny> = unsafe {
-            Bound::from_owned_ptr_or_err(
-                py,
-                pyo3::ffi::PyMemoryView_FromMemory(
-                    buf.as_ptr().cast_mut().cast::<std::ffi::c_char>(), // cast away const - we mark readonly below
-                    buf.len() as pyo3::ffi::Py_ssize_t,
-                    pyo3::ffi::PyBUF_READ, // read-only access
-                ),
-            )
-            .map_err(py_to_io_err)?
-        };
-
-        let result = self.write_fn.call1((&py_buf,));
-
-        static MEMORY_VIEW_RELEASE_FN: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
-        let memory_view_release_fn = MEMORY_VIEW_RELEASE_FN.get_or_init(py, || {
-            py.get_type::<pyo3::types::PyMemoryView>()
-                .getattr("release")
-                .expect("Failed to get memoryview release function")
-                .into()
-        });
-        memory_view_release_fn
-            .bind(py)
-            .call1((&py_buf,))
-            .map_err(|_| {
-                py_to_io_err(PyRuntimeError::new_err(
-                    "write() kept a reference to its buffer after returning",
-                ))
-            })?;
-
-        let result = result.map_err(py_to_io_err)?;
-        if result.is_none() {
-            return Ok(buf.len());
-        }
-        let n = result.extract::<usize>().map_err(py_to_io_err)?;
-        if n > buf.len() {
-            return Err(io::Error::other(format!(
-                "write() reported {n} bytes written for a buffer of {}",
-                buf.len()
-            )));
-        }
-        Ok(n)
+        Python::attach(|py| {
+            let result = self
+                .write_fn
+                .call1(py, (PyBytes::new(py, buf),))
+                .map_err(py_to_io_err)?;
+            if result.is_none(py) {
+                return Ok(buf.len());
+            }
+            let n = result.extract::<usize>(py).map_err(py_to_io_err)?;
+            if n > buf.len() {
+                return Err(io::Error::other(format!(
+                    "write() reported {n} bytes written for a buffer of {}",
+                    buf.len()
+                )));
+            }
+            Ok(n)
+        })
     }
 
     #[inline]
     fn flush(&mut self) -> io::Result<()> {
         // flush() is optional on the Python side.
         if let Some(flush_fn) = &self.flush_fn {
-            flush_fn.call0().map_err(py_to_io_err)?;
+            Python::attach(|py| flush_fn.call0(py).map_err(py_to_io_err))?;
         }
         Ok(())
     }
 }
 
-impl Seek for PyWriter<'_> {
+impl Seek for PyWriter {
     #[inline]
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
         // Python's seek(offset, whence) where whence:
         //   0 = SEEK_SET, 1 = SEEK_CUR, 2 = SEEK_END
-        let (offset, whence): (i64, i32) = match pos {
-            SeekFrom::Start(n) => (n as i64, 0),
-            SeekFrom::Current(n) => (n, 1),
-            SeekFrom::End(n) => (n, 2),
+        let (offset, whence): (i128, i32) = match pos {
+            SeekFrom::Start(n) => (n.into(), 0),
+            SeekFrom::Current(n) => (n.into(), 1),
+            SeekFrom::End(n) => (n.into(), 2),
         };
 
         // seek() may return the new absolute position, or None.
-        let result = self.seek_fn.call1((offset, whence)).map_err(py_to_io_err)?;
-
-        if !result.is_none() {
-            result.extract::<u64>().map_err(py_to_io_err)
-        } else {
+        let result = Python::attach(|py| {
+            let result = self.seek_fn.call1(py, (offset, whence))?;
+            if result.is_none(py) {
+                Ok(None)
+            } else {
+                result.extract::<u64>(py).map(Some)
+            }
+        })
+        .map_err(py_to_io_err)?;
+        match result {
+            Some(position) => Ok(position),
             // Fall back to tell() to get the position.
-            self.stream_position()
+            None => self.stream_position(),
         }
     }
 
     #[inline]
     fn stream_position(&mut self) -> io::Result<u64> {
         // Python's tell() returns the current position.
-        self.tell_fn
-            .call0()
-            .map_err(py_to_io_err)?
-            .extract::<u64>()
-            .map_err(py_to_io_err)
+        Python::attach(|py| self.tell_fn.call0(py)?.extract::<u64>(py)).map_err(py_to_io_err)
     }
 }
 

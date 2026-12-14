@@ -464,10 +464,10 @@ impl<S: PlainStorageMethods> Array<S> {
         let mut strides = D::zeros(ndim);
         for d in 0..ndim {
             let stride = self.strides()[d];
-            strides[d] = if stride.is_multiple_of(size_of::<S::Item>()) {
+            strides[d] = if shape[d] == 1 {
+                0 // never stepped, its stride may be anything
+            } else if stride.is_multiple_of(size_of::<S::Item>()) {
                 stride / size_of::<S::Item>()
-            } else if shape[d] == 1 {
-                0 // never stepped
             } else {
                 bail!(
                     InvalidArgument,
@@ -485,15 +485,13 @@ impl<S: PlainStorageMethods> Array<S> {
     ///
     /// # Errors
     ///
-    /// Same as [`as_ndarray`](Self::as_ndarray), and
-    /// [`InvalidArgument`](crate::error::ErrorKind::InvalidArgument) if elements may overlap in
-    /// memory, e.g. a broadcast dim. Only possible for arrays made with [`PlainBase::new`].
+    /// Same as [`as_ndarray`](Self::as_ndarray).
     ///
     /// # Examples
     ///
     /// ```
     /// use jix::Array;
-    /// use ndarray::{array, s, Ix2};
+    /// use ndarray::{Ix2, array, s};
     ///
     /// let mut a = Array::plain_ndarray(array![[1i32, 2, 3], [4, 5, 6]])?;
     /// a.as_ndarray_mut::<Ix2>()?.slice_mut(s![.., 1]).fill(0);
@@ -517,23 +515,6 @@ impl<S: PlainStorageMethods> Array<S> {
         for (stride, &s) in std::iter::zip(strides.slice_mut(), view.strides()) {
             *stride = s as usize;
         }
-
-        // Walk the stepped dims from the innermost (smallest stride) out: each must step over
-        // all the elements of the dims inside it.
-        let mut dims = (0..dim.ndim())
-            .filter(|&d| dim[d] > 1)
-            .collect::<DimArray<usize>>();
-        dims.sort_by_key(|&d| strides[d]);
-        let mut span = 1;
-        for d in dims {
-            ensure!(
-                strides[d] >= span,
-                InvalidArgument,
-                "Can't create mutable ndarray view: elements may overlap in memory"
-            );
-            span += (dim[d] - 1) * strides[d];
-        }
-
         let ptr = self.data_ptr_mut().cast::<S::Item>();
         Ok(unsafe { ndarray::ArrayViewMut::from_shape_ptr(dim.strides(strides), ptr) })
     }
@@ -572,7 +553,8 @@ impl<S: PlainStorageMethods> Array<S> {
     /// use ndarray::array;
     ///
     /// let mut a = Array::plain_ndarray(array![[1i32, 2], [3, 4]])?;
-    /// a.plain_view_mut().assign_ndarray(&[1, 0], &array![[30, 40]])?;
+    /// a.plain_view_mut()
+    ///     .assign_ndarray(&[1, 0], &array![[30, 40]])?;
     /// assert_eq!(a.to_ndarray()?, array![[1, 2], [30, 40]]);
     /// # Ok::<(), jix::Error>(())
     /// ```
@@ -645,6 +627,26 @@ mod tests {
         assert!(!a.is_standard_layout());
         assert!(a.is_contiguous());
         assert_eq!(a.as_ndarray::<ndarray::IxDyn>().unwrap(), permuted);
+    }
+
+    #[test]
+    fn as_ndarray_of_a_length_1_dim_with_a_huge_stride() {
+        use crate::dtype::Dtyped;
+        use crate::storage::PlainView;
+
+        let data = [1u8, 2, 3];
+        let a = unsafe {
+            Array::<PlainView<'_, u8>>::plain_ndarray_ptr(
+                data.as_ptr(),
+                &[1, 3],
+                &[usize::MAX, 1],
+                u8::DTYPE,
+            )
+        }
+        .unwrap();
+        let view = a.as_ndarray::<ndarray::Ix2>().unwrap();
+        assert_eq!(view, array![[1u8, 2, 3]]);
+        assert_eq!(view.strides(), &[0, 1]);
     }
 
     #[test]
@@ -920,38 +922,48 @@ mod tests {
     }
 
     #[test]
-    fn as_ndarray_mut_rejects_overlapping_elements() {
+    fn writable_plain_rejects_overlapping_elements() {
         use crate::TypeDyn;
         use crate::dtype::Dtyped;
         use crate::error::ErrorKind;
-        use crate::storage::{PlainBase, PlainDataViewMut};
+        use crate::storage::plain::{PlainDataOwned, PlainDataOwnedImmutable};
+        use crate::storage::{Plain, PlainBase, PlainViewMut};
 
         let mut data = [1i32, 2, 3, 4, 5, 6];
         let make = |data: &mut [i32; 6], shape: &[u64], strides: &[usize]| {
             let ptr = data.as_mut_ptr().cast::<u8>();
-            let storage = unsafe {
-                PlainBase::<_, TypeDyn>::new(
-                    PlainDataViewMut::new(),
+            unsafe {
+                Array::<PlainViewMut<'_, i32>>::plain_ndarray_ptr_mut(
                     ptr,
                     shape,
                     strides,
                     i32::DTYPE,
                 )
             }
-            .unwrap();
-            Array::from_storage(storage).into_typed::<i32>().unwrap()
         };
         // A broadcast dim, and rows that overlap by one element
         for (shape, strides) in [([3, 2], [0, 4]), ([2, 3], [8, 4])] {
-            let mut a = make(&mut data, &shape, &strides);
-            let err = a.as_ndarray_mut::<ndarray::Ix2>().unwrap_err();
+            let err = make(&mut data, &shape, &strides).map(|_| ()).unwrap_err();
             assert_eq!(err.kind(), ErrorKind::InvalidArgument);
         }
         // Rows that touch but don't overlap, and a length-1 dim with a zero stride
         for (shape, strides) in [([2, 2], [8, 4]), ([1, 4], [0, 4])] {
-            let mut a = make(&mut data, &shape, &strides);
+            let mut a = make(&mut data, &shape, &strides).unwrap();
             a.as_ndarray_mut::<ndarray::Ix2>().unwrap().fill(7);
         }
         assert_eq!(data, [7, 7, 7, 7, 5, 6]);
+
+        // Owned data, a broadcast is fine only if it is never written
+        let data = PlainDataOwned::alloc(8, 4).unwrap();
+        let ptr = data.as_ptr();
+        let owned = unsafe {
+            Array::<Plain<TypeDyn>>::plain_owned(data, ptr, &[3, 2], &[0, 4], i32::DTYPE)
+        };
+        assert!(owned.is_err());
+        let data = PlainDataOwned::alloc(8, 4).unwrap();
+        let ptr = data.as_ptr();
+        let (raw, layout) = data.into_raw_parts();
+        let data = unsafe { PlainDataOwnedImmutable::from_raw_parts(raw, layout) };
+        assert!(unsafe { PlainBase::new(data, ptr, &[3, 2], &[0, 4], i32::DTYPE) }.is_ok());
     }
 }

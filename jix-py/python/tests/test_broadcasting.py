@@ -431,3 +431,11 @@ def test_where_broadcast_sub_index():
 
     idx = (slice(1, 3), slice(1, 4))
     np.testing.assert_array_equal(result[idx], expected[idx])
+
+
+def test_scalar_op_on_a_broadcast_of_almost_2_pow_64_elements():
+    # A * B fits u64 with less than B to spare: a scalar operand must not pad the shape to blocks
+    b = 2**31 + 1
+    a = (2**64 - 1) // b
+    y = jix.broadcast(jix.asarray(np.full((1, 1), 7, np.uint8)), (a, b))
+    assert int((y + 1)[a - 1, b - 1]) == 8

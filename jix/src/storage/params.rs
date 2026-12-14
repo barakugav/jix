@@ -3,13 +3,15 @@ use std::sync::{Arc, LazyLock};
 use crate::codec::{Codec, CodecParams, Filter};
 use crate::context::CacheScope;
 use crate::dtype::{Dtype, Itemsize};
-use crate::error::{Result, check_dtype_size_nonzero, check_ndim, check_shape_overflow, ensure};
+use crate::error::{
+    Result, check_dtype_size_nonzero, check_ndim, check_shape_overflow, ensure, error,
+};
 use crate::storage::cache_id::{ArrayCacheId, ArrayCacheIdSet};
 use crate::storage::compact::BlockSize;
 use crate::util::{
     DimArray, DimBitmap, DimIdx, DimPermutation, Idx, IterExt, ScaleWeight, scale_read_shape,
 };
-use crate::{Array, BLOCK_SIZE_BYTES_MAX, Dimension, StorageBase, dim_arr};
+use crate::{Array, BLOCK_SIZE_BYTES_MAX, Dimension, NDIM_MAX, StorageBase, dim_arr};
 
 const ELEMENT_COST_MAX: f32 = u64::MAX as f32; // 2^64
 
@@ -87,6 +89,12 @@ impl Default for ReadParams {
 }
 
 impl ReadParams {
+    pub(crate) fn default_for_block_size(block_size: u64) -> Self {
+        let read_size = ReadSize::default();
+        let read_size = ReadSize::new(read_size.min.max(block_size), read_size.max);
+        Self { read_size }
+    }
+
     /// The target byte range `(min, max)` for a single read region, see
     /// [`set_read_size`](Self::set_read_size).
     #[inline]
@@ -386,9 +394,9 @@ impl CompactParams {
     /// - `block_shape_fixed_dims` - requires `block_shape`. Defaults to all-fixed for an explicit
     ///   `block_shape` and all-non-fixed for an auto-computed one. Non-fixed dims are rescaled
     ///   toward `block_size`. See [`DimBitmap`].
-    /// - `block_size` - the L1 data cache size when the block shape is not fully fixed, else the
-    ///   block shape's size in bytes. Capped at `BLOCK_SIZE_BYTES_MAX`.
-    /// - `read_params` - a read size derived from the L1 and L2 cache sizes, at least one block.
+    /// - `block_size` - the L1 data cache size, capped at `BLOCK_SIZE_BYTES_MAX`.
+    /// - `read_params` - a read size derived from the L1 and L2 cache sizes, with a minimum of at
+    ///   least `block_size` and one block.
     ///
     /// # Errors
     ///
@@ -402,7 +410,6 @@ impl CompactParams {
     pub(crate) fn tune(&mut self, shape: &[u64], dtype: &Dtype) -> Result<()> {
         let block_shape = self.block_shape.clone();
         let block_shape_fixed_dims = self.block_shape_fixed_dims;
-        let mut block_size = self.block_size;
 
         let ndim = shape.len();
         check_ndim(ndim)?;
@@ -427,17 +434,16 @@ impl CompactParams {
             block_shape_fixed_dims.len()
         );
         let fixed_block_shape = block_shape_fixed_dims.all();
-        // Compute block_size if not specified, and if it cant be computed from block_shape
-        if block_size.is_none() && (block_shape.is_none() || !fixed_block_shape) {
-            block_size = Some(cache_sizes.l1_data as u64);
-        }
-        let block_size = block_size.map(|n| n.min(BLOCK_SIZE_BYTES_MAX));
+        let block_size = self
+            .block_size
+            .unwrap_or(cache_sizes.l1_data as u64)
+            .min(BLOCK_SIZE_BYTES_MAX);
         // Compute block shape
         let mut block_shape = block_shape.unwrap_or_else(|| {
             Self::scale_block_shape(
                 &dim_arr(ndim, |_| 1),
                 &dim_arr(ndim, |_| true),
-                block_size.unwrap() / itemsize,
+                block_size / itemsize,
                 shape,
             )
         });
@@ -471,7 +477,7 @@ impl CompactParams {
                     }
                 }),
                 &dim_arr(ndim, |dim| !block_shape_fixed_dims.get(dim)),
-                block_size.unwrap() / itemsize,
+                block_size / itemsize,
                 shape,
             );
         }
@@ -489,13 +495,17 @@ impl CompactParams {
             .iter()
             .map(|&b| b as u64)
             .chain([itemsize])
-            .try_shape_product();
-        ensure!(
-            block_bytes.is_some_and(|n| n <= BLOCK_SIZE_BYTES_MAX),
-            InvalidArgument,
-            "block_shape {block_shape:?} with itemsize {itemsize} is larger than the maximum of \
-             {BLOCK_SIZE_BYTES_MAX} bytes per block"
-        );
+            .try_shape_product()
+            .filter(|&n| n <= BLOCK_SIZE_BYTES_MAX)
+            .ok_or_else(|| {
+                error!(
+                    InvalidArgument,
+                    "block_shape {:?} with itemsize {} exceeds the maximum of {} bytes per block",
+                    block_shape,
+                    itemsize,
+                    BLOCK_SIZE_BYTES_MAX
+                )
+            })?;
         // The archive reader checks this, so a written array can always be read back
         let padded_shape = shape
             .iter()
@@ -506,22 +516,11 @@ impl CompactParams {
             InvalidShapeOperation,
             "shape {shape:?} padded to block_shape {block_shape:?} has too many items"
         );
-        // Update block_size to block_shape.product() if it is not specified
-        let block_size = block_size
-            .unwrap_or_else(|| {
-                block_shape
-                    .iter()
-                    .map(|&b| b as u64)
-                    .try_shape_product()
-                    .unwrap()
-                    * itemsize
-            })
-            .max(1);
-        self.read_params.get_or_insert_with(|| {
-            let read_size = ReadSize::default(); // derived from cache sizes
-            let read_size = ReadSize::new(read_size.min.max(block_size), read_size.max);
-            ReadParams { read_size }
-        });
+        let block_size = block_size.max(1);
+        // Read at least one block
+        let read_size_min = block_size.max(block_bytes);
+        self.read_params
+            .get_or_insert_with(|| ReadParams::default_for_block_size(read_size_min));
 
         self.block_shape = Some(block_shape);
         self.block_shape_fixed_dims = Some(block_shape_fixed_dims);
@@ -771,6 +770,27 @@ impl ArraySpecOwned {
         }
     }
 
+    pub(crate) fn new_uncompressed(
+        shape: &DimArray<u64>,
+        dtype: &Dtype,
+        flags: ArraySpecFlags,
+    ) -> Result<Self> {
+        let ndim = shape.len();
+        debug_assert!(ndim <= NDIM_MAX); // enforced by DimArray capacity
+        check_dtype_size_nonzero(dtype)?;
+        check_shape_overflow(shape, dtype.itemsize() as u64)?;
+        let block_size =
+            (crate::util::cpu_cache::cache_sizes().l1_data as u64).clamp(1, BLOCK_SIZE_BYTES_MAX);
+        Ok(Self::new(
+            dim_arr(ndim, |_| 1),
+            DimBitmap::filled(ndim, false),
+            block_size,
+            ReadParams::default_for_block_size(block_size),
+            None,
+            flags,
+        ))
+    }
+
     #[inline]
     pub(crate) fn as_ref(&self) -> ArraySpec<'_> {
         ArraySpec {
@@ -883,6 +903,7 @@ impl<'a> ArraySpec<'a> {
             max_shape,
             array_shape,
             read_size_nitems,
+            u64::MAX,
             self.read_shape_scale_weight(),
             order.iter(),
         );

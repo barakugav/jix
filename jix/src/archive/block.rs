@@ -174,7 +174,16 @@ where
             .map_err(Error::io)?;
 
         let blocks_loc_offset = writer.stream_position().map_err(Error::io)?;
-        let block_data_offset = blocks_loc_offset + nblocks * size_of::<BlockLocation>() as u64;
+        let block_data_offset =
+            blocks_loc_offset.checked_add(nblocks * size_of::<BlockLocation>() as u64);
+        ensure!(
+            writer.base_offset <= toc_offset
+                && toc_offset <= blocks_loc_offset
+                && block_data_offset.is_some_and(|o| o <= i64::MAX as u64),
+            InvalidArgument,
+            "unexpected stream positions {toc_offset} and {blocks_loc_offset}, an archive must end before i64::MAX"
+        );
+        let block_data_offset = block_data_offset.unwrap();
 
         // Seek to data section; the loop writes there without seeking.
         writer
@@ -416,6 +425,16 @@ where
                 InvalidArchive,
                 "invalid block location: an (offset, len) pair is out of bounds"
             );
+            // Blocks should not overlap, so their lengths add up to at most the data section length
+            let blocks_len_total = blocks_loc
+                .iter()
+                .fold(0u64, |total, loc| total.saturating_add(loc.len() as u64));
+            ensure!(
+                blocks_len_total <= data_len,
+                InvalidArchive,
+                "invalid block locations: their lengths add up to {blocks_len_total} bytes, more \
+                 than the {data_len} bytes of block data section"
+            );
         }
 
         let dtype = header
@@ -462,8 +481,11 @@ impl BlockTableStorageRead for Owned {
             InvalidArchive,
             "section size is not a multiple of item size"
         );
-        let len = usize::try_from(section.size / size_of::<T>() as u64)
-            .map_err(|_| error!(InvalidArchive, "section size {} is too large", section.size))?;
+        let too_large = || error!(InvalidArchive, "section size {} is too large", section.size);
+        if section.size > isize::MAX as u64 {
+            return Err(too_large());
+        }
+        let len = (section.size / size_of::<T>() as u64) as usize;
 
         reader
             .seek_relative_to_base(section.offset)
@@ -472,7 +494,10 @@ impl BlockTableStorageRead for Owned {
         // read in chunks, as we treat the section length as potentially untrusted and large.
         while data.len() < len {
             let start = data.len();
-            data.resize((start * 2).max(4096).min(len), MaybeUninit::zeroed());
+            let new_len = (start * 2).max(4096).min(len);
+            let more = new_len - start;
+            data.try_reserve_exact(more).map_err(|_| too_large())?;
+            data.resize(new_len, MaybeUninit::zeroed());
             let chunk = unsafe { cast_slice_mut::<MaybeUninit<T>, u8>(&mut data[start..]) };
             reader
                 .reader_mut()

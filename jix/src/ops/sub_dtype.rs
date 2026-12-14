@@ -1,7 +1,10 @@
 use std::marker::PhantomData;
 
+use crate::array::storage_read_data_tiled;
 use crate::element_type::check_element_type;
+use crate::error::check_region_size;
 use crate::ops::prelude::*;
+use crate::storage::params::ReadSize;
 
 /// Extracts one named field from a struct dtype array.
 ///
@@ -65,7 +68,6 @@ where
             "dtype {src_dtype} does not have a field named '{sub_field}'"
         );
         let (offset, dtype) = sub_field_spec.unwrap();
-        check_dtype_size_nonzero(dtype)?;
 
         check_element_type::<ET>(dtype)?;
         let inner_spec = array.spec();
@@ -105,6 +107,24 @@ where
     ) -> Result<()> {
         check_out_buf(&out, self.shape(), index, self.dtype().itemsize() as usize)?;
         let dst_dtype = self.dtype();
+
+        let inner_spec = self.array.spec();
+        let inner_itemsize = self.array.dtype().itemsize();
+        let inner_read_too_big = check_region_size(index.size(), inner_itemsize as usize).is_err();
+        if inner_spec.flags().read_tiling() != ReadTiling::ZeroCopy || inner_read_too_big {
+            // Readers request to read a region sized by this array itemsize, and we would prefer
+            // to just forward this read to the inner array, but when the inner's dtype is much
+            // larger we split it to smaller reads.
+            let read_size = context.read_size();
+            let nitems = index.size().iter().product::<usize>() as u64;
+            if nitems > 8 * read_size.nitems(inner_itemsize).1 || inner_read_too_big {
+                let scale =
+                    |bytes: u64| bytes / inner_itemsize as u64 * dst_dtype.itemsize() as u64;
+                let read_size = ReadSize::new(scale(read_size.min), scale(read_size.max));
+                return storage_read_data_tiled(self, index, context, out, read_size);
+            }
+        }
+
         let tmp = self.array.read_data_pull(index, context)?;
 
         match out.0 {
@@ -174,7 +194,7 @@ impl<S: StorageBase> Array<S> {
     /// # Panics
     ///
     /// Panics if the array dtype is not a struct dtype, has an inner shape or has no field with the
-    /// given name, or if the field dtype is zero-sized or not `T` (in case `T` is not
+    /// given name, or if the field dtype is not `T` (in case `T` is not
     /// [`TypeDyn`](crate::TypeDyn)).
     #[track_caller]
     pub fn dtype_sub_field<T>(self, sub_field: &str) -> Array<SubDtype<S, T>>
@@ -190,9 +210,30 @@ impl<S: StorageBase> Array<S> {
 mod tests {
     use ndarray::array;
 
-    use crate::dtype::Dtyped;
     use crate::storage::{Index, StorageExt};
     use crate::{Array, TypeDyn};
+
+    #[test]
+    fn field_of_a_wide_struct_is_read_in_pieces() {
+        #[derive(Copy, Clone, crate::dtype::Dtyped)]
+        #[dtyped(crate = "crate")]
+        #[repr(C)]
+        struct Record {
+            label: u32,
+            payload: [u8; 1020],
+        }
+        let records = (0..100u32).map(|label| Record {
+            label,
+            payload: [7; 1020],
+        });
+        let mut a = Array::compact_ndarray(&ndarray::Array1::from_iter(records)).unwrap();
+        // 4 records per read, the 100 labels are one read at their own itemsize
+        a.read_params_mut().set_read_size((1024, 4096));
+        let labels = a.dtype_sub_field::<u32>("label");
+        let expected = ndarray::Array1::from_iter(0..100u32);
+        assert_eq!(labels.to_ndarray().unwrap(), expected);
+        assert_eq!(labels.compact().unwrap().to_ndarray().unwrap(), expected);
+    }
 
     #[derive(Copy, Clone, PartialEq, Debug, crate::dtype::Dtyped)]
     #[dtyped(crate = "crate")]
@@ -245,12 +286,12 @@ mod tests {
         let field = za.dtype_sub_field::<i32>("y");
         let ctx = Context::default();
 
-        // Pull path (out = None) must return a strided view of the parent buffer, not a copy.
+        // Pull path (out = None) must return a strided view of the inner buffer, not a copy.
         let view = field
             .storage()
             .read_data_pull(&Index::new(&[0], &[3]).unwrap(), &ctx)
             .unwrap();
-        // The give-away that it is zero-copy: the stride is the parent struct's stride (8 bytes),
+        // The give-away that it is zero-copy: the stride is the inner struct's stride (8 bytes),
         // not the field-packed stride (4) that a materialized copy would carry.
         assert_eq!(view.strides(), &[std::mem::size_of::<Pair>()]);
 
@@ -301,50 +342,5 @@ mod tests {
             crate::util::assert_array_matches(&za.view().dtype_sub_field::<i32>("x"), &expected_x);
             crate::util::assert_array_matches(&za.view().dtype_sub_field::<i32>("y"), &expected_y);
         }
-    }
-
-    #[test]
-    fn zero_itemsize_field_is_rejected() {
-        // A struct may legally carry a zero-sized field, and `SubDtype` hands that field's dtype back
-        // verbatim. The resulting view reuses the parent's spec, so it never passes through
-        // `CompactParams::tune` - the check has to live in `SubDtype::new`.
-        #[derive(Copy, Clone, PartialEq, Debug, crate::dtype::Dtyped)]
-        #[dtyped(crate = "crate")]
-        #[repr(C)]
-        struct Empty {}
-
-        #[derive(Copy, Clone, PartialEq, Debug, crate::dtype::Dtyped)]
-        #[dtyped(crate = "crate")]
-        #[repr(C)]
-        struct WithEmpty {
-            nothing: Empty,
-            value: i32,
-        }
-
-        assert_eq!(Empty::DTYPE.itemsize(), 0);
-        let items = ndarray::array![
-            WithEmpty {
-                nothing: Empty {},
-                value: 1
-            },
-            WithEmpty {
-                nothing: Empty {},
-                value: 2
-            },
-        ];
-        let za = Array::compact_ndarray(&items).unwrap();
-
-        let err = crate::ops::SubDtype::<_, TypeDyn>::new_array(za.view(), "nothing")
-            .map(|_| ())
-            .unwrap_err();
-        assert_eq!(err.kind(), crate::error::ErrorKind::UnsupportedDtype);
-
-        // The sibling field of a real size is still fine.
-        let values = za
-            .view()
-            .dtype_sub_field::<i32>("value")
-            .to_ndarray()
-            .unwrap();
-        assert_eq!(values, array![1, 2]);
     }
 }

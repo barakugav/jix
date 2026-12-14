@@ -85,7 +85,7 @@ pub fn broadcast<'py>(
 
     if &new_shape == array.shape() {
         // no-op if already the right shape
-        return Ok(py_arr);
+        return PyArray::readonly(&py_arr);
     }
 
     let array = broadcast_array(array.clone(), new_shape.as_slice()).into_py_result()?;
@@ -439,7 +439,7 @@ pub fn insert_dim<'py>(
     let py = py_arr.py();
     let array = &py_arr.get().arr;
     if dim.is_empty() {
-        return Ok(py_arr); // no-op if no dims to insert
+        return PyArray::readonly(&py_arr); // no-op if no dims to insert
     }
     // numpy.expand_dims semantics: each dim indexes the output (larger) shape.
     let out_ndim = array.ndim() + dim.len();
@@ -518,7 +518,7 @@ pub fn remove_dim<'py>(
     let array = &py_arr.get().arr;
     let dims = normalize_dims(&dim.into_dim_array()?, array.ndim())?;
     if dims.is_empty() {
-        return Ok(py_arr); // no-op if no dims to remove
+        return PyArray::readonly(&py_arr); // no-op if no dims to remove
     }
     let ret =
         jix_core::ops::RemoveDim::new_array(array.clone(), dims.as_slice()).into_py_result()?;
@@ -623,7 +623,7 @@ pub fn permute_dims<'py>(
         None => (0..ndim).rev().collect(),
     };
     if dims.len() == ndim && dims.iter().enumerate().all(|(i, &d)| i == d) {
-        return Ok(py_arr); // no-op permutation
+        return PyArray::readonly(&py_arr); // no-op permutation
     }
     let ret = jix_core::ops::PermuteDims::new_array(array.clone(), &dims).into_py_result()?;
     let ret = PyArray::new(ret.into_any());
@@ -764,7 +764,7 @@ pub fn reshape<'py>(
 
     if &new_shape == array.shape() {
         // no-op if already the right shape
-        return Ok(py_arr);
+        return PyArray::readonly(&py_arr);
     }
 
     let array = jix_core::ops::Reshape::new_array(array.clone(), new_shape.as_slice())
@@ -880,7 +880,7 @@ pub fn concatenate<'py>(arrays: Vec<Bound<'py, PyAny>>, dim: Dim) -> PyResult<Bo
     if arrays.len() == 1 && dim < ndim {
         // no-op if only one array
         let [array] = py_arrays.try_into().unwrap();
-        return Ok(array);
+        return PyArray::readonly(&array);
     }
     let ret = jix_core::ops::Concatenate::new_array(arrays, dim).into_py_result()?;
     let ret = PyArray::new(ret.into_any());
@@ -1029,7 +1029,7 @@ pub fn repeat<'py>(
     let array = &py_arr.get().arr;
     let dim = normalize_dim_optional(dim, array.ndim())?;
     if repeats == 1 {
-        return Ok(py_arr); // no-op
+        return PyArray::readonly(&py_arr); // no-op
     }
     let ret = jix_core::ops::Repeat::new_array(array.clone(), repeats, dim).into_py_result()?;
     let ret = PyArray::new(ret.into_any());
@@ -1090,7 +1090,7 @@ pub fn flip<'py>(
     let dim = dim.as_ref().map(|a| a.as_slice());
     let dims = normalize_dims_optional(dim, ndim)?;
     if dims.is_empty() {
-        return Ok(py_arr); // no-op if no dims to flip
+        return PyArray::readonly(&py_arr); // no-op if no dims to flip
     }
     let ret = jix_core::ops::Flip::new_array(array.clone(), dims.as_slice()).into_py_result()?;
     let ret = PyArray::new(ret.into_any());
@@ -1146,7 +1146,7 @@ pub fn roll<'py>(
     let core = &py_arr.get().arr;
     let dim = normalize_dim_optional(dim, core.ndim())?;
     if shift == 0 {
-        return Ok(py_arr); // no-op if no shift
+        return PyArray::readonly(&py_arr); // no-op if no shift
     }
     let ret = jix_core::ops::Roll::new_array(core.clone(), shift, dim).into_py_result()?;
     let ret = PyArray::new(ret.into_any());
@@ -1211,7 +1211,7 @@ pub fn tile<'py>(
     let core = &py_arr.get().arr;
     let dim = normalize_dim_optional(dim, core.ndim())?;
     if repeats == 1 {
-        return Ok(py_arr); // no-op
+        return PyArray::readonly(&py_arr); // no-op
     }
     let ret = jix_core::ops::Tile::new_array(core.clone(), repeats, dim).into_py_result()?;
     let ret = PyArray::new(ret.into_any());

@@ -441,8 +441,8 @@ impl Dtype {
     ///   the struct. Names must be unique.
     ///
     /// The fields must cover every byte of the struct without gaps or overlap; padding is not
-    /// supported and has to be given as an explicit field. The itemsize is the end of the last
-    /// field.
+    /// supported and has to be given as an explicit field. A field can't be zero-sized. The
+    /// itemsize is the end of the last field.
     ///
     /// The layout is detected as aligned if every field sits at a multiple of its alignment and the
     /// itemsize is a multiple of the maximum field alignment, and as packed otherwise. See
@@ -552,8 +552,9 @@ impl Dtype {
     ///
     /// The fields must be given in offset order and cover every byte of one element (`itemsize`
     /// divided by the shape product) without gaps or overlap: padding is not supported and has to
-    /// be given as an explicit field. With an alignment of 1 the struct is packed, otherwise it
-    /// must be a valid aligned layout. See [`Self::is_aligned`] for details.
+    /// be given as an explicit field. A field can't be zero-sized. With an alignment of 1 the
+    /// struct is packed, otherwise it must be a valid aligned layout. See [`Self::is_aligned`] for
+    /// details.
     ///
     /// ```rust
     /// use jix::dtype::{Alignment, Dtype, Dtyped, Itemsize};
@@ -703,6 +704,11 @@ impl Dtype {
                 seen_names.insert(name),
                 InvalidArgument,
                 "duplicate field name `{name}` in struct dtype"
+            );
+            ensure!(
+                field.dtype.itemsize() > 0,
+                InvalidArgument,
+                "struct dtype field `{name}` is zero-sized, which is not supported"
             );
             ensure!(
                 field.offset == expected_offset,
@@ -1158,6 +1164,7 @@ impl std::fmt::Debug for OwnedFields {
 /// type-erased and typed arrays (such as [`ndarray::ArrayBase`]) check it against `T::DTYPE`.
 ///
 /// The trait requires `Copy`, so element types cannot implement `Drop`.
+/// A struct field can't be zero-sized either, so the derive rejects one.
 ///
 /// The derive macro [`Dtyped`] implements this trait for structs.
 /// ```rust
@@ -1497,6 +1504,18 @@ mod tests {
             ("b".to_string(), 8, f64::DTYPE),
         ]);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn from_fields_zero_sized_field_errors() {
+        let empty = Dtype::from_fields(vec![]).unwrap();
+        for offset in [0, 4] {
+            let result = Dtype::from_fields(vec![
+                ("a".to_string(), 0, i32::DTYPE),
+                ("z".to_string(), offset, empty.clone()),
+            ]);
+            assert!(result.is_err());
+        }
     }
 
     #[test]
@@ -2070,19 +2089,6 @@ mod tests {
         d.set_shape(&[2, 3]).unwrap();
         assert_eq!(d.shape(), &[2, 3]);
         assert_eq!(d.itemsize(), 0);
-    }
-
-    #[test]
-    fn zero_size_field_does_not_affect_parent_layout() {
-        let empty = Dtype::from_fields(vec![]).unwrap();
-        let d = Dtype::from_fields(vec![
-            ("e".to_string(), 0, empty),
-            ("x".to_string(), 0, i32::DTYPE),
-        ])
-        .unwrap();
-        assert_eq!(d.itemsize(), 4);
-        assert_eq!(d.alignment().as_usize(), 4);
-        assert_eq!(d.fields().unwrap().len(), 2);
     }
 
     #[test]

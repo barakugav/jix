@@ -2,6 +2,8 @@
 
 import io
 import pickle
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -114,30 +116,52 @@ def test_write_array_bytesio_roundtrip():
     np.testing.assert_array_equal(a2.numpy(), a.numpy())
 
 
-def test_write_array_writer_keeps_buffer_raises():
+def test_write_array_writer_gets_bytes_it_may_keep():
     class Writer(io.BytesIO):
+        def __init__(self):
+            super().__init__()
+            self.kept = []
+
         def write(self, b):
-            self.kept = pickle.PickleBuffer(b)
+            self.kept.append(b)
             return super().write(b)
 
-    with pytest.raises(RuntimeError, match="kept a reference"):
-        jix.write_array(make_array([1.0, 2.0]), Writer())
+    a = make_array([1.0, 2.0])
+    writer = Writer()
+    jix.write_array(a, writer)
+    assert writer.kept and all(type(b) is bytes for b in writer.kept)
+    writer.seek(0)
+    np.testing.assert_array_equal(jix.read_array(writer).numpy(), a.numpy())
 
 
-def test_write_array_buffer_is_read_only_and_released():
-    calls = []
-
-    class Writer(io.BytesIO):
-        def write(self, b):
-            calls.append((b, b.readonly))
-            return super().write(b)
-
-    jix.write_array(make_array([1.0, 2.0]), Writer())
-    assert calls
-    for view, readonly in calls:
-        assert readonly
-        with pytest.raises(ValueError, match="released"):
-            view.tobytes()
+def test_write_array_to_a_file_like_does_not_hold_the_gil_while_it_waits_for_the_lock():
+    # B streams a mutable array to a file-like whose write() sleeps, C queues a mutation of it, and
+    # the main thread waits to read it behind C: it must not hold the GIL B needs to return. A
+    # subprocess, so that a deadlock fails on the timeout.
+    code = """
+import io, threading, time, jix
+a = jix.compact(list(range(1000)), mutable=True)
+in_write = threading.Event()
+class Slow(io.BytesIO):
+    def write(self, b):
+        if not in_write.is_set():
+            in_write.set()
+            time.sleep(0.5)
+        return super().write(b)
+tb = threading.Thread(target=lambda: jix.write_array(a, Slow()))
+tb.start()
+in_write.wait()
+def c():
+    a[0] = -1
+tc = threading.Thread(target=c)
+tc.start()
+time.sleep(0.1)
+jix.write_array(a, io.BytesIO())
+tb.join()
+tc.join()
+assert a[0] == -1
+"""
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=60)
 
 
 def test_write_array_bad_object():
@@ -534,6 +558,7 @@ def test_pickle_format():
     assert func is jix._unpickle_array
     assert b"jix.jix" not in pickle.dumps(a)
     assert (version, kind) == (1, "Compact")
+    params.pop("read_size")
     assert params == {"block_shape_fixed_dims": [False]}
     buf = io.BytesIO()
     jix.write_array(a, buf)
@@ -545,7 +570,11 @@ def test_pickle_keeps_params():
     # Broadcasting unfixes the broadcast dim of the block shape
     row = jix.compact(np.zeros((1, 8), np.float32), params={"block_shape": [1, 8]})
     a2 = jix.compact(row.broadcast((8, 8)), params={"read_size": 32})
+    # The read size of a large block array, which a read from the archive would raise to one block
+    a3 = jix.compact(np.zeros(1 << 20, np.float32), params={"block_shape": [1 << 19]})
+    a3_read_size = a3.__reduce__()[1][2][1]["read_size"]
     for arr, params in [
+        (a3, {"block_shape_fixed_dims": [True], "read_size": a3_read_size}),
         (a, {"block_shape_fixed_dims": [True, True], "read_size": (64, 128)}),
         (a2, {"block_shape_fixed_dims": [False, True], "read_size": (32, 32)}),
     ]:
@@ -596,6 +625,7 @@ def test_pickle_plain_format():
     func, (version, kind, (np_arr, params)) = jix.asarray(data).__reduce__()
     assert func is jix._unpickle_array
     assert (version, kind) == (1, "Plain")
+    params.pop("read_size")
     assert params == {}
     assert type(np_arr) is np.ndarray
     np.testing.assert_array_equal(np_arr, data)
@@ -619,7 +649,7 @@ def test_pickle_plain_struct_and_inner_shape_dtypes():
 
     # `numpy()` expands an inner shape into trailing dims, so the pickle keeps the dtype
     y = jix.dtype_sub_field(jix.asarray(data), "y").plain()
-    assert y.__reduce__()[1][2][1] == {"dtype": np.dtype((np.float64, (2,)))}
+    assert y.__reduce__()[1][2][1]["dtype"] == np.dtype((np.float64, (2,)))
     b = pickle.loads(pickle.dumps(y))
     assert (b.dtype, b.shape) == (y.dtype, y.shape)
     np.testing.assert_array_equal(b.numpy(), data["y"])

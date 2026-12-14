@@ -3,11 +3,12 @@ use std::ptr::NonNull;
 
 use crate::dtype::{Dtype, Dtyped};
 use crate::error::{Result, bail, check_ndim, ensure, error};
-use crate::storage::params::{ArraySpecFlags, ReadTiling, read_layout_order_insert_dont_care_dim};
+use crate::storage::params::{
+    ArraySpecFlags, ArraySpecOwned, ReadTiling, read_layout_order_insert_dont_care_dim,
+};
 use crate::storage::plain::PlainDataOwned;
 use crate::storage::{
-    CompactParams, Plain, PlainBase, PlainData, PlainDataView, PlainDataViewMut, PlainView,
-    PlainViewMut,
+    Plain, PlainBase, PlainData, PlainDataView, PlainDataViewMut, PlainView, PlainViewMut,
 };
 use crate::util::{DimArray, DimIdx, DimPermutation, IterExt, SendSync, dim_arr};
 use crate::{Array, DimDyn, Dimension, ElementType, PlainArray, StorageBase, TypeDyn};
@@ -53,8 +54,9 @@ impl<A: PlainData> PlainBase<A, TypeDyn> {
     ///   `&mut`, while the array is read or while a buffer returned by a pull read of it (or of a
     ///   lazy view over it) is alive.
     /// * If `A` is a [`PlainDataMut`](crate::storage::PlainDataMut), the memory region is also
-    ///   valid to write, and none of it is accessed through anything but the returned
-    ///   `PlainBase` while it lives.
+    ///   valid to write, none of it is accessed through anything but the returned `PlainBase`
+    ///   while it lives, and no two elements overlap in memory (e.g. no broadcast dim with a
+    ///   stride of 0).
     pub unsafe fn new(
         allocation: A,
         data: *const u8,
@@ -91,12 +93,11 @@ impl<A: PlainData> PlainBase<A, TypeDyn> {
             shape.as_slice()
         );
 
-        let mut spec = CompactParams::default().into_spec(
-            shape.as_slice(),
+        let mut spec = ArraySpecOwned::new_uncompressed(
+            &shape,
             &dtype,
             ArraySpecFlags::new().with_read_tiling(ReadTiling::ZeroCopy),
         )?;
-        spec.dynamic_mut().block_shape = dim_arr(ndim, |_| 1);
 
         // Layout order by contiguity: the outermost (largest stride) real dim comes first.
         {
@@ -147,6 +148,32 @@ impl<A: PlainData> PlainBase<A, TypeDyn> {
     }
 }
 
+impl<A: PlainData, ET> PlainBase<A, ET> {
+    /// Fails if two elements overlap in memory, e.g. along a broadcast (0-stride) dim. For the
+    /// constructors of a writable storage.
+    fn check_no_overlap(&self) -> Result<()> {
+        if self.shape.contains(&0) {
+            return Ok(());
+        }
+        // The layout order has the dims by decreasing stride, broadcast dims first: from the
+        // innermost out, each stepped dim must step over all the elements of the dims inside it
+        let mut span = self.dtype.itemsize() as u64;
+        for d in self.spec.as_ref().read_layout_order().iter().rev() {
+            if self.shape[d] <= 1 {
+                continue;
+            }
+            ensure!(
+                self.strides[d] as u64 >= span,
+                InvalidArgument,
+                "Strides {:?} of a writable array make elements overlap in memory",
+                self.strides.as_slice()
+            );
+            span = span.saturating_add((self.shape[d] - 1).saturating_mul(self.strides[d] as u64));
+        }
+        Ok(())
+    }
+}
+
 impl<T> PlainArray<T> {
     /// Create a [`Plain`] array that takes ownership of an `ndarray` array.
     ///
@@ -190,6 +217,7 @@ impl<ET: ElementType> Array<Plain<ET>> {
         dtype: Dtype,
     ) -> Result<Self> {
         let storage = unsafe { PlainBase::new(allocation, data, shape, strides, dtype) }?;
+        storage.check_no_overlap()?;
         Ok(Array::from_storage(storage.element_type_change()?))
     }
 }
@@ -340,9 +368,10 @@ impl<'a, T> Array<PlainViewMut<'a, T>> {
         D: ndarray::Dimension,
         T: Dtyped,
     {
+        // `as_mut_ptr` may un-share an `ArcArray` / `CowArray` into a new layout, so it goes first
+        let data_ptr = arr.as_mut_ptr().cast::<u8>();
         let shape = shape_from_ndarray(arr.shape())?;
         let strides = strides_from_ndarray::<T>(arr.shape(), arr.strides())?;
-        let data_ptr = arr.as_mut_ptr().cast::<u8>();
         // SAFETY: `arr` is borrowed mutably for 'a, an ndarray never has overlapping elements,
         // and the caller makes sure nothing else accesses the span of `arr`.
         unsafe { Self::plain_ndarray_ptr_mut(data_ptr, shape.as_slice(), &strides, T::DTYPE) }
@@ -379,6 +408,11 @@ impl<ET> Array<PlainViewMut<'_, ET>> {
     ///
     /// Same as [`Array::plain_ndarray_ptr`], but the array can be mutated in place.
     ///
+    /// # Errors
+    ///
+    /// Returns [`InvalidArgument`](crate::error::ErrorKind::InvalidArgument) if two elements
+    /// overlap in memory, e.g. along a broadcast (0-stride) dim.
+    ///
     /// # Safety
     ///
     /// The caller must ensure:
@@ -386,7 +420,6 @@ impl<ET> Array<PlainViewMut<'_, ET>> {
     /// * The memory region reachable via `data_ptr` and `strides` is valid to read and write for
     ///   all index combinations in `0..shape[d]` on each dimension `d`.
     /// * Elements accessed by the data pointer must be valid for the specified `dtype`.
-    /// * No two elements overlap in memory (e.g. no broadcast dim with a stride of 0).
     /// * Every byte from the first to the last element (the strided span, gaps between elements
     ///   included) lies in one allocation, and none of it is accessed through anything but the
     ///   returned `Array` while it lives.
@@ -401,6 +434,7 @@ impl<ET> Array<PlainViewMut<'_, ET>> {
     {
         let allocation = PlainDataViewMut::new();
         let storage = unsafe { PlainBase::new(allocation, data_ptr, shape, strides, dtype) }?;
+        storage.check_no_overlap()?;
         Ok(Array::from_storage(storage.element_type_change::<ET>()?))
     }
 }
@@ -541,6 +575,13 @@ mod tests {
         assert_eq!(a.strides(), &[4, 12]);
         a.assign_ndarray(&[2, 0], &array![[30, 60]]).unwrap();
         assert_eq!(nd, array![[10, 2, 30], [4, 5, 60]]);
+
+        // A shared `ArcArray` view is un-shared into a new layout
+        let base = ndarray::ArcArray::from_shape_vec(12, (0..12i32).collect()).unwrap();
+        let _keep = base.clone();
+        let mut v = base.slice_move(s![..;3]);
+        let a = unsafe { Array::plain_ndarray_ref_mut(&mut v) }.unwrap();
+        assert_eq!(a.to_ndarray().unwrap(), array![0, 3, 6, 9]);
 
         let mut reversed = nd.slice_mut(s![.., ..;-1]);
         let err = unsafe { Array::plain_ndarray_view_mut(reversed.view_mut()) }

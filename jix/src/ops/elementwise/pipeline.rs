@@ -488,6 +488,9 @@ fn compute_need_staging(
     is_strides_aligned: &[bool],
     inner_len: usize,
 ) {
+    // The widest element a broadcast input's scratch buffer is filled with
+    const STAGE_BROADCAST_MAX_ITEMSIZE: usize = 32;
+
     let n_operands = need_staging.len();
     let is_output_operand = |op_i: usize| op_i == 0;
     let stage_strided = stage_strided_inputs(is_contiguous);
@@ -495,7 +498,10 @@ fn compute_need_staging(
         let need_staging_unaligned = REQUIRE_ALIGNED
             && !(is_strides_aligned[i]
                 && (operands[i].base_ptr() as usize).is_multiple_of(layouts[i].1.as_usize()));
-        let need_staging_strided = stage_strided && !is_output_operand(i) && !is_contiguous[i];
+        let is_wide_broadcast =
+            inner_strides[i] == 0 && layouts[i].0 as usize > STAGE_BROADCAST_MAX_ITEMSIZE;
+        let need_staging_strided =
+            stage_strided && !is_output_operand(i) && !is_contiguous[i] && !is_wide_broadcast;
 
         need_staging[i] = need_staging_unaligned || need_staging_strided
     }
@@ -509,7 +515,8 @@ fn compute_need_staging(
         && (0..n_operands).all(|i| is_broadcast(i) || is_contiguous[i] || need_staging[i]);
     if stage {
         for (i, need_staging) in need_staging.iter_mut().enumerate() {
-            *need_staging |= is_broadcast(i) && layouts[i].0 as usize <= 32;
+            *need_staging |=
+                is_broadcast(i) && layouts[i].0 as usize <= STAGE_BROADCAST_MAX_ITEMSIZE;
         }
     }
 }
@@ -2284,6 +2291,38 @@ mod tests {
         assert!(f(&[true, true, true, true, true, false])); // 4 of 5 - pays off
         assert!(f(&[true, false, true, true, true, true, false])); // 4 of 6, two to stage
         assert!(f(&[false, true, true, true, true, false])); // the output's own flag is ignored
+    }
+
+    #[test]
+    fn wide_broadcast_input_is_not_staged_for_contiguity() {
+        // Four contiguous inputs stage the strided ones, but a broadcast of a wide element would fill
+        // a scratch buffer of thousands of copies of it.
+        let backing = vec![0u64; 64];
+        let bytes = unsafe { std::slice::from_raw_parts(backing.as_ptr().cast::<u8>(), 512) };
+        for (itemsize, staged) in [(8u16, true), (64, false)] {
+            let mut dtype = u8::DTYPE;
+            dtype.set_shape(&[itemsize]).unwrap();
+            let strides = DimArray::from_slice(&[itemsize as usize]).unwrap();
+            let operands: [_; 6] = std::array::from_fn(|_| {
+                let buf = unsafe { StridedBuf::from_slice(bytes, strides.clone()) };
+                Operand::new_input(buf, &dtype)
+            });
+            let mut inner_strides = [itemsize as usize; 6];
+            inner_strides[5] = 0;
+            let is_contiguous = [true, true, true, true, true, false];
+            let layouts = [(dtype.itemsize(), dtype.alignment()); 6];
+            let mut need_staging = [false; 6];
+            compute_need_staging(
+                &mut need_staging,
+                &inner_strides,
+                &is_contiguous,
+                &operands.each_ref(),
+                &layouts,
+                &[true; 6],
+                4,
+            );
+            assert_eq!(need_staging[5], staged, "itemsize={itemsize}");
+        }
     }
 
     #[test]
