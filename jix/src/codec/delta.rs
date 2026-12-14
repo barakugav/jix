@@ -51,11 +51,9 @@ fn encode_simd<W: Word, S: Simd>(simd: S, src: &[u8], dst: &mut [u8], len: usize
     // All the words but the first row, across the chunks too: the first rows of the chunks are
     // copied over it after
     let n = src.len() - stride;
-    sub::<W, S>(simd, &src[stride..], &src[..n], &mut dst[stride..]);
-    for (src, dst) in src.chunks_exact(chunk).zip(dst.chunks_exact_mut(chunk)) {
-        for (src, dst) in words::<W>(&src[..stride]).zip(dst.chunks_exact_mut(W::SIZE)) {
-            dst.copy_from_slice(src);
-        }
+    add_sub::<W, S, SUB>(simd, &src[stride..], &src[..n], &mut dst[stride..]);
+    for k in (0..src.len()).step_by(chunk) {
+        dst[k..k + stride].copy_from_slice(&src[k..k + stride]);
     }
 }
 
@@ -71,34 +69,50 @@ fn decode_simd<W: Word, S: Simd>(simd: S, src: &[u8], dst: &mut [u8], len: usize
     if src.is_empty() {
         return;
     }
-    let sums_within_blocks =
-        (stride < 16 && chunk >= 16).then(|| SumsWithinBlocks::new(simd, stride));
+    let sums_within_blocks = (stride < 16 && chunk >= 16 && !emulates_swizzles(simd))
+        .then(|| SumsWithinBlocks::new(simd, stride));
     for (src, dst) in src.chunks_exact(chunk).zip(dst.chunks_exact_mut(chunk)) {
         add_lagged::<W, S>(simd, src, dst, stride, sums_within_blocks.as_ref());
     }
 }
 
-/// `dst = a - b`, word by word.
+// The ops of [`add_sub`].
+const ADD: bool = false;
+const SUB: bool = true;
+
+/// `dst = a + b`, or `a - b` if `SUB`, word by word.
 #[inline(always)]
-fn sub<W: Word, S: Simd>(simd: S, a: &[u8], b: &[u8], dst: &mut [u8]) {
-    let k = sub_vectors::<S, W::Vector<S>>(simd, a, b, dst);
-    let k = k + sub_vectors::<S, W::Block<S>>(simd, &a[k..], &b[k..], &mut dst[k..]);
+fn add_sub<W: Word, S: Simd, const SUB: bool>(simd: S, a: &[u8], b: &[u8], dst: &mut [u8]) {
+    let k = add_sub_vectors::<S, W::Vector<S>, SUB>(simd, a, b, dst);
+    let k = k + add_sub_vectors::<S, W::Block<S>, SUB>(simd, &a[k..], &b[k..], &mut dst[k..]);
     let (a, b, dst) = (&a[k..], &b[k..], &mut dst[k..]);
     for ((a, b), dst) in words::<W>(a)
         .zip(words::<W>(b))
         .zip(dst.chunks_exact_mut(W::SIZE))
     {
-        W::load(a).wrapping_sub(W::load(b)).store(dst);
+        let (a, b) = (W::load(a), W::load(b));
+        if SUB {
+            a.wrapping_sub(b)
+        } else {
+            a.wrapping_add(b)
+        }
+        .store(dst);
     }
 }
 
-/// The whole vectors of `V` of [`sub`]. Returns their bytes.
+/// The whole vectors of `V` of [`add_sub`]. Returns their bytes.
 #[inline(always)]
-fn sub_vectors<S: Simd, V: SimdBase<S>>(simd: S, a: &[u8], b: &[u8], dst: &mut [u8]) -> usize {
+fn add_sub_vectors<S: Simd, V: SimdBase<S>, const SUB: bool>(
+    simd: S,
+    a: &[u8],
+    b: &[u8],
+    dst: &mut [u8],
+) -> usize {
     let width = size_of::<V>();
     let (a, b) = (a.chunks_exact(width), b.chunks_exact(width));
     for ((a, b), dst) in a.zip(b).zip(dst.chunks_exact_mut(width)) {
-        store(load::<S, V>(simd, a) - load::<S, V>(simd, b), dst);
+        let (a, b) = (load::<S, V>(simd, a), load::<S, V>(simd, b));
+        store(if SUB { a - b } else { a + b }, dst);
     }
     dst.len() / width * width
 }
@@ -117,18 +131,26 @@ fn add_lagged<W: Word, S: Simd>(
         sums.add_lagged::<W>(src, dst)
     } else {
         dst[..lag].copy_from_slice(&src[..lag]);
-        // Vectors reading the decoded bytes `lag` back, best whole stored vectors: a load across
-        // two stores waits for them to reach the cache, which they have 8 vectors back. Across
-        // stores, 128-bit vectors still beat words from a lag of 16 words
+        // Vectors reading whole vectors decoded before, as a load across two stores waits for them
+        // to reach the cache: as wide as `lag` is a multiple of, else, for rows of two vectors or
+        // more, row by row of `lag` bytes (each `src` plus the row before), where a vector reads
+        // the one stored at its place in the row before
         let (vector, block) = (size_of::<W::Vector<S>>(), size_of::<W::Block<S>>());
-        let mut k = lag;
-        if lag % vector == 0 || lag >= 8 * vector {
-            k = add_lagged_vectors::<S, W::Vector<S>>(simd, src, dst, lag, k);
+        if lag.is_multiple_of(vector) {
+            add_lagged_vectors::<S, W::Vector<S>>(simd, src, dst, lag)
+        } else if lag >= 2 * vector {
+            let (mut prev, mut rest) = dst.split_at_mut(lag);
+            for src in src[lag..].chunks_exact(lag) {
+                let (row, next) = rest.split_at_mut(lag);
+                add_sub::<W, S, ADD>(simd, src, prev, row);
+                (prev, rest) = (row, next);
+            }
+            dst.len()
+        } else if lag.is_multiple_of(block) {
+            add_lagged_vectors::<S, W::Block<S>>(simd, src, dst, lag)
+        } else {
+            lag
         }
-        if lag % block == 0 || lag >= 16 * W::SIZE {
-            k = add_lagged_vectors::<S, W::Block<S>>(simd, src, dst, lag, k);
-        }
-        k
     };
     for k in (k..dst.len()).step_by(W::SIZE) {
         W::load(&src[k..])
@@ -137,20 +159,21 @@ fn add_lagged<W: Word, S: Simd>(
     }
 }
 
-/// The vectors of `V` of [`add_lagged`] from byte `k`: each adds the decoded vector `lag` bytes
-/// back. Returns the byte they end at.
+/// The vectors of `V` of [`add_lagged`] after the first `lag` bytes: each adds the decoded vector
+/// `lag` bytes back. Returns the byte they end at.
 #[inline(always)]
 fn add_lagged_vectors<S: Simd, V: SimdBase<S>>(
     simd: S,
     src: &[u8],
     dst: &mut [u8],
     lag: usize,
-    mut k: usize,
 ) -> usize {
     let width = size_of::<V>();
-    debug_assert!(lag >= width);
+    // Which lets the compiler drop the bounds checks of the loop
+    assert!(width <= lag && lag <= dst.len());
     let src = &src[..dst.len()];
-    while k + width <= dst.len() {
+    let mut k = lag;
+    while dst.len() - k >= width {
         let sum = load::<S, V>(simd, &src[k..]) + load::<S, V>(simd, &dst[k - lag..]);
         store(sum, &mut dst[k..]);
         k += width;
@@ -160,10 +183,10 @@ fn add_lagged_vectors<S: Simd, V: SimdBase<S>>(
 
 /// [`add_lagged`] for a lag of less than a 128-bit block, of a run of at least one: each block takes
 /// the running sums of its words `lag` bytes apart, plus the last `lag` decoded bytes before it,
-/// repeated.
+/// repeated. Only where the byte swizzles are not emulated (see [`emulates_swizzles`]).
 struct SumsWithinBlocks<S: Simd> {
     /// Byte swizzles moving a block up by `lag`, `2 * lag`, `4 * lag` and `8 * lag` bytes, moving
-    /// zeros in: the steps of the running sums
+    /// zeros in (`pshufb` and `tbl` do for an index of 0x80): the steps of the running sums
     shifts: [u8x16<S>; 4],
     /// The byte swizzle repeating the last `lag` bytes of a block
     repeat_last: u8x16<S>,
@@ -186,16 +209,8 @@ impl<S: Simd> SumsWithinBlocks<S> {
             repeat_last,
         } = *self;
         let simd = repeat_last.simd;
-        // The fastest swizzle (`pshufb`, `tbl`) moves zeros in for the indices of 0x80 or more, but
-        // where it is emulated
-        let precise = is_sse2(simd) || simd.level().is_fallback();
         let swizzle = |v: W::Block<S>, indices| {
-            let bytes = v.to_bytes();
-            W::Block::<S>::from_bytes(if precise {
-                bytes.swizzle_dyn_precise(indices)
-            } else {
-                bytes.swizzle_dyn_within_blocks(indices)
-            })
+            W::Block::<S>::from_bytes(v.to_bytes().swizzle_dyn_within_blocks(indices))
         };
         let mut prev = W::Block::<S>::splat(simd, W::default());
         for (src, dst) in src.chunks_exact(16).zip(dst.chunks_exact_mut(16)) {
@@ -219,14 +234,15 @@ impl<S: Simd> SumsWithinBlocks<S> {
     }
 }
 
+/// Whether the byte swizzles of `simd` are emulated, byte by byte (SSE2 has no `pshufb`): slower
+/// than words.
 #[inline(always)]
-fn is_sse2<S: Simd>(simd: S) -> bool {
+fn emulates_swizzles<S: Simd>(simd: S) -> bool {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     if matches!(simd.level(), SimdLevel::Sse2(_)) {
         return true;
     }
-    let _ = simd;
-    false
+    simd.level().is_fallback()
 }
 
 /// The whole words of `bytes`.
