@@ -36,6 +36,12 @@ const LAYOUTS: &[Layout] = &[
         shape: |n| vec![n / 64, 64],
         dim: 0,
     },
+    // The same with narrow rows, of a vector or less for most dtypes (stride 8)
+    Layout {
+        name: "cols8",
+        shape: |n| vec![n / 8, 8],
+        dim: 0,
+    },
     // The same with rows that are not a whole number of vectors for some dtypes (stride 100)
     Layout {
         name: "cols100",
