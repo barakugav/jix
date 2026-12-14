@@ -6,6 +6,7 @@ use crate::ops::reduction::common::{
 };
 
 pub(crate) mod traits {
+    use crate::dtype::Dtyped;
     #[cfg(feature = "num-complex")]
     use crate::scalar::Complex;
     use crate::scalar::bool8;
@@ -235,7 +236,7 @@ pub(crate) mod traits {
         /// The output element type: `f64` for integer and `bool8` inputs, otherwise the input type.
         type Output;
         /// Accumulator state - the running sum.
-        type State: crate::dtype::Dtyped;
+        type State: Dtyped;
         /// Whether the sum this mean accumulates is exact.
         const IS_PRECISE_SUM: bool;
         /// Return the initial (empty) accumulator.

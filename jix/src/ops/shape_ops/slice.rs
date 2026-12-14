@@ -463,8 +463,7 @@ mod tests {
     use super::SliceItem;
     use crate::array::Array;
     use crate::storage::{Index, StorageExt};
-    use crate::util::StorageExtTests;
-    use crate::util::{ScalarStrategy, arr_params, shape_strategy};
+    use crate::util::{ScalarStrategy, StorageExtTests, arr_params, shape_strategy};
     use crate::{CompactArray, Context, PlainArray, StorageBase};
 
     fn make2d(vals: Vec<i32>, rows: usize, cols: usize) -> CompactArray<i32> {

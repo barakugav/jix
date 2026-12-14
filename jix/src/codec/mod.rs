@@ -397,8 +397,9 @@ impl<'a> Decoder<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dtype::Dtype;
+    use crate::error::ErrorKind;
     use crate::util::DimPermutation;
-    use crate::{dtype::Dtype, error::ErrorKind};
 
     fn dim_permute(dims: &[usize]) -> Filter {
         Filter::DimPermute {
@@ -449,8 +450,9 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)] // zstd
     fn split_byte_planes_splits_along_dim_0() {
-        use crate::dtype::Dtyped;
         use Filter::{BitShuffle, ByteShuffle, Delta};
+
+        use crate::dtype::Dtyped;
 
         // Noisy low bytes and skewed high bytes, which code best with a table per plane
         let mut x = 0xe05431c3107381a9u64;

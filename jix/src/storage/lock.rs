@@ -235,8 +235,7 @@ mod tests {
 
     use ndarray::{Ix2, array};
 
-    use super::StorageGuard;
-    use super::StorageRwLock;
+    use super::{StorageGuard, StorageRwLock};
     use crate::storage::{ArchiveValidation, CompactParams, CompactStorageMethods};
     use crate::{Array, StorageBase};
 

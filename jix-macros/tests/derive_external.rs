@@ -77,7 +77,7 @@ fn raw_ident_field() {
 
 // Names in the user's scope that the generated code used to pick up.
 mod shadowed {
-    #![allow(unused_macros)]
+    #![allow(unused_macros, clippy::extra_unused_type_parameters)]
     use jix_core::dtype::Dtyped;
 
     const fn size_of<T>() -> usize {

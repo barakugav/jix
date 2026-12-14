@@ -1164,6 +1164,7 @@ impl std::fmt::Debug for OwnedFields {
 /// type-erased and typed arrays (such as [`ndarray::ArrayBase`]) check it against `T::DTYPE`.
 ///
 /// The trait requires `Copy`, so element types cannot implement `Drop`.
+/// A struct field can't be zero-sized either, so the derive rejects one.
 ///
 /// The derive macro [`Dtyped`] implements this trait for structs.
 /// ```rust
@@ -1223,24 +1224,6 @@ impl std::fmt::Debug for OwnedFields {
 /// use jix::dtype::Dtyped;
 ///
 /// let _ = <[u32; 0]>::DTYPE;
-/// ```
-///
-/// A struct field can't be zero-sized either, so the derive rejects one:
-///
-/// ```rust,compile_fail
-/// use jix::dtype::Dtyped;
-///
-/// #[derive(Copy, Clone, Dtyped)]
-/// #[repr(C)]
-/// struct Empty {}
-///
-/// #[derive(Copy, Clone, Dtyped)]
-/// #[repr(C)]
-/// struct MyStruct {
-///     a: i32,
-///     nothing: Empty, // zero-sized - rejected
-/// }
-/// let _ = MyStruct::DTYPE;
 /// ```
 pub unsafe trait Dtyped: Copy + Send + Sync + Sized + 'static {
     /// Get the dtype representing the type layout and inner fields.

@@ -491,7 +491,7 @@ impl<S: PlainStorageMethods> Array<S> {
     ///
     /// ```
     /// use jix::Array;
-    /// use ndarray::{array, s, Ix2};
+    /// use ndarray::{Ix2, array, s};
     ///
     /// let mut a = Array::plain_ndarray(array![[1i32, 2, 3], [4, 5, 6]])?;
     /// a.as_ndarray_mut::<Ix2>()?.slice_mut(s![.., 1]).fill(0);
@@ -553,7 +553,8 @@ impl<S: PlainStorageMethods> Array<S> {
     /// use ndarray::array;
     ///
     /// let mut a = Array::plain_ndarray(array![[1i32, 2], [3, 4]])?;
-    /// a.plain_view_mut().assign_ndarray(&[1, 0], &array![[30, 40]])?;
+    /// a.plain_view_mut()
+    ///     .assign_ndarray(&[1, 0], &array![[30, 40]])?;
     /// assert_eq!(a.to_ndarray()?, array![[1, 2], [30, 40]]);
     /// # Ok::<(), jix::Error>(())
     /// ```

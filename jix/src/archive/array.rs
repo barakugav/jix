@@ -71,8 +71,7 @@ impl Array<Compact<TypeDyn>> {
     ///
     /// ```
     /// use jix::Array;
-    /// use jix::storage::ArchiveValidation;
-    /// use jix::storage::CompactParams;
+    /// use jix::storage::{ArchiveValidation, CompactParams};
     /// use ndarray::array;
     ///
     /// let tmp_dir = tempfile::tempdir()?;
@@ -120,8 +119,7 @@ impl Array<Compact<TypeDyn>> {
     /// use std::io::Cursor;
     ///
     /// use jix::Array;
-    /// use jix::storage::ArchiveValidation;
-    /// use jix::storage::CompactParams;
+    /// use jix::storage::{ArchiveValidation, CompactParams};
     /// use ndarray::array;
     ///
     /// // Serialize to an in-memory buffer and read it back.
@@ -320,8 +318,7 @@ impl<S: StorageBase> Array<S> {
     /// use std::io::Cursor;
     ///
     /// use jix::Array;
-    /// use jix::storage::ArchiveValidation;
-    /// use jix::storage::CompactParams;
+    /// use jix::storage::{ArchiveValidation, CompactParams};
     /// use ndarray::array;
     ///
     /// let a = Array::compact_ndarray(&array![[1i32, 2, 3, 4], [5, 6, 7, 8]])?;

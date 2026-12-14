@@ -242,7 +242,7 @@ impl<S: StorageBase, K> ReductionOp<S, K> {
             array.spec(),
             &dims,
             Dtype::new_ref::<K::Output>(),
-            Dtype::new_ref::<K::State>().itemsize() as usize,
+            Dtype::new_ref::<K::State>().itemsize() as usize, // instead of size_of to force evaluation of K::State as Dtype
             K::SUPPORTS_EMPTY,
         )?;
 

@@ -194,13 +194,11 @@ mod tests {
     use ndarray::array;
 
     use crate::__private::Scalar;
-    use crate::StorageBase;
     use crate::dtype::Dtyped;
     use crate::error::Result;
     use crate::storage::{Index, StorageExt};
-    use crate::util::DimArray;
-    use crate::util::StorageExtTests;
-    use crate::{Array, Context};
+    use crate::util::{DimArray, StorageExtTests};
+    use crate::{Array, Context, StorageBase};
 
     pub fn plain_scalar<T>(value: T, shape: &[u64]) -> Result<Array<Scalar<T>>>
     where
