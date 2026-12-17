@@ -25,3 +25,4 @@
 - add some fast paths for writes, such as scalars - avoid creating a jix array
 - remove PoolBuf
 - support fancy indexing
+- replace [u8] with [RawU8] where RawU8=MaybeUninit<u8>

@@ -1,3 +1,4 @@
+use std::alloc::Layout;
 use std::cell::UnsafeCell;
 use std::sync::Arc;
 
@@ -42,13 +43,15 @@ impl BufferPool {
         let pool = unsafe { &mut *pool };
         let buf = match pool.pop() {
             Some(buf) if buf.capacity() >= size => buf,
-            _ => unsafe { RawAlignedBytes::with_capacity_unchecked(size, pool_align.as_usize()) },
+            _ => {
+                RawAlignedBytes::new(Layout::from_size_align(size, pool_align.as_usize()).unwrap())
+            }
         };
         PoolBuf(buf)
     }
 
     pub(crate) fn return_buf(&self, buf: PoolBuf) {
-        let (pool, _) = self.get_pool(buf.0.align().try_into().unwrap());
+        let (pool, _) = self.get_pool(buf.0.alignment().try_into().unwrap());
         let pool = unsafe { &mut *pool };
         pool.push(buf.0);
     }
@@ -102,19 +105,18 @@ impl BufferPool {
 pub(crate) struct PoolBuf(RawAlignedBytes);
 impl PoolBuf {
     pub(crate) fn empty() -> Self {
-        Self(unsafe { RawAlignedBytes::new_unchecked(Alignment::cache_line().as_usize()) })
+        let layout = Layout::from_size_align(0, Alignment::cache_line().as_usize()).unwrap();
+        Self(RawAlignedBytes::new(layout))
     }
 
     #[inline(always)]
     pub(crate) fn as_slice(&self) -> &[u8] {
-        // SAFETY: the allocation holds `capacity` bytes.
-        unsafe { std::slice::from_raw_parts(self.0.as_ptr(), self.0.capacity()) }
+        self.0.as_slice()
     }
 
     #[inline(always)]
     pub(crate) fn as_mut_slice(&mut self) -> &mut [u8] {
-        // SAFETY: the allocation holds `capacity` bytes.
-        unsafe { std::slice::from_raw_parts_mut(self.0.as_mut_ptr(), self.0.capacity()) }
+        self.0.as_slice_mut()
     }
 }
 

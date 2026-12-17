@@ -2,6 +2,7 @@ use std::alloc::Layout;
 use std::fmt::Debug;
 use std::mem::ManuallyDrop;
 use std::ops::Range;
+use std::ptr::NonNull;
 
 use ndarray::IxDyn;
 
@@ -838,7 +839,8 @@ fn build_strided_bytes<T: Dtyped>(
     // A zero-element array still needs somewhere to point, and a zero-length allocation would
     // leave the storage holding a dangling pointer.
     let len = (span + layout.ptr_offset).max(1);
-    let mut buf = unsafe { RawAlignedBytes::with_capacity_unchecked_zeroed(len, align) };
+    let mut buf = RawAlignedBytes::new(Layout::from_size_align(len, align).unwrap());
+    unsafe { buf.as_mut_ptr().write_bytes(0, len) };
 
     for (idx, value) in arr.indexed_iter() {
         let offset =
@@ -880,8 +882,8 @@ fn build_test_array<T: Dtyped>(
         TestArrayKind::Plain => {
             let data_allocation = {
                 let buf = ManuallyDrop::new(buf);
-                let ptr = buf.ptr;
-                let layout = Layout::from_size_align(buf.capacity(), buf.align()).unwrap();
+                let ptr = NonNull::new(buf.as_ptr().cast_mut()).unwrap();
+                let layout = buf.layout();
                 // Immutable, the strides may broadcast
                 unsafe { crate::storage::PlainDataOwnedImmutable::from_raw_parts(ptr, layout) }
             };

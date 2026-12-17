@@ -339,6 +339,8 @@ impl<ET> Clone for CompactView<'_, ET> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::alloc::Layout;
+
     use super::{BlockSize, BlockTable, BlockTableBuilder, OwnedBlockTableBuilder};
     use crate::codec::{CodecParams, FiltersLayoutOwned, compute_filters_input_layout};
     use crate::dtype::Dtyped;
@@ -444,10 +446,10 @@ pub(crate) mod tests {
     {
         let context = Context::default();
         let block_bytes = storage.block_size as usize * storage.dtype().itemsize() as usize;
-        let align = T::DTYPE.alignment().as_usize();
-        let mut raw =
-            unsafe { RawAlignedBytes::with_capacity_unchecked_zeroed(block_bytes, align) };
-        let buf = unsafe { std::slice::from_raw_parts_mut(raw.as_mut_ptr(), block_bytes) };
+        let layout = Layout::from_size_align(block_bytes, T::DTYPE.alignment().as_usize()).unwrap();
+        let mut raw = RawAlignedBytes::new(layout);
+        unsafe { raw.as_mut_ptr().write_bytes(0, block_bytes) };
+        let buf = raw.as_slice_mut();
         let filters_input_layout = filters_layout_1d(storage);
         let filters_input_layout = filters_input_layout.layouts();
         let decoder = storage.decoder(&context, &filters_input_layout);
