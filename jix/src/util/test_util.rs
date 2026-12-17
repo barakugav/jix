@@ -1,7 +1,7 @@
 use std::alloc::Layout;
 use std::fmt::Debug;
+use std::mem::ManuallyDrop;
 use std::ops::Range;
-use std::ptr::NonNull;
 
 use ndarray::IxDyn;
 
@@ -9,7 +9,7 @@ use crate::dtype::Dtyped;
 use crate::storage::compact::BlockSize;
 use crate::storage::params::{ReadParams, ReadSize};
 use crate::storage::{Compact, CompactParams, Index, StorageExt};
-use crate::util::{AlignedBytes, DimArray};
+use crate::util::{DimArray, RawAlignedBytes};
 use crate::{Array, CompactArray, StorageBase, TypeDyn};
 
 // ---------------------------------------------------------------------------
@@ -24,14 +24,13 @@ pub(crate) fn arr_params(block_shape: &[usize]) -> CompactParams {
 }
 
 // ---------------------------------------------------------------------------
-// gen_data_bytes_from_slice - convert a typed slice to aligned bytes
+// gen_data_bytes_from_slice - view a typed slice as aligned bytes
 // ---------------------------------------------------------------------------
 
-/// Convert a slice of typed values to aligned bytes.
+/// View a slice of typed values as bytes, aligned for `T`.
 /// Used by codec filter roundtrip tests that receive values from proptest strategies.
-pub(crate) fn gen_data_bytes_from_slice<T: Dtyped>(items: &[T]) -> AlignedBytes {
-    let bytes = unsafe { crate::util::cast_slice::<T, u8>(items) };
-    AlignedBytes::from_slice(T::DTYPE.alignment().as_usize(), bytes)
+pub(crate) fn gen_data_bytes_from_slice<T: Dtyped>(items: &[T]) -> &[u8] {
+    unsafe { crate::util::cast_slice::<T, u8>(items) }
 }
 
 // ---------------------------------------------------------------------------
@@ -830,7 +829,7 @@ fn layout_strategy(ndim: usize, align: usize) -> BoxedStrategy<TestArrayLayout> 
 fn build_strided_bytes<T: Dtyped>(
     arr: &ndarray::ArrayD<T>,
     layout: &TestArrayLayout,
-) -> (AlignedBytes, usize, Vec<usize>) {
+) -> (RawAlignedBytes, usize, Vec<usize>) {
     let itemsize = T::DTYPE.itemsize() as usize;
     let align = T::DTYPE.alignment().as_usize();
     let strides = layout.compute_strides(arr.shape(), itemsize);
@@ -839,8 +838,7 @@ fn build_strided_bytes<T: Dtyped>(
     // A zero-element array still needs somewhere to point, and a zero-length allocation would
     // leave the storage holding a dangling pointer.
     let len = (span + layout.ptr_offset).max(1);
-    let mut buf = AlignedBytes::with_capacity_exact(align, len);
-    buf.resize(len, 0);
+    let mut buf = unsafe { RawAlignedBytes::with_capacity_unchecked_zeroed(len, align) };
 
     for (idx, value) in arr.indexed_iter() {
         let offset =
@@ -881,9 +879,9 @@ fn build_test_array<T: Dtyped>(
         // this alignment. `PlainBase::new` takes the allocation by value, so the buffer travels along.
         TestArrayKind::Plain => {
             let data_allocation = {
-                let (ptr, align, _len, cap) = buf.into_raw_parts();
-                let ptr = NonNull::new(ptr).unwrap();
-                let layout = Layout::from_size_align(cap, align).unwrap();
+                let buf = ManuallyDrop::new(buf);
+                let ptr = buf.ptr;
+                let layout = Layout::from_size_align(buf.capacity(), buf.align()).unwrap();
                 // Immutable, the strides may broadcast
                 unsafe { crate::storage::PlainDataOwnedImmutable::from_raw_parts(ptr, layout) }
             };

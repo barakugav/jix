@@ -344,7 +344,7 @@ pub(crate) mod tests {
     use crate::dtype::Dtyped;
     use crate::storage::CompactParams;
     use crate::storage::compact::{BlockTableStorage, Owned};
-    use crate::util::{AlignedBytes, cast_slice};
+    use crate::util::{RawAlignedBytes, cast_slice};
     use crate::{Array, Context, StorageBase};
 
     fn decode_block<S>(table: &BlockTable<S>, idx: usize, context: &mut Context) -> Vec<u8>
@@ -444,14 +444,15 @@ pub(crate) mod tests {
     {
         let context = Context::default();
         let block_bytes = storage.block_size as usize * storage.dtype().itemsize() as usize;
-        let mut buf =
-            AlignedBytes::with_capacity_exact(T::DTYPE.alignment().as_usize(), block_bytes);
-        unsafe { buf.set_len(block_bytes) };
+        let align = T::DTYPE.alignment().as_usize();
+        let mut raw =
+            unsafe { RawAlignedBytes::with_capacity_unchecked_zeroed(block_bytes, align) };
+        let buf = unsafe { std::slice::from_raw_parts_mut(raw.as_mut_ptr(), block_bytes) };
         let filters_input_layout = filters_layout_1d(storage);
         let filters_input_layout = filters_input_layout.layouts();
         let decoder = storage.decoder(&context, &filters_input_layout);
-        storage.read_block(idx as u64, &mut buf, &decoder).unwrap();
-        unsafe { cast_slice::<u8, T>(&buf) }.to_vec()
+        storage.read_block(idx as u64, buf, &decoder).unwrap();
+        unsafe { cast_slice::<u8, T>(buf) }.to_vec()
     }
 
     #[test]

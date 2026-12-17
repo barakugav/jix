@@ -81,91 +81,6 @@ impl RawAlignedBytes {
         }
     }
 
-    pub unsafe fn grow_amortized(&mut self, len: usize, additional: usize) {
-        debug_assert!(additional > 0);
-        if self.capacity == 0 {
-            *self = unsafe {
-                Self::with_capacity_unchecked(
-                    additional.max(Self::MIN_NON_ZERO_CAP),
-                    self.align.alignment(),
-                )
-            };
-            return;
-        }
-
-        let new_cap = match len.checked_add(additional) {
-            Some(cap) => cap,
-            None => capacity_overflow(),
-        };
-
-        // self.cap * 2 can't overflow because it's less than isize::MAX
-        let new_cap = new_cap.max(self.capacity * 2);
-        let new_cap = new_cap.max(Self::MIN_NON_ZERO_CAP);
-
-        let ptr = unsafe {
-            grow_unchecked(
-                self.as_mut_ptr(),
-                self.capacity,
-                new_cap,
-                self.align.alignment(),
-            )
-        };
-
-        self.capacity = new_cap;
-        self.ptr = unsafe { NonNull::new_unchecked(ptr) };
-    }
-
-    pub unsafe fn grow_exact(&mut self, len: usize, additional: usize) {
-        debug_assert!(additional > 0);
-
-        if self.capacity == 0 {
-            *self = unsafe { Self::with_capacity_unchecked(additional, self.align.alignment()) };
-            return;
-        }
-
-        let new_cap = match len.checked_add(additional) {
-            Some(cap) => cap,
-            None => capacity_overflow(),
-        };
-
-        let ptr = unsafe {
-            grow_unchecked(
-                self.as_mut_ptr(),
-                self.capacity,
-                new_cap,
-                self.align.alignment(),
-            )
-        };
-
-        self.capacity = new_cap;
-        self.ptr = unsafe { NonNull::new_unchecked(ptr) };
-    }
-
-    pub unsafe fn shrink_to(&mut self, len: usize) {
-        debug_assert!(len < self.capacity());
-        let old_capacity = self.capacity;
-        let align = self.align;
-        if len == 0 {
-            *self = unsafe { Self::new_unchecked(align.alignment()) };
-            return;
-        }
-        let old_ptr = self.ptr.as_ptr() as *mut u8;
-
-        // this cannot overflow or exceed isize::MAX bytes since len < cap and the same was true
-        // for cap
-        let old_layout =
-            unsafe { Layout::from_size_align_unchecked(old_capacity, align.alignment()) };
-
-        let ptr = unsafe { realloc(old_ptr, old_layout, len) };
-        if ptr.is_null() {
-            handle_alloc_error(unsafe {
-                Layout::from_size_align_unchecked(len, align.alignment())
-            });
-        }
-        self.capacity = len;
-        self.ptr = unsafe { NonNull::new_unchecked(ptr) };
-    }
-
     #[inline]
     pub unsafe fn from_raw_parts(ptr: *mut u8, capacity: usize, align: usize) -> Self {
         Self {
@@ -222,30 +137,6 @@ pub unsafe fn with_capacity_unchecked_zeroed(capacity: usize, align: usize) -> *
     if ptr.is_null() {
         handle_alloc_error(layout);
     }
-    ptr
-}
-
-unsafe fn grow_unchecked(
-    old_ptr: *mut u8,
-    old_capacity: usize,
-    new_capacity: usize,
-    align: usize,
-) -> *mut u8 {
-    if !unsafe { is_valid_alloc(new_capacity, align) } {
-        capacity_overflow();
-    }
-
-    // can't overflow because we already allocated this much
-    let old_size_bytes = old_capacity;
-    let old_layout = unsafe { Layout::from_size_align_unchecked(old_size_bytes, align) };
-
-    let ptr = unsafe { realloc(old_ptr, old_layout, new_capacity) };
-
-    if ptr.is_null() {
-        let new_layout = unsafe { Layout::from_size_align_unchecked(new_capacity, align) };
-        handle_alloc_error(new_layout);
-    }
-
     ptr
 }
 
