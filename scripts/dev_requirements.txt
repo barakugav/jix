@@ -8,4 +8,4 @@ ruff~=0.17.1
 pytest~=9.0
 pytest-xdist~=3.0
 pytest-cov~=7.1
-hypothesis~=6.0
+hypothesis==6.168.5
