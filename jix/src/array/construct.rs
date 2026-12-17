@@ -241,24 +241,23 @@ impl<T> CompactArray<T> {
                 let (out_buf, out_strides) = out.data_mut();
 
                 let alignment = self.dtype().alignment().as_usize();
-                let dst_aligned = (out_buf.as_ptr() as usize).is_multiple_of(alignment)
+                let dst_aligned = (out_buf as usize).is_multiple_of(alignment)
                     && (out_strides.iter().all(|s| s.is_multiple_of(alignment)));
 
                 let begin = index.start().to_dim_vec::<DimDyn>();
                 let end = dim_arr(ndim, |dim| index.end(dim));
-                let base = out_buf.as_mut_ptr();
                 let iter = NdIter::builder_with_begin(begin, end)
                     .with_strides_offset_ext(Clone::clone(out_strides), 0)
                     .build();
                 if dst_aligned {
                     iter.for_each(|idx, dst_offset| {
                         let value = (self.f)(idx.as_ref());
-                        unsafe { base.add(dst_offset).cast::<T>().write(value) };
+                        unsafe { out_buf.add(dst_offset).cast::<T>().write(value) };
                     });
                 } else {
                     iter.for_each(|idx, dst_offset| {
                         let value = (self.f)(idx.as_ref());
-                        unsafe { base.add(dst_offset).cast::<T>().write_unaligned(value) };
+                        unsafe { out_buf.add(dst_offset).cast::<T>().write_unaligned(value) };
                     });
                 }
                 Ok(())

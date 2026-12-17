@@ -26,7 +26,7 @@ use crate::type_hint::{
 };
 use crate::util::{
     DimArray, IntoPyResult, NumpyDimArray, StorageFormatter, dim_arr, maybe_detach,
-    numpy_empty_ordered, numpy_items, strided_span_bytes,
+    numpy_empty_ordered, numpy_items,
 };
 
 /// A multi-dimensional compressed array.
@@ -625,9 +625,9 @@ impl PyArray {
     ///         elements overlap (e.g. a `sliding_window_view`). The destination must also be
     ///         aligned to the dtype.
     ///
-    ///         It must not share memory with a buffer this array reads from (see the warning),
-    ///         and another thread must not modify it during the call. If the call raises, the
-    ///         contents of `out` are unspecified.
+    ///         It must not share memory with a buffer this array reads from (see the
+    ///         warning), and another thread must not modify it during the call. If the call
+    ///         raises, the contents of `out` are unspecified.
     ///
     ///     copy: Whether to copy the data into a new NumPy array. Defaults to `True`. `None` means
     ///         copy if necessary, `False` means never copy (raise if can't return a view).
@@ -635,12 +635,13 @@ impl PyArray {
     ///         With `out`, the data is always copied, so `copy=False` raises.
     ///
     /// Warning:
-    ///     **`out` must not overlap memory the array itself reads from.** jix does not check for
-    ///     this, and the result is undefined behavior - corrupted values, or a crash.
+    ///     **`out` must not share memory with a buffer the array itself reads from**, with
+    ///     semantics like `np.shares_memory`. jix does not check for this, and the result is
+    ///     undefined behavior - corrupted values, or a crash.
     ///
     ///     The overlap arises when the array, or anything in its lazy chain, was built
     ///     with the very NumPy array being passed as `out`. [`jix.asarray()`][jix.asarray]
-    ///     wraps that buffer instead of copying it, so the read would be scattering
+    ///     wraps that buffer without copying it, so the read would be scattering
     ///     decoded elements into the same bytes it is still reading from. Using numpy
     ///     arrays in ops (like `a + x`, `a - x.T`) can also trigger this overlap if `x` is
     ///     used as `out`.
@@ -807,14 +808,15 @@ impl PyArray {
             strides
         };
 
-        let data_span = strided_span_bytes(&read_shape, &strides, itemsize);
-        // SAFETY: `np_arr` is a live NumPy array whose memory covers every element reachable
-        // through `strides` - it was either freshly allocated for `read_shape`, or checked by
-        // `check_out_array`.
-        let data = unsafe {
-            std::slice::from_raw_parts_mut(
+        // SAFETY: `np_arr` is a live NumPy array whose memory covers every element of the
+        // `read_shape` region at `strides` - it was either freshly allocated for `read_shape`, or
+        // checked by `check_out_array`.
+        let mut out = unsafe {
+            StridedBuf::from_raw_parts_mut(
                 (*np_arr.as_array_ptr()).fields.data.cast::<u8>(),
-                data_span,
+                read_shape.as_slice(),
+                strides.as_slice(),
+                itemsize,
             )
         };
 
@@ -825,17 +827,8 @@ impl PyArray {
             !single_read || read_cost > 4096.0 || spec.flags().may_lock()
         };
         maybe_detach(py, should_detach, || {
-            let mut out = unsafe {
-                StridedBuf::from_raw_parts_mut(
-                    data.as_mut_ptr(),
-                    read_shape.as_slice(),
-                    strides.as_slice(),
-                    itemsize,
-                )
-            };
-            this.arr
-                .to_buf_strided_into(&index, &mut out, None)
-                .into_py_result()
+            // SAFETY: `out` holds the `read_shape` region, see above.
+            unsafe { this.arr.to_buf_strided_into(&index, &mut out, None) }.into_py_result()
         })?;
 
         Ok(NumpyArray(np_arr))
@@ -940,7 +933,7 @@ impl PyArray {
     ///         this array, e.g. `a[...] = a + 1` (see [`jix.shares_storage()`][jix.shares_storage]).
     ///         Call `.plain()` on `value` first.
     ///     TypeError: If `value` can't be safely cast to the dtype of the array.
-    ///     OverflowError: If `value` is a Python `int` out of the range of the dtype.
+    ///     OverflowError: If `value` is a Python scalar that doesn't fit the dtype of the array.
     ///
     /// ```python
     /// import jix

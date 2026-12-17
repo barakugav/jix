@@ -45,11 +45,9 @@ impl NdCopier {
     ///
     /// # Safety
     ///
-    /// - Each wrapped byte range must be a superset of every byte the copy touches. For a region
-    ///   with the given `shape`/strides that is `sum_d (shape[d] - 1) * stride[d] + itemsize` bytes
-    ///   from the start (all byte strides are non-negative). A shorter range is undefined
-    ///   behavior even though no explicit bounds checks run.
-    /// - The `src` and `dst` regions must not overlap.
+    /// - Every element of the `shape` region at the given byte strides (all non-negative) must be
+    ///   valid to read from `src`, and to write at `dst`.
+    /// - No element of the `src` region may overlap any element of the `dst` region.
     /// - `dtype` must have the same itemsize and alignment as the dtype passed to
     ///   [`new`](Self::new). The copy is sized by that dtype, and a mismatch is only caught by a
     ///   `debug_assert`.
@@ -439,12 +437,7 @@ impl NdCopier {
 
 /// Write `n` copies of the `itemsize`-byte element at `src` contiguously into `dst`.
 pub(crate) unsafe fn fill_contiguous(src: *const u8, dst: *mut u8, n: usize, itemsize: usize) {
-    let (src, dst) = unsafe {
-        (
-            PtrNoalias::new(src, itemsize),
-            PtrMutNoalias::new(dst, n * itemsize),
-        )
-    };
+    let (src, dst) = unsafe { (PtrNoalias::new(src), PtrMutNoalias::new(dst)) };
     unsafe {
         match itemsize {
             1 => NdCopier::inner_loop_broadcast::<u8, false, true>(src, dst, n, 0, 1),

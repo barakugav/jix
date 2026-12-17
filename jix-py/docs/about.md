@@ -16,8 +16,6 @@ This project would not exist without the work of several upstream authors. In pa
   reasonably be described as a port of those ideas into Rust.
 - The bit-shuffle filter is the work of **Kiyoshi Masui**
   ([kiyo-masui/bitshuffle](https://github.com/kiyo-masui/bitshuffle)).
-- Portions of the aligned allocation code are derived from the
-  [`aligned-vec`](https://github.com/sarah-quinones/aligned-vec) crate by Sarah Quinones.
 
 Full attribution and license text is in
 [`NOTICE`](https://github.com/barakugav/jix/blob/main/NOTICE) at the repository root.

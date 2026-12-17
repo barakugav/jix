@@ -231,8 +231,7 @@ pub(super) mod tests {
         F: FilterImpl + Default,
         T: Dtyped,
     {
-        let data = gen_data_bytes_from_slice::<T>(items);
-        let src = data.as_slice();
+        let src = gen_data_bytes_from_slice::<T>(items);
         let dtype = T::DTYPE;
         let buf_pool = BufferPool::new();
         let mut encoded = vec![0u8; src.len()];

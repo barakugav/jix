@@ -235,8 +235,7 @@ where
                 .iter()
                 .take(concat_dim)
                 .all(|&s| s <= 1);
-        let (out_buf, output_strides) = out.data_mut();
-        let concat_stride = output_strides[concat_dim];
+        let concat_stride = out.strides()[concat_dim];
 
         for arr in first_arr..self.borders.len() {
             let arr_start = if arr == 0 { 0 } else { self.borders[arr - 1] };
@@ -271,25 +270,14 @@ where
             });
             let buf_offset = buf_concat_offset * concat_stride;
 
-            let mut sub = if inner_contiguous {
-                let sub_c = default_strides(&sub_size, itemsize);
-                let sub_size_bytes = sub_size.iter().product::<usize>() * itemsize;
-                // SAFETY: contiguous destination; array `arr`'s bytes pack into this slot.
-                unsafe {
-                    StridedBuf::from_slice_mut(
-                        &mut out_buf[buf_offset..buf_offset + sub_size_bytes],
-                        sub_c,
-                    )
-                }
+            let sub_strides = if inner_contiguous {
+                // Contiguous destination: array `arr`'s bytes pack into this slot
+                default_strides(&sub_size, itemsize)
             } else {
-                // SAFETY: `output_strides` describe `dest`; the slot at `buf_offset` is within it.
-                unsafe {
-                    StridedBuf::from_slice_mut(
-                        &mut out_buf[buf_offset..],
-                        Clone::clone(output_strides),
-                    )
-                }
+                out.strides_arr()
             };
+            // SAFETY: the slot at `buf_offset` holds the sub-region at these strides
+            let mut sub = unsafe { out.view_mut_at(buf_offset, sub_strides) };
             let sub_index = unsafe { Index::new_unchecked(&sub_start, &sub_size) };
             self.arrays
                 .read_data(arr, &sub_index, context, OutBuf::push(&mut sub))?;

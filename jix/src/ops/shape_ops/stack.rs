@@ -190,14 +190,13 @@ where
                     self.arrays
                         .read_data(first_arr, &inner_index, context, pull)?;
                     let buf = slot.as_mut().unwrap();
-                    let mut strides = DimArray::from_slice(buf.strides()).unwrap();
+                    let mut strides = buf.strides_arr();
                     strides.insert(stack_dim, 0);
                     unsafe { buf.set_strides(strides) };
                 }
                 OutBufInner::Push(out) => {
-                    let (data, strides) = out.data_mut();
-                    let arr_strides = without_dim(strides, stack_dim);
-                    let mut arr_out = unsafe { StridedBuf::from_slice_mut(data, arr_strides) };
+                    let arr_strides = without_dim(out.strides(), stack_dim);
+                    let mut arr_out = unsafe { out.view_mut_with_strides(arr_strides) };
                     self.arrays.read_data(
                         first_arr,
                         &inner_index,
@@ -213,13 +212,12 @@ where
         let out = out.materialize(context, output_shape, dtype, self.spec.read_layout_order);
         debug_assert!(!output_shape.contains(&0));
         let itemsize = dtype.itemsize() as usize;
-        let arr_size_bytes = arr_size.as_ref().iter().product::<usize>() * itemsize;
 
         // In-place fast path (each sub-array a contiguous chunk) is valid only when the destination
         // is contiguous and all requested dims before stack_dim have size <=1; else scatter.
         let in_place = out.is_contiguous(output_shape, dtype)
             && output_shape.iter().take(stack_dim).all(|&s| s <= 1);
-        let (out_buf, out_strides) = out.data_mut();
+        let out_strides = out.strides();
         // Stride of the stack dim in the output (offset between consecutive sub-arrays).
         let stack_dim_stride = out_strides[stack_dim];
         // Per-sub-array strides = the output strides with the stack dim removed.
@@ -236,23 +234,14 @@ where
         for arr_idx in 0..n_stack {
             let buf_offset = arr_idx * stack_dim_stride;
             let arr = first_arr + arr_idx;
-            let mut sub = if in_place {
-                let sub_c = default_strides(&arr_size, itemsize);
-                // SAFETY: contiguous destination; array `arr` packs into this contiguous chunk.
-                unsafe {
-                    StridedBuf::from_slice_mut(
-                        &mut out_buf[buf_offset..buf_offset + arr_size_bytes],
-                        sub_c,
-                    )
-                }
-            } else {
-                let strides = out_of_place_strides.as_ref().unwrap();
-                // SAFETY: `strides` are the output strides minus the stack dim; the sub-region
-                // at `buf_offset` is within `dest`.
-                unsafe {
-                    StridedBuf::from_slice_mut(&mut out_buf[buf_offset..], Clone::clone(strides))
-                }
+            let sub_strides = match &out_of_place_strides {
+                // Contiguous destination: array `arr` packs into this contiguous chunk
+                None => default_strides(&arr_size, itemsize),
+                // The output strides minus the stack dim
+                Some(strides) => Clone::clone(strides),
             };
+            // SAFETY: the sub-region at `buf_offset` is within `dest`
+            let mut sub = unsafe { out.view_mut_at(buf_offset, sub_strides) };
             self.arrays
                 .read_data(arr, &inner_index, context, OutBuf::push(&mut sub))?;
         }

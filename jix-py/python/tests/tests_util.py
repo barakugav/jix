@@ -170,7 +170,7 @@ def _compact(draw, np_a: np.ndarray, block_shape) -> jix.Array:
         true_bytes = draw(np_arrays(np.uint8, np_a.shape, elements=st.sampled_from([1, 2, 0x80, 0xFF])))
         np_a = np.where(np_a, true_bytes, 0).astype(np.uint8).view(np.bool_)
     # The same values in a C, Fortran or strided layout
-    layout = draw(st.sampled_from(["C", "F", "strided"]), label="layout")
+    layout = draw(st.sampled_from(["C", "F", "strided"]))
     if layout == "F" and np_a.ndim > 0:
         np_a = np.asfortranarray(np_a)
     elif layout == "strided" and np_a.ndim > 0:
@@ -186,11 +186,11 @@ def carray_strategy(draw, dtype: np.dtype, element_st=None):
     if element_st is None:
         element_st = op_safe_element_strategy(dtype)
 
-    shape = tuple(draw(shape_strategy(), label="shape"))
+    shape = tuple(draw(shape_strategy()))
     ndim = len(shape)
 
-    np_a = draw(np_arrays(dtype=dtype, shape=shape, elements=element_st), label="np_a")
-    block_shape = draw(st.lists(st.integers(1, 4), min_size=ndim, max_size=ndim), label="block_shape")
+    np_a = draw(np_arrays(dtype=dtype, shape=shape, elements=element_st))
+    block_shape = draw(st.lists(st.integers(1, 4), min_size=ndim, max_size=ndim))
     # A block dim may not exceed its array dim (validation requires 1 <= block <= max(shape, 1)).
     block_shape = [min(b, max(s, 1)) for b, s in zip(block_shape, shape)]
     za = _compact(draw, np_a, block_shape)
@@ -264,14 +264,14 @@ def carrays2_mixed_strategy(draw, dtype_a: np.dtype, dtype_b: np.dtype, element_
     if element_st_b is None:
         element_st_b = op_safe_element_strategy(dtype_b)
 
-    shape = tuple(draw(shape_strategy(), label="shape"))
+    shape = tuple(draw(shape_strategy()))
     ndim = len(shape)
 
-    np_a = draw(np_arrays(dtype=dtype_a, shape=shape, elements=element_st_a), label="np_a")
-    np_b = draw(np_arrays(dtype=dtype_b, shape=shape, elements=element_st_b), label="np_b")
+    np_a = draw(np_arrays(dtype=dtype_a, shape=shape, elements=element_st_a))
+    np_b = draw(np_arrays(dtype=dtype_b, shape=shape, elements=element_st_b))
 
-    block_shape_a = draw(st.lists(st.integers(1, 4), min_size=ndim, max_size=ndim), label="block_shape_a")
-    block_shape_b = draw(st.lists(st.integers(1, 4), min_size=ndim, max_size=ndim), label="block_shape_b")
+    block_shape_a = draw(st.lists(st.integers(1, 4), min_size=ndim, max_size=ndim))
+    block_shape_b = draw(st.lists(st.integers(1, 4), min_size=ndim, max_size=ndim))
     # A block dim may not exceed its array dim (validation requires 1 <= block <= max(shape, 1)).
     block_shape_a = [min(b, max(s, 1)) for b, s in zip(block_shape_a, shape)]
     block_shape_b = [min(b, max(s, 1)) for b, s in zip(block_shape_b, shape)]
@@ -289,8 +289,8 @@ def sub_range_strategy(draw, shape: tuple):
     """
     slices = []
     for size in shape:
-        start = draw(st.integers(0, size), label="sub_range_start")
-        stop = draw(st.integers(start, size), label="sub_range_stop")
+        start = draw(st.integers(0, size))
+        stop = draw(st.integers(start, size))
         slices.append(slice(start, stop))
     return tuple(slices)
 

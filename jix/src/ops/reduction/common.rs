@@ -518,26 +518,24 @@ where
     let output_align = output_dtype.alignment().as_usize();
     let state_in_out_buf = kernel_state_sizeof == output_dtype.itemsize() as usize
         && kernel_state_alignof.as_usize() <= output_align
-        && (out_buf.as_ptr() as usize).is_multiple_of(output_align)
+        && (out_buf as usize).is_multiple_of(output_align)
         && out_strides
             .as_ref()
             .iter()
             .all(|&s| s.is_multiple_of(output_align));
-    let out_ptr = out_buf.as_mut_ptr();
-    let out_buf_len = out_buf.len();
+    let out_ptr = out_buf;
     let mut tmp_state_buf = None;
-    // CAREFUL: state_buf and out_ptr may alias
-    let (state_buf, state_strides) = if state_in_out_buf {
+    // CAREFUL: state_ptr and out_ptr may alias
+    let (state_ptr, state_strides) = if state_in_out_buf {
         // Reuse the output bytes as the state buffer
-        let state_buf = unsafe { std::slice::from_raw_parts_mut(out_ptr, out_buf_len) };
-        (state_buf, Clone::clone(out_strides))
+        (out_ptr, Clone::clone(out_strides))
     } else {
         check_region_size(index.size(), kernel_state_sizeof)?; // states may be bigger than the output
         let state_buf_len = out_nitems * kernel_state_sizeof;
         let tmp_state_buf =
             tmp_state_buf.insert(context.allocate_buf(state_buf_len, kernel_state_alignof));
         (
-            &mut tmp_state_buf.as_mut_slice()[..state_buf_len],
+            tmp_state_buf.as_mut_slice().as_mut_ptr(),
             crate::util::default_strides_slice(out_shape, kernel_state_sizeof),
         )
     };
@@ -612,8 +610,7 @@ where
                 .map(|d| (tile_start[d] - inner_start_full[d]) * reduced_shape_logical_strides[d])
                 .sum::<u64>();
 
-            let tile_state_base =
-                unsafe { PtrMutNoalias::from_slice(state_buf.get_unchecked_mut(state_offset..)) };
+            let tile_state_base = unsafe { PtrMutNoalias::new(state_ptr.add(state_offset)) };
 
             reduce_tile_fn.call((ReduceTileArgs {
                 tile_shape: tile_size.as_ref(),
@@ -627,10 +624,7 @@ where
         }
     }
 
-    // CAREFUL: state_buf and out_ptr may alias
-    let state_ptr = state_buf.as_mut_ptr();
-    // From here on the state/output buffers are touched only through `state_ptr` and
-    // `out_ptr`. Dont use `state_buf`.
+    // CAREFUL: state_ptr and out_ptr may alias
     finalize_states(
         FinalizeStateArgs {
             out_shape,
@@ -748,8 +742,7 @@ fn reduce_tile_impl(
     let [items_contiguous, state_contiguous, _] = *iter.is_contiguous();
     let [items_strides_aligned, state_strides_aligned, _] = *iter.is_strides_aligned();
     let items_aligned = !REQUIRE_ALIGNED
-        || (items_strides_aligned
-            && (items_buf.as_ptr() as usize).is_multiple_of(item_layout.1.as_usize()));
+        || (items_strides_aligned && (items_buf as usize).is_multiple_of(item_layout.1.as_usize()));
     // The state buffer is either a fresh pooled allocation made at the state's alignment, or the
     // caller's output buffer - which `state_in_out_buf` only accepts when it is aligned
     debug_assert!(
@@ -775,7 +768,7 @@ fn reduce_tile_impl(
             contiguous: items_contiguous && items_aligned && state_contiguous,
         }
     };
-    let items_buf = PtrNoalias::<u8>::from_slice(items_buf);
+    let items_buf = unsafe { PtrNoalias::<u8>::new(items_buf) };
     iter.foreach_inner_1d(move |offsets, inner_len, strides| {
         let [item_offset, state_offset, base_item_idx] = offsets;
         let [items_stride, state_stride, idx_stride] = strides;

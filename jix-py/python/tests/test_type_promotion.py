@@ -528,10 +528,12 @@ def test_python_int_outside_int64_raises(arr_dtype, scalar):
         jix.add(scalar, 1)
 
 
-def test_python_int_into_float_is_not_bounds_checked():
-    """Only integer targets are checked: a Python int cast to a float rounds or overflows to inf."""
+def test_python_int_out_of_float16_range_raises():
+    """A Python int that would be inf in float16 raises, like a Python float. One in range rounds."""
     a = jix.compact(np.array([1.0, 2.0], dtype=np.float16))
-    np.testing.assert_array_equal(jix.add(a, 70000).numpy(), [np.inf, np.inf])
+    with pytest.raises(OverflowError, match="out of bounds"):
+        jix.add(a, 70000)
+    np.testing.assert_array_equal(jix.add(a, 65504).numpy(), [65504, 65504])
 
 
 # ---------------------------------------------------------------------------

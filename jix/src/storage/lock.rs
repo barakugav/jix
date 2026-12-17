@@ -4,7 +4,7 @@ use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::dtype::Dtype;
 use crate::error::{Result, error};
-use crate::storage::params::{ArraySpecOwned, ReadTiling};
+use crate::storage::params::ArraySpecOwned;
 use crate::storage::{
     ArraySpec, ArrayStorageInfo, Index, OutBuf, StorageExt, StorageMut, StorageVariantRef,
     check_out_buf,
@@ -42,7 +42,7 @@ impl<S: StorageBase> StorageRwLock<S> {
         *flags = flags
             .with_may_lock(true)
             // Nothing is borrowed through the lock, a pull copies the region into a new buffer
-            .with_read_tiling(flags.read_tiling().forwarded().max(ReadTiling::SinglePass));
+            .with_read_tiling(flags.read_tiling().pushed());
 
         Self {
             shape: DimDyn::from_slice(storage.shape()),

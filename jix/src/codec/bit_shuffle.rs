@@ -468,8 +468,7 @@ mod tests {
         use crate::codec::filter::FilterImpl;
         use crate::util::gen_data_bytes_from_slice;
 
-        let data = gen_data_bytes_from_slice::<T>(items);
-        let src = data.as_slice();
+        let src = gen_data_bytes_from_slice::<T>(items);
         let typesize = T::DTYPE.itemsize() as usize;
         let dtype = T::DTYPE;
         let buf_pool = BufferPool::new();

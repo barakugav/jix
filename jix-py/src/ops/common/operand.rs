@@ -444,8 +444,8 @@ impl Scalar {
             ScalarKind::U16 => u16::try_from(value).is_ok(),
             ScalarKind::U32 => u32::try_from(value).is_ok(),
             ScalarKind::U64 => u64::try_from(value).is_ok(),
-            ScalarKind::F16
-            | ScalarKind::F32
+            ScalarKind::F16 => jix_core::scalar::Cast::<f16>::cast(value as f64).is_finite(),
+            ScalarKind::F32
             | ScalarKind::F64
             | ScalarKind::ComplexF32
             | ScalarKind::ComplexF64

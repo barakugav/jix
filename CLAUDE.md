@@ -35,6 +35,7 @@ cargo build
 cargo test --all-features                 # run all Rust tests
 cargo test --all-features <test_name>     # run a single test by name substring
 cargo hack check --feature-powerset --depth 2   # CI checks the feature powerset
+python run_miri.py --all-features <test_name>   # Miri (with Tree Borrows) on chosen tests; very slow
 
 # --- Python bindings (cd jix-py) ---
 maturin develop                           # build + install the extension into the active venv
@@ -286,6 +287,12 @@ regenerate stubs with `maturin generate-stubs --out python`.
   missing doc comments on public items - are hard errors in CI but only warnings locally. Reproduce
   locally with `RUSTFLAGS="-D warnings" cargo <cmd>`.
 - **Little-endian targets only** - enforced by a compile-time assertion.
+- **Unsafe code follows Tree Borrows**: a strided view
+  borrowed from elsewhere may only access its elements, never the bytes between them, so never
+  build a `&[u8]` / `&mut [u8]` over the span of one; `StridedBuf` holds just a pointer,
+  and `PtrNoalias` / `PtrMutNoalias` a zero-sized reference. Check unsafe changes with
+  `jix/run_miri.py`, which runs Miri with `-Zmiri-tree-borrows` (Miri's default, Stacked Borrows,
+  rejects this design).
 - **Max 8 array dimensions** (`NDIM_MAX`); **max 4 inner dtype dimensions** (`DTYPE_NDIM_MAX`).
 - **Rust edition 2024, MSRV 1.89.0.** Element types must be `Copy + Send + Sync + 'static` and not
   `Drop`.

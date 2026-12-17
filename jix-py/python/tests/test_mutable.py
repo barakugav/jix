@@ -191,6 +191,13 @@ def test_setitem_python_int_out_of_range_raises(kind):
     a[0] = 255
     np.testing.assert_array_equal(a.numpy(), [255, 0])
 
+    a = new_mutable(kind, np.zeros(2, dtype=np.float16))
+    for value in [70000, -70000, 2**64 - 1]:
+        with pytest.raises(OverflowError):
+            a[0] = value
+    a[0] = 65504
+    np.testing.assert_array_equal(a.numpy(), [65504, 0])
+
 
 def test_shares_storage_visits_a_shared_sub_expression_once():
     a = jix.compact(np.full(4, 2.0), mutable=True)

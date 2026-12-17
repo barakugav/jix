@@ -339,12 +339,14 @@ impl<ET> Clone for CompactView<'_, ET> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::alloc::Layout;
+
     use super::{BlockSize, BlockTable, BlockTableBuilder, OwnedBlockTableBuilder};
     use crate::codec::{CodecParams, FiltersLayoutOwned, compute_filters_input_layout};
     use crate::dtype::Dtyped;
     use crate::storage::CompactParams;
     use crate::storage::compact::{BlockTableStorage, Owned};
-    use crate::util::{AlignedBytes, cast_slice};
+    use crate::util::{Buffer, cast_slice};
     use crate::{Array, Context, StorageBase};
 
     fn decode_block<S>(table: &BlockTable<S>, idx: usize, context: &mut Context) -> Vec<u8>
@@ -444,14 +446,15 @@ pub(crate) mod tests {
     {
         let context = Context::default();
         let block_bytes = storage.block_size as usize * storage.dtype().itemsize() as usize;
-        let mut buf =
-            AlignedBytes::with_capacity_exact(T::DTYPE.alignment().as_usize(), block_bytes);
-        unsafe { buf.set_len(block_bytes) };
+        let layout = Layout::from_size_align(block_bytes, T::DTYPE.alignment().as_usize()).unwrap();
+        let mut raw = Buffer::new(layout);
+        unsafe { raw.as_mut_ptr().write_bytes(0, block_bytes) };
+        let buf = raw.as_mut_slice();
         let filters_input_layout = filters_layout_1d(storage);
         let filters_input_layout = filters_input_layout.layouts();
         let decoder = storage.decoder(&context, &filters_input_layout);
-        storage.read_block(idx as u64, &mut buf, &decoder).unwrap();
-        unsafe { cast_slice::<u8, T>(&buf) }.to_vec()
+        storage.read_block(idx as u64, buf, &decoder).unwrap();
+        unsafe { cast_slice::<u8, T>(buf) }.to_vec()
     }
 
     #[test]

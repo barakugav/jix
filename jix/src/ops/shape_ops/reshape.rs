@@ -272,7 +272,6 @@ where
         let out = out.materialize(context, out_shape, dtype, self.spec.read_layout_order);
         debug_assert!(!out_shape.contains(&0));
         // Gather each matched-dims block into its unmatched-dims byte offset in the destination.
-        let (out_buf, out_strides) = out.data_mut();
 
         let orig_shape = DimDyn::from_slice(self.array.shape());
         let new_shape = self.new_shape.as_slice();
@@ -332,7 +331,7 @@ where
         // shape): a matched orig dim reuses its new dim's output stride; an unmatched orig dim has
         // extent 1 and is never stepped, so its stride is a dummy 0.
         let orig_strides = dim_arr(orig_ndim, |dim| match same_logical_stride_inv[dim] {
-            Some(new_dim) => out_strides[new_dim as usize],
+            Some(new_dim) => out.strides()[new_dim as usize],
             None => 0,
         });
 
@@ -367,14 +366,9 @@ where
             // the strided destination places each element at its C-order position in `dst`.
             let dst_byte_offset: usize = (0..ndim)
                 .filter(|&dim| same_logical_stride[dim].is_none())
-                .map(|dim| idx[dim] as usize * out_strides[dim])
+                .map(|dim| idx[dim] as usize * out.strides()[dim])
                 .sum();
-            let mut sub = unsafe {
-                StridedBuf::from_slice_mut(
-                    &mut out_buf[dst_byte_offset..],
-                    Clone::clone(&orig_strides),
-                )
-            };
+            let mut sub = unsafe { out.view_mut_at(dst_byte_offset, Clone::clone(&orig_strides)) };
             let read_index = unsafe { Index::new_unchecked(&read_start, &read_size) };
             self.array.read_data_push(&read_index, context, &mut sub)?;
         }

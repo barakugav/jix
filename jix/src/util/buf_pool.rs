@@ -1,8 +1,9 @@
+use std::alloc::Layout;
 use std::cell::UnsafeCell;
 use std::sync::Arc;
 
 use crate::dtype::Alignment;
-use crate::util::RawAlignedBytes;
+use crate::util::Buffer;
 
 /// A pool of aligned byte buffers.
 ///
@@ -10,7 +11,7 @@ use crate::util::RawAlignedBytes;
 /// Allocating fresh buffers on every block is expensive, so `BufferPool` keeps a small free list
 /// per alignment class and returns previously allocated buffers when possible.
 ///
-/// Buffers are vended as [`PoolBuf`]s, which the user gives back explicitly with
+/// Buffers are vended as [`Buffer`]s, which the user gives back explicitly with
 /// [`return_buf`](Self::return_buf); a buffer that is dropped instead (e.g. on an error path) is
 /// simply freed. The pool keeps bare allocations (pointer and capacity): the contents are scratch,
 /// so there is no length to track or bytes to preserve.
@@ -18,11 +19,11 @@ use crate::util::RawAlignedBytes;
 /// The pool is not thread-safe: it is owned and used by a single thread.
 pub(crate) struct BufferPool {
     /// Free list for alignments <= CACHE_LINE_SIZE, all allocated at CACHE_LINE_SIZE alignment.
-    align_standard: UnsafeCell<Vec<RawAlignedBytes>>,
+    align_standard: UnsafeCell<Vec<Buffer>>,
     /// Free lists for alignments > CACHE_LINE_SIZE, sorted by alignment value.
     align_other: UnsafeCell<Option<Box<AlignedFreeLists>>>,
 }
-type AlignedFreeLists = Vec<(Alignment, Vec<RawAlignedBytes>)>;
+type AlignedFreeLists = Vec<(Alignment, Vec<Buffer>)>;
 
 impl BufferPool {
     pub(crate) fn new() -> Self {
@@ -37,23 +38,22 @@ impl BufferPool {
     /// The buffer is popped from the free list when one is available and large enough; otherwise
     /// a fresh allocation is made (a popped buffer that is too small is freed, not grown, so its
     /// stale bytes are never copied).
-    pub(crate) fn allocate(&self, size: usize, alignment: Alignment) -> PoolBuf {
+    pub(crate) fn allocate(&self, size: usize, alignment: Alignment) -> Buffer {
         let (pool, pool_align) = self.get_pool(alignment);
         let pool = unsafe { &mut *pool };
-        let buf = match pool.pop() {
+        match pool.pop() {
             Some(buf) if buf.capacity() >= size => buf,
-            _ => unsafe { RawAlignedBytes::with_capacity_unchecked(size, pool_align.as_usize()) },
-        };
-        PoolBuf(buf)
+            _ => Buffer::new(Layout::from_size_align(size, pool_align.as_usize()).unwrap()),
+        }
     }
 
-    pub(crate) fn return_buf(&self, buf: PoolBuf) {
-        let (pool, _) = self.get_pool(buf.0.align().try_into().unwrap());
+    pub(crate) fn return_buf(&self, buf: Buffer) {
+        let (pool, _) = self.get_pool(buf.alignment().try_into().unwrap());
         let pool = unsafe { &mut *pool };
-        pool.push(buf.0);
+        pool.push(buf);
     }
 
-    pub(crate) fn return_shared(&self, buf: Arc<PoolBuf>) {
+    pub(crate) fn return_shared(&self, buf: Arc<Buffer>) {
         if let Some(buf) = Arc::into_inner(buf) {
             self.return_buf(buf);
         }
@@ -65,7 +65,7 @@ impl BufferPool {
     /// Alignments <= `CACHE_LINE_SIZE` are folded into the single `align_standard` list
     /// (allocated at `CACHE_LINE_SIZE`-byte alignment). Larger alignments are looked up (or
     /// inserted) in the sorted `align_other` list.
-    fn get_pool(&self, alignment: Alignment) -> (*mut Vec<RawAlignedBytes>, Alignment) {
+    fn get_pool(&self, alignment: Alignment) -> (*mut Vec<Buffer>, Alignment) {
         let standard_alignment = Alignment::cache_line();
         let alignment = alignment.max(standard_alignment);
 
@@ -94,27 +94,6 @@ impl BufferPool {
             let pool = &mut align_other[idx].1;
             (pool, alignment)
         }
-    }
-}
-
-/// A scratch buffer taken from a [`BufferPool`], to give back with
-/// [`BufferPool::return_buf`]. Dropping it frees the allocation instead.
-pub(crate) struct PoolBuf(RawAlignedBytes);
-impl PoolBuf {
-    pub(crate) fn empty() -> Self {
-        Self(unsafe { RawAlignedBytes::new_unchecked(Alignment::cache_line().as_usize()) })
-    }
-
-    #[inline(always)]
-    pub(crate) fn as_slice(&self) -> &[u8] {
-        // SAFETY: the allocation holds `capacity` bytes.
-        unsafe { std::slice::from_raw_parts(self.0.as_ptr(), self.0.capacity()) }
-    }
-
-    #[inline(always)]
-    pub(crate) fn as_mut_slice(&mut self) -> &mut [u8] {
-        // SAFETY: the allocation holds `capacity` bytes.
-        unsafe { std::slice::from_raw_parts_mut(self.0.as_mut_ptr(), self.0.capacity()) }
     }
 }
 

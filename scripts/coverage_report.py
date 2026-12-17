@@ -346,7 +346,6 @@ EXCLUDES = {
         # prost output
         "src/archive/schema/_proto_gen/*",
         # external libraries
-        "src/util/aligned_vec/*",
         "src/util/arrayvec.rs",
         # non production code
         "src/util/test_util.rs",

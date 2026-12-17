@@ -73,7 +73,11 @@ where
         let inner_spec = array.spec();
         let mut spec = inner_spec.dynamic().clone();
         spec.flags = ArraySpecFlags::new()
-            .with_read_tiling(inner_spec.read_tiling().pulled_view())
+            // A pull of the parent is wider than the region: only a view is not tiled
+            .with_read_tiling(match inner_spec.read_tiling() {
+                ReadTiling::ZeroCopy => ReadTiling::ZeroCopy,
+                _ => ReadTiling::Tiled,
+            })
             .with_may_lock(inner_spec.may_lock());
         Ok(Self {
             dtype: dtype.clone(),
@@ -137,14 +141,14 @@ where
                 let out_shape = index.size();
                 debug_assert!(!out_shape.contains(&0));
                 let (tmp_buf, src_strides) = tmp.data();
-                let src = unsafe { tmp_buf.get_unchecked(self.sub_field_offset as usize..) };
+                let src = unsafe { tmp_buf.add(self.sub_field_offset as usize) };
 
                 let (out_buf, out_strides) = out.data_mut();
                 let copier = NdCopier::new(dst_dtype);
                 unsafe {
                     copier.copy(
-                        PtrNoalias::from_slice(src),
-                        PtrMutNoalias::from_slice(out_buf),
+                        PtrNoalias::new(src),
+                        PtrMutNoalias::new(out_buf),
                         out_shape,
                         src_strides,
                         out_strides,

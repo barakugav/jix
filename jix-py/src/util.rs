@@ -342,19 +342,6 @@ pub(crate) trait IterExt: Iterator {
 }
 impl<I> IterExt for I where I: Iterator {}
 
-/// Compute the byte span of a region accessed by `shape` and `strides`.
-#[inline]
-pub(crate) fn strided_span_bytes(shape: &[usize], strides: &[usize], itemsize: usize) -> usize {
-    let mut biggest_offset = 0;
-    for (&len, &stride) in shape.iter().zip(strides) {
-        if len == 0 {
-            return 0;
-        }
-        biggest_offset += stride * (len - 1);
-    }
-    biggest_offset + itemsize
-}
-
 #[inline]
 pub(crate) fn array_try_from_fn<T, E, const N: usize>(
     mut f: impl FnMut(usize) -> Result<T, E>,
