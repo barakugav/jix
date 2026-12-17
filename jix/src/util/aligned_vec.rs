@@ -1,7 +1,38 @@
+#![allow(unused)]
+#![allow(clippy::unnecessary_cast)]
+
+// Derived from the aligned-vec crate by Sarah Quinones (MIT,
+// https://github.com/sarah-quinones/aligned-vec). Copied and modified.
+// See the top-level NOTICE file for full attribution and license text.
+
+/// Type wrapping a runtime alignment value.
+#[derive(Copy, Clone)]
+pub struct RuntimeAlign {
+    align: usize,
+}
+
+impl RuntimeAlign {
+    #[inline]
+    #[track_caller]
+    fn new(align: usize) -> Self {
+        if !align.is_power_of_two() {
+            #[inline(never)]
+            fn panic_align_not_power_of_two(align: usize) -> ! {
+                panic!("alignment ({align}) is not a power of two.");
+            }
+            panic_align_not_power_of_two(align);
+        }
+        RuntimeAlign { align }
+    }
+
+    #[inline]
+    fn alignment(self) -> usize {
+        self.align
+    }
+}
+
 use core::ptr::{NonNull, null_mut};
 use std::alloc::{Layout, alloc, alloc_zeroed, dealloc, handle_alloc_error, realloc};
-
-use crate::util::aligned_vec::RuntimeAlign;
 
 pub struct RawAlignedBytes {
     pub ptr: NonNull<u8>,
