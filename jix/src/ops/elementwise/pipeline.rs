@@ -9,7 +9,7 @@ use fearless_simd::{Level as SimdLevel, Simd, SimdBase};
 use crate::dtype::{Alignment, Dtype, Dtyped, Itemsize};
 use crate::error::{ArithmeticStatus, Result};
 use crate::storage::{Index, OutBuf, OutBufInner, StridedBuf, StridedBufBytes, write_out_buf_slot};
-use crate::util::buf_pool::PoolBuf;
+use crate::util::Buffer;
 use crate::util::{
     ArrayExt, DimBitmap, Func, NdCopier, NdIterUnordered, NdIterUnorderedDyn, PtrExt, PtrMutExt,
     PtrMutNoalias, PtrNoalias, REQUIRE_ALIGNED, array_from_fn_inline, const_min,
@@ -513,7 +513,7 @@ fn compute_need_staging(
 
 /// A temporary buffer used to stage a chunk of an operand's data during a pipeline run.
 struct Staging {
-    buf: PoolBuf,
+    buf: Buffer,
     copier: NdCopier,
 
     // last (src, n, stride) used to fill the buffer

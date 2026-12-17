@@ -10,7 +10,7 @@ use crate::dtype::Dtyped;
 use crate::storage::compact::BlockSize;
 use crate::storage::params::{ReadParams, ReadSize};
 use crate::storage::{Compact, CompactParams, Index, StorageExt};
-use crate::util::{DimArray, RawAlignedBytes};
+use crate::util::{Buffer, DimArray};
 use crate::{Array, CompactArray, StorageBase, TypeDyn};
 
 // ---------------------------------------------------------------------------
@@ -830,7 +830,7 @@ fn layout_strategy(ndim: usize, align: usize) -> BoxedStrategy<TestArrayLayout> 
 fn build_strided_bytes<T: Dtyped>(
     arr: &ndarray::ArrayD<T>,
     layout: &TestArrayLayout,
-) -> (RawAlignedBytes, usize, Vec<usize>) {
+) -> (Buffer, usize, Vec<usize>) {
     let itemsize = T::DTYPE.itemsize() as usize;
     let align = T::DTYPE.alignment().as_usize();
     let strides = layout.compute_strides(arr.shape(), itemsize);
@@ -839,7 +839,7 @@ fn build_strided_bytes<T: Dtyped>(
     // A zero-element array still needs somewhere to point, and a zero-length allocation would
     // leave the storage holding a dangling pointer.
     let len = (span + layout.ptr_offset).max(1);
-    let mut buf = RawAlignedBytes::new(Layout::from_size_align(len, align).unwrap());
+    let mut buf = Buffer::new(Layout::from_size_align(len, align).unwrap());
     unsafe { buf.as_mut_ptr().write_bytes(0, len) };
 
     for (idx, value) in arr.indexed_iter() {
@@ -883,7 +883,7 @@ fn build_test_array<T: Dtyped>(
             let data_allocation = {
                 let buf = ManuallyDrop::new(buf);
                 let ptr = NonNull::new(buf.as_ptr().cast_mut()).unwrap();
-                let layout = buf.layout();
+                let layout = Layout::from_size_align(buf.capacity(), buf.alignment()).unwrap();
                 // Immutable, the strides may broadcast
                 unsafe { crate::storage::PlainDataOwnedImmutable::from_raw_parts(ptr, layout) }
             };

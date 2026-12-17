@@ -5,7 +5,8 @@ use std::sync::Arc;
 use crate::dtype::Dtype;
 use crate::error::{Result, check_get_range, check_region_size, ensure};
 use crate::storage::{Index, StorageExt};
-use crate::util::buf_pool::{BufferPool, PoolBuf};
+use crate::util::Buffer;
+use crate::util::buf_pool::BufferPool;
 use crate::util::{
     DimArray, DimPermutation, NdCopier, PtrMutNoalias, PtrNoalias, SliceExt, default_strides_slice,
     dim_arr, strides_for_layout_order,
@@ -68,15 +69,15 @@ enum StridedBufData<'a> {
         lifetime: PhantomData<&'a mut [u8]>,
     },
     PoolBuf {
-        buf: PoolBuf,
+        buf: Buffer,
         offset: usize,
     },
     PoolBufMut {
-        buf: PoolBuf,
+        buf: Buffer,
         offset: usize,
     },
     Shared {
-        buf: Arc<PoolBuf>,
+        buf: Arc<Buffer>,
         offset: usize,
     },
 }
@@ -190,7 +191,7 @@ impl<'a> StridedBuf<'a> {
     ///
     /// Same contract as [`from_slice_mut`](Self::from_slice_mut).
     #[inline]
-    pub(crate) unsafe fn from_pool(buf: PoolBuf, strides: DimArray<usize>) -> Self {
+    pub(crate) unsafe fn from_pool(buf: Buffer, strides: DimArray<usize>) -> Self {
         let data = StridedBufData::PoolBufMut { buf, offset: 0 };
         unsafe { Self::new(data, strides) }
     }
@@ -201,7 +202,7 @@ impl<'a> StridedBuf<'a> {
     ///
     /// Same contract as [`from_slice`](Self::from_slice).
     #[inline]
-    pub(crate) unsafe fn from_shared(buf: Arc<PoolBuf>, strides: DimArray<usize>) -> Self {
+    pub(crate) unsafe fn from_shared(buf: Arc<Buffer>, strides: DimArray<usize>) -> Self {
         let data = StridedBufData::Shared { buf, offset: 0 };
         unsafe { Self::new(data, strides) }
     }
@@ -428,7 +429,7 @@ impl<'a> StridedBuf<'a> {
         }
     }
 
-    pub(crate) fn into_shared(self) -> Result<(Arc<PoolBuf>, usize, DimArray<usize>), Self> {
+    pub(crate) fn into_shared(self) -> Result<(Arc<Buffer>, usize, DimArray<usize>), Self> {
         Ok(match self.data {
             StridedBufData::PoolBuf { buf, offset }
             | StridedBufData::PoolBufMut { buf, offset } => (Arc::new(buf), offset, self.strides),
@@ -444,8 +445,8 @@ pub(crate) enum StridedBufBytes {
     /// The view borrowed memory outside the pool.
     #[default]
     None,
-    Pool(PoolBuf),
-    Shared(Arc<PoolBuf>),
+    Pool(Buffer),
+    Shared(Arc<Buffer>),
 }
 
 impl StridedBufBytes {

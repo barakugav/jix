@@ -1,6 +1,5 @@
-mod aligned_vec;
-#[allow(unused_imports)]
-pub(crate) use aligned_vec::RawAlignedBytes;
+mod buf;
+pub(crate) use buf::Buffer;
 
 mod arr_sequence;
 pub use arr_sequence::*;

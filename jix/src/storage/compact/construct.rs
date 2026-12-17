@@ -346,7 +346,7 @@ pub(crate) mod tests {
     use crate::dtype::Dtyped;
     use crate::storage::CompactParams;
     use crate::storage::compact::{BlockTableStorage, Owned};
-    use crate::util::{RawAlignedBytes, cast_slice};
+    use crate::util::{Buffer, cast_slice};
     use crate::{Array, Context, StorageBase};
 
     fn decode_block<S>(table: &BlockTable<S>, idx: usize, context: &mut Context) -> Vec<u8>
@@ -447,9 +447,9 @@ pub(crate) mod tests {
         let context = Context::default();
         let block_bytes = storage.block_size as usize * storage.dtype().itemsize() as usize;
         let layout = Layout::from_size_align(block_bytes, T::DTYPE.alignment().as_usize()).unwrap();
-        let mut raw = RawAlignedBytes::new(layout);
+        let mut raw = Buffer::new(layout);
         unsafe { raw.as_mut_ptr().write_bytes(0, block_bytes) };
-        let buf = raw.as_slice_mut();
+        let buf = raw.as_mut_slice();
         let filters_input_layout = filters_layout_1d(storage);
         let filters_input_layout = filters_input_layout.layouts();
         let decoder = storage.decoder(&context, &filters_input_layout);

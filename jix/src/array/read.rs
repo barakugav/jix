@@ -1,7 +1,9 @@
+use std::alloc::Layout;
 use std::mem::MaybeUninit;
 use std::ops::Range;
 
 use super::Array;
+use crate::dtype::Alignment;
 use crate::error::{
     Result, check_alloc_size, check_get_buffer_size, check_ndim, check_ranges, check_region_size,
     ensure,
@@ -10,7 +12,7 @@ use crate::storage::params::{ReadSize, ReadTiling};
 use crate::storage::{
     Index, OutBuf, StorageExt, StridedBuf, check_out_buf_dims, check_out_buf_impl, split_ranges,
 };
-use crate::util::buf_pool::PoolBuf;
+use crate::util::Buffer;
 use crate::util::iter::NdIter;
 use crate::util::{
     advise_huge_pages, calc_block_end, cast_slice_mut, default_strides_slice, dim_arr,
@@ -370,7 +372,8 @@ impl<S: StorageBase> Array<S> {
 
     #[cold]
     fn alloc_empty(&self, size: &[usize]) -> StridedBuf<'static> {
-        let buf = PoolBuf::empty();
+        let buf =
+            Buffer::new(Layout::from_size_align(0, Alignment::cache_line().as_usize()).unwrap());
         let strides = dim_arr(size.len(), |_| 0);
         unsafe { StridedBuf::from_pool(buf, strides) }
     }

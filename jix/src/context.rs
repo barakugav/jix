@@ -7,7 +7,8 @@ use crate::error::Result;
 use crate::storage::cache_id::{ArrayCacheId, ArrayCacheIdMap, ArrayCacheIdSet};
 use crate::storage::params::{ReadParams, ReadSize};
 use crate::storage::{Index, OutBuf, OutBufInner, StridedBuf, write_out_buf_slot};
-use crate::util::buf_pool::{BufferPool, PoolBuf};
+use crate::util::Buffer;
+use crate::util::buf_pool::BufferPool;
 use crate::util::{DimArray, Func, SliceExt};
 use crate::{Array, DimDyn, StorageBase};
 
@@ -193,12 +194,12 @@ impl Context {
     }
 
     #[inline]
-    pub(crate) fn allocate_buf(&self, size: usize, alignment: Alignment) -> PoolBuf {
+    pub(crate) fn allocate_buf(&self, size: usize, alignment: Alignment) -> Buffer {
         self.buffer_pool.allocate(size, alignment)
     }
 
     #[inline]
-    pub(crate) fn return_buf(&self, buf: PoolBuf) {
+    pub(crate) fn return_buf(&self, buf: Buffer) {
         self.buffer_pool.return_buf(buf);
     }
 
@@ -265,7 +266,7 @@ struct CacheEntry {
     start: DimArray<u64>,
     size: DimArray<usize>,
 
-    data: Arc<PoolBuf>,
+    data: Arc<Buffer>,
     offset: usize,
     strides: DimArray<usize>,
 }

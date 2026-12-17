@@ -1,32 +1,12 @@
-// Derived from the aligned-vec crate by Sarah Quinones (MIT,
-// https://github.com/sarah-quinones/aligned-vec). Copied and modified.
-// See the top-level NOTICE file for full attribution and license text.
-
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
 use std::ptr::NonNull;
 
 /// An aligned allocation of uninitialized bytes, freed on drop.
-pub(crate) struct RawAlignedBytes {
+pub(crate) struct Buffer {
     ptr: NonNull<u8>,
     layout: Layout,
 }
-
-// SAFETY: `RawAlignedBytes` uniquely owns a plain byte allocation, like `Box<[u8]>`.
-unsafe impl Send for RawAlignedBytes {}
-// SAFETY: as above; shared access only reads through `&self`.
-unsafe impl Sync for RawAlignedBytes {}
-
-impl Drop for RawAlignedBytes {
-    #[inline]
-    fn drop(&mut self) {
-        if self.layout.size() > 0 {
-            // SAFETY: allocated by `new` with this layout.
-            unsafe { dealloc(self.ptr.as_ptr(), self.layout) }
-        }
-    }
-}
-
-impl RawAlignedBytes {
+impl Buffer {
     /// Allocates `layout.size()` uninitialized bytes, aligned to `layout.align()`. A zero size
     /// allocates nothing, and the pointer is dangling but aligned.
     #[inline]
@@ -38,11 +18,6 @@ impl RawAlignedBytes {
             NonNull::new(unsafe { alloc(layout) }).unwrap_or_else(|| handle_alloc_error(layout))
         };
         Self { ptr, layout }
-    }
-
-    #[inline]
-    pub(crate) fn layout(&self) -> Layout {
-        self.layout
     }
 
     /// The number of bytes allocated.
@@ -75,8 +50,23 @@ impl RawAlignedBytes {
 
     /// The `capacity()` allocated bytes.
     #[inline(always)]
-    pub(crate) fn as_slice_mut(&mut self) -> &mut [u8] {
+    pub(crate) fn as_mut_slice(&mut self) -> &mut [u8] {
         // SAFETY: the allocation holds `capacity()` bytes.
         unsafe { std::slice::from_raw_parts_mut(self.as_mut_ptr(), self.capacity()) }
     }
 }
+
+impl Drop for Buffer {
+    #[inline]
+    fn drop(&mut self) {
+        if self.layout.size() > 0 {
+            // SAFETY: allocated by `new` with this layout.
+            unsafe { dealloc(self.ptr.as_ptr(), self.layout) }
+        }
+    }
+}
+
+// SAFETY: `Buffer` uniquely owns a plain byte allocation, like `Box<[u8]>`.
+unsafe impl Send for Buffer {}
+// SAFETY: as above; shared access only reads through `&self`.
+unsafe impl Sync for Buffer {}
