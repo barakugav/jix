@@ -26,7 +26,6 @@
 - support fancy indexing
 - replace [u8] with [RawU8] where RawU8=MaybeUninit<u8>
 - bump hypothesis
-- ignore a Python int clamp bound outside the array dtype where it is a no-op (clamp(uint8, min=-1)), as numpy, instead of raising OverflowError; numpy still raises for clamp(uint8, min=300)
 - support bool, int and complex in is_nan, is_infinite, is_finite
 - compare arrays with Python ints outside their dtype by value (uint8 == -1 is False), as numpy, instead of raising OverflowError
 - support slice steps other than 1, including negative, in a[...] and jix.slice (as numpy); the core Slice already takes steps >= 1
