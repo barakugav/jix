@@ -16,28 +16,32 @@
 //! `cargo bench --bench thread_alloc`, and `examples/thread_alloc_probe.rs` for the allocation
 //! counts behind the numbers.
 //!
-//! Results (2048x2048 i32, 4-vCPU Xeon @ 2.3GHz, 48 KiB L1d, glibc 2.39 malloc). The thread pool
-//! removes every allocation of the read (3 for a byte-shuffled block, 2 unfiltered, 4 bit
-//! shuffled, 5 for `a + b`) and matches `explicit_ctx`:
+//! Results, rebased on 8924410 (2048x2048 i32, 4-vCPU Xeon @ 2.1GHz, 48 KiB L1d, glibc 2.39
+//! malloc). The thread pool removes every allocation of the read (3 for a byte-shuffled block, 2
+//! unfiltered, 4 bit shuffled, 5 for `a + b`, 4 for `a.sum(1)`) and matches `explicit_ctx`.
+//! Criterion's back-to-back runs drifted by up to 20% on this shared host, even between modes
+//! doing the same work, so these are from `examples/thread_alloc_probe.rs`, which interleaves the
+//! modes: best of 30 rounds, two runs.
 //!
 //! ```text
 //! scenario                    get/fresh  get/thread_pool  saved
-//! plain                           44 ns            52 ns   -8 ns  (no allocation to save)
-//! compact [6, 2048] (auto)     14.8 us          14.1 us   0.7 us  (4.8%)
-//! compact [32, 32]              2.10 us          1.97 us   0.13 us (6.7%)
-//! compact [256, 256]           66.6 us          65.7 us   noise
-//! compact [512, 512]            280 us           294 us   noise
-//! compact [6, 2048] zeros       5.41 us          5.07 us   0.33 us (6.6%)
-//! compact [32, 32] zeros         810 ns           696 ns   114 ns (16%)
-//! compact [6, 2048] no_filter  49.1 us          47.8 us   ~1 us  (~3%, noisy)
-//! compact [6, 2048] bit_shuf   28.0 us          26.8 us   ~1 us  (~4%, noisy)
-//! lazy a + b                   29.5 us          28.6 us   0.9 us  (3.0%)
-//! lazy a.sum(1)                14.9 us          15.2 us   noise
+//! plain                           20 ns            27 ns   -7 ns     (no allocation to save)
+//! compact [32, 32]               2.0 us           1.8 us   180 ns    (9%)
+//! compact [32, 32] zeros         890 ns           750 ns   135 ns    (15-16%)
+//! compact [6, 2048] (auto)        15 us            15 us   170-270 ns (1-2%)
+//! compact [6, 2048] zeros        4.4 us           4.3 us   120-145 ns (3%)
+//! compact [256, 256]              63 us            63 us   0.6-0.8 us (1%)
+//! compact [512, 512]          280-300 us       280-290 us   noise
+//! compact [6, 2048] no_filter  47-56 us         45-56 us   noise
+//! compact [6, 2048] bit_shuf   26-33 us         25-32 us   0.5 us    (2%)
+//! lazy a + b                   30-32 us         28-34 us   noise (+-5%)
+//! lazy a.sum(1)                   14 us            14 us   noise
 //! ```
 //!
-//! A `get` decodes the whole block it touches, which dwarfs the allocations: reuse saves ~0.1-1
-//! us per read, 3-7% for typical blocks and up to ~16% only for tiny blocks of trivially
-//! compressible data.
+//! A `get` decodes the whole block it touches, which dwarfs the allocations: reuse saves ~0.1-0.3
+//! us per read, 1-3% for the default block and ~10-16% only for tiny blocks. The hack also costs
+//! ~7 ns (35%) on a plain `get`, which has nothing to allocate: main skips the thread-local for
+//! such reads, and taking and returning the pool touches it again.
 
 #[path = "common/thread_alloc.rs"]
 mod scenarios;
