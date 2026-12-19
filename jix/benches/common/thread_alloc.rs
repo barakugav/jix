@@ -7,7 +7,7 @@
 use std::ops::Range;
 
 use fastrand::Rng;
-use jix::storage::{CompactArrayMethods, CompactParams, Filter};
+use jix::storage::{CompactParams, Filter};
 use jix::{Array, CompactArray, Storage};
 
 /// Bytes of scratch buffers the thread keeps in the `thread_pool` mode: enough for every scenario.

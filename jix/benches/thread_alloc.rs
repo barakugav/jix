@@ -1,6 +1,6 @@
 //! EXPERIMENTAL: how much does reusing scratch buffers between small reads save?
 //!
-//! Since the reads stopped taking a `ReadContext`, `Array::get` and the `to_buf_*` methods given
+//! Since the reads stopped taking a `Context`, `Array::get` and the `to_buf_*` methods given
 //! `None` create a context per call. The zstd decompressor is borrowed from the thread, but the
 //! scratch buffers (the decoded block, the filter output, op staging buffers, ...) are allocated
 //! anew on every call. For each scenario of `common/thread_alloc.rs` this times:
@@ -9,7 +9,7 @@
 //! - `get/thread_pool` - `Array::get`, with the experimental hack that keeps the buffer pool of the
 //!   thread context in a thread-local between calls (`set_thread_pool_retain_bytes`).
 //! - `slice/fresh`, `slice/thread_pool` - the same for `to_buf_slice(.., None)` of a 1x1 region.
-//! - `slice/explicit_ctx` - `to_buf_slice(.., Some(&ctx))` with one long-lived `ReadContext`, the
+//! - `slice/explicit_ctx` - `to_buf_slice(.., Some(&ctx))` with one long-lived `Context`, the
 //!   reuse a caller can already get today: the reference `thread_pool` should match.
 //!
 //! Each iteration reads a different random position, so every read decodes a block. Run with
@@ -47,7 +47,7 @@ use std::time::Duration;
 use criterion::measurement::WallTime;
 use criterion::{BenchmarkGroup, Criterion, criterion_group, criterion_main};
 use jix::__private::set_thread_pool_retain_bytes;
-use jix::{Array, ReadContext, Storage};
+use jix::{Array, Context, Storage};
 
 use crate::scenarios::{Positions, RETAIN_BYTES, ScenarioVisitor, for_each_scenario};
 
@@ -113,7 +113,7 @@ fn bench_slice<S: Storage>(
     explicit_ctx: bool,
 ) {
     set_thread_pool_retain_bytes(retain_bytes);
-    let ctx = explicit_ctx.then(|| ReadContext::new_for_array(array).unwrap());
+    let ctx = explicit_ctx.then(|| Context::new_for_array(array).unwrap());
     let regions = &positions.regions;
     let itemsize = array.dtype().itemsize() as usize;
     group.bench_function(id, |b| {
