@@ -391,7 +391,7 @@ pub(crate) fn is_f64_on_sse2<S: Simd, V: SimdFloat<S>>(x: &V) -> bool {
 #[inline(always)]
 pub(crate) fn emulates_swizzles(level: fearless_simd::Level) -> bool {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    if matches!(level, SimdLevel::Sse2(_)) {
+    if matches!(level, fearless_simd::Level::Sse2(_)) {
         return true;
     }
     level.is_fallback()
