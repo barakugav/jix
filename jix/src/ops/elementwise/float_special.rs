@@ -2,6 +2,8 @@ use crate::ops::elementwise::op1::{define_array_op1_method, define_op1};
 use crate::ops::prelude::*;
 
 pub(crate) mod traits {
+    #[cfg(feature = "num-complex")]
+    use crate::scalar::Complex;
     #[allow(unused_imports)]
     use crate::scalar::bool8;
     #[cfg(feature = "half")]
@@ -58,6 +60,29 @@ pub(crate) mod traits {
         /// Test whether the value is infinite (`+inf` or `-inf`).
         is_infinite,
         is_infinite_bulk
+    );
+
+    // As numpy: NaN or infinite if either part is
+    #[cfg(feature = "num-complex")]
+    impl_scalar_op1!(
+        impl IsNan for [Complex<f32>, Complex<f64>] {
+            type Output = bool8;
+            fn is_nan = |x| (x.re.is_nan() || x.im.is_nan()).into(),
+        }
+    );
+    #[cfg(feature = "num-complex")]
+    impl_scalar_op1!(
+        impl IsFinite for [Complex<f32>, Complex<f64>] {
+            type Output = bool8;
+            fn is_finite = |x| (x.re.is_finite() && x.im.is_finite()).into(),
+        }
+    );
+    #[cfg(feature = "num-complex")]
+    impl_scalar_op1!(
+        impl IsInfinite for [Complex<f32>, Complex<f64>] {
+            type Output = bool8;
+            fn is_infinite = |x| (x.re.is_infinite() || x.im.is_infinite()).into(),
+        }
     );
 }
 
@@ -273,5 +298,38 @@ mod tests {
             let expectedh = ndh.mapv(|a: f16| bool8::from(a.is_infinite()));
             crate::util::assert_array_matches(&zah.view().is_infinite(), &expectedh);
         }
+    }
+
+    #[cfg(feature = "num-complex")]
+    #[test]
+    fn complex_concrete() {
+        use crate::Array;
+        use crate::scalar::Complex;
+        let (nan, inf) = (f64::NAN, f64::INFINITY);
+        let nd = ndarray::array![
+            Complex::new(1.0, 2.0),
+            Complex::new(nan, 0.0),
+            Complex::new(0.0, -inf),
+            Complex::new(inf, nan)
+        ];
+        let za = Array::compact_ndarray(&nd).unwrap();
+        let expected = |v: [bool; 4]| ndarray::Array1::from_iter(v.map(bool8::from));
+        assert_eq!(
+            za.view().is_nan().to_ndarray().unwrap(),
+            expected([false, true, false, true])
+        );
+        assert_eq!(
+            za.view().is_finite().to_ndarray().unwrap(),
+            expected([true, false, false, false])
+        );
+        assert_eq!(
+            za.view().is_infinite().to_ndarray().unwrap(),
+            expected([false, false, true, true])
+        );
+        let za32 = za.cast::<Complex<f32>>();
+        assert_eq!(
+            za32.is_infinite().to_ndarray().unwrap(),
+            expected([false, false, true, true])
+        );
     }
 }

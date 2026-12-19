@@ -42,3 +42,24 @@ def test_isinf_concrete(dtype: np.dtype):
     np_a = np.array([float("nan"), float("inf"), float("-inf"), 0.0, 1.0], dtype=dtype)
     za = jix.compact(np_a)
     assert_array_matches(jix.isinf(za), np.isinf(np_a))
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_complex_concrete(dtype: np.dtype):
+    nan, inf = float("nan"), float("inf")
+    np_a = np.array([1 + 2j, complex(nan, 0), complex(0, -inf), complex(inf, nan)], dtype=dtype)
+    za = jix.compact(np_a)
+    np.testing.assert_array_equal(jix.isnan(za).numpy(), np.isnan(np_a))
+    np.testing.assert_array_equal(jix.isfinite(za).numpy(), np.isfinite(np_a))
+    np.testing.assert_array_equal(jix.isinf(za).numpy(), np.isinf(np_a))
+
+
+@pytest.mark.parametrize("dtype", [np.bool_, np.uint8, np.int64])
+def test_ints_concrete(dtype: np.dtype):
+    np_a = np.zeros((2, 3), dtype=dtype)
+    za = jix.compact(np_a)
+    for op, np_op in [(jix.isnan, np.isnan), (jix.isfinite, np.isfinite), (jix.isinf, np.isinf)]:
+        result = op(za)
+        assert result.dtype == np.bool_
+        np.testing.assert_array_equal(result.numpy(), np_op(np_a))
+    assert not jix.isnan(5).numpy()
