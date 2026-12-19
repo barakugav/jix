@@ -5,7 +5,8 @@ use crate::dtype::{Dtype, Dtyped};
 use crate::error::Result;
 use crate::ops::ElementwisePipeline;
 use crate::storage::{
-    ArraySpec, ArrayStorageInfo, Index, OutBuf, StorageBase, StorageMut, StorageVariantRef,
+    ArraySpec, ArrayStorageInfo, Index, LockToken, OutBuf, StorageBase, StorageMut,
+    StorageVariantRef,
 };
 use crate::{Context, ElementType};
 
@@ -64,6 +65,10 @@ macro_rules! impl_array_storage_smart_ptr {
             #[inline]
             fn downcast_variant_ref(&self) -> Option<StorageVariantRef<'_>> {
                 (**self).downcast_variant_ref()
+            }
+
+            fn lock(&self, context: &Context, token: LockToken) -> Result<()> {
+                (**self).lock(context, token)
             }
 
             $($change_items)*

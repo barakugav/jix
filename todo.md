@@ -26,3 +26,4 @@
 - support fancy indexing
 - replace [u8] with [RawU8] where RawU8=MaybeUninit<u8>
 - bump hypothesis
+- StorageRwLock caches the metadata StorageRwLock::into_any caches it twice, redundant

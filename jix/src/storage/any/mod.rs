@@ -15,7 +15,7 @@ mod repr;
 /// arrays of different storage types in one collection, such as a `Vec<ArrayAny<f32>>`; convert
 /// an array with [`Array::into_any`](crate::Array::into_any).
 ///
-/// It is read-only; see [`StorageAnyMut`](crate::storage::StorageAnyMut) for a storage that can be
+/// It is read-only; see [`StorageAnyMut`] for a storage that can be
 /// written in place.
 pub struct StorageAny<ET = TypeDyn> {
     // Points to the storage. The header is right before it, in the same allocation, see

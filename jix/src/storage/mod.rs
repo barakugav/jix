@@ -88,8 +88,8 @@ pub use info::*;
 mod ptr;
 
 mod lock;
-pub(crate) use lock::StorageGuard;
 pub use lock::StorageRwLock;
+pub(crate) use lock::{LockToken, LockedArrays, StorageGuard};
 
 macro_rules! impl_array_storage_forward {
     (<$($generics:tt),* $(,)?>) => {

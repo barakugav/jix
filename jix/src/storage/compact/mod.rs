@@ -70,7 +70,7 @@ use crate::{Array, Context, DimDyn, Dimension, ElementType, StorageBase};
 ///
 /// ## Context
 ///
-/// [`Context`](crate::Context) holds a long-lived decompressor and reusable scratch
+/// [`Context`] holds a long-lived decompressor and reusable scratch
 /// buffers. Reads without one create one per call, borrowing the decompressor of the thread; pass
 /// one to the `to_buf_*` reads (e.g. [`Array::to_buf_slice`](crate::Array::to_buf_slice)) to also
 /// reuse the scratch buffers across many block reads.

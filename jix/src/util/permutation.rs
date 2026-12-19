@@ -4,7 +4,7 @@ use crate::util::{DimBitmap, Unaligned};
 use crate::{DimArray, DimIdx, NDIM_MAX};
 
 /// A permutation of the dims `0..ndim`: a sequence that holds each of them exactly once, for up
-/// to [`NDIM_MAX`](crate::NDIM_MAX) dims.
+/// to [`NDIM_MAX`] dims.
 ///
 /// It can stand for a reordering of the dims, as in
 /// [`Array::permute_dims`](crate::Array::permute_dims), where position `i` holds the input dim
@@ -20,7 +20,7 @@ pub struct DimPermutation {
 }
 impl DimPermutation {
     /// Creates a permutation from its dims in order, or `None` if `permutation` does not hold each
-    /// of `0..permutation.len()` exactly once or has more than [`NDIM_MAX`](crate::NDIM_MAX) dims.
+    /// of `0..permutation.len()` exactly once or has more than [`NDIM_MAX`] dims.
     pub fn from_slice(permutation: &[usize]) -> Option<Self> {
         Self::try_from_iter(permutation.iter().copied())
     }
@@ -58,7 +58,7 @@ impl DimPermutation {
     /// The identity permutation `0..ndim`.
     ///
     /// Panics if `ndim` is more than
-    /// [`NDIM_MAX`](crate::NDIM_MAX).
+    /// [`NDIM_MAX`].
     pub fn identity(ndim: usize) -> Self {
         Self::try_from_iter(0..ndim).unwrap()
     }

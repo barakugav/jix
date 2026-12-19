@@ -270,7 +270,7 @@ impl SliceSpec {
     /// # Errors
     ///
     /// - [`TooManyDimensions`](crate::error::ErrorKind::TooManyDimensions) - more than
-    ///   [`NDIM_MAX`](crate::NDIM_MAX) items.
+    ///   [`NDIM_MAX`] items.
     pub fn new(slice: &[SliceItem]) -> Result<Self> {
         Self::try_from(slice)
     }

@@ -20,7 +20,7 @@ use crate::ops::prelude::*;
 /// [1, N, 1, M, 1] dim: [0, 2, 4] -> [N, M]
 /// ```
 ///
-/// The dims can be given as any [`DimsArg`](crate::ops::DimsArg): a single `usize`, an array or
+/// The dims can be given as any [`DimsArg`]: a single `usize`, an array or
 /// tuple of `usize`, a slice or a `Vec`:
 ///
 /// ```

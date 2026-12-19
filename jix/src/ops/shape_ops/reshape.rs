@@ -416,7 +416,7 @@ impl<S: StorageBase> Array<S> {
     /// # Panics
     ///
     /// Panics if the total number of elements differs or the new ndim exceeds
-    /// [`NDIM_MAX`](crate::NDIM_MAX).
+    /// [`NDIM_MAX`].
     #[track_caller]
     pub fn reshape(self, shape: &[u64]) -> Array<Reshape<S>> {
         Reshape::new_array(self, shape).unwrap()

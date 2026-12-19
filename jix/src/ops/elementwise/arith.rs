@@ -398,7 +398,7 @@ define_op1!(
     ///
     /// See [`jix::scalar::Neg`](crate::scalar::Neg) scalar trait for the per-element semantics.
     ///
-    /// Available via the unary `-` operator on [`Array`](crate::Array): `-arr`.
+    /// Available via the unary `-` operator on [`Array`]: `-arr`.
     ///
     /// The result is a lazy view.
     ///

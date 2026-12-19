@@ -4,8 +4,8 @@ use crate::ops::prelude::*;
 
 /// A lazy storage adapter that re-tags an array's element type as `ET` without touching its bytes.
 ///
-/// At construction, if `ET` is a [`Dtyped`] type, the runtime [`Dtype`](crate::dtype::Dtype) must
-/// match it; if it is [`TypeDyn`](crate::TypeDyn) construction always succeeds.
+/// At construction, if `ET` is a [`Dtyped`] type, the runtime [`Dtype`] must
+/// match it; if it is [`TypeDyn`] construction always succeeds.
 ///
 /// The entry points are [`Array::into_typed`](crate::Array::into_typed) and
 /// [`Array::into_typed_dyn`](crate::Array::into_typed_dyn), which wrap the array in `IntoType` or,
@@ -168,7 +168,7 @@ impl<S: StorageBase> Array<S> {
     ///
     /// # Errors
     ///
-    /// Returns [`ErrorKind::UnsupportedDtype`](crate::error::ErrorKind::UnsupportedDtype) if
+    /// Returns [`ErrorKind::UnsupportedDtype`] if
     /// `ET = T` and `self.dtype() != T::DTYPE`. Always succeeds for `ET = TypeDyn`.
     #[inline]
     pub fn into_typed<ET>(self) -> Result<Array<S::ElementTypeChange<ET>>>

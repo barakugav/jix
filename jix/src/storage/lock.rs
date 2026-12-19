@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+use std::hash::BuildHasherDefault;
 use std::marker::PhantomData;
 use std::ptr::NonNull;
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -9,6 +11,7 @@ use crate::storage::{
     ArraySpec, ArrayStorageInfo, Index, OutBuf, StorageExt, StorageMut, StorageVariantRef,
     check_out_buf,
 };
+use crate::util::hash::FxHasher;
 use crate::{Context, DimDyn, Dimension, ElementType, StorageBase};
 
 /// A storage behind a read-write lock, so it can be shared and still be written in place.
@@ -59,12 +62,15 @@ impl<S: StorageBase> StorageRwLock<S> {
         self.storage.into_inner().map_err(|_| poisoned())
     }
 
-    /// Fails if a write panicked while holding the lock.
+    #[inline]
+    fn storage_id(&self) -> usize {
+        (&raw const self.storage).addr()
+    }
+
     fn read(&self) -> Result<RwLockReadGuard<'_, S>> {
         self.storage.read().map_err(|_| poisoned())
     }
 
-    /// Fails if a write panicked while holding the lock.
     fn write(&self) -> Result<RwLockWriteGuard<'_, S>> {
         self.storage.write().map_err(|_| poisoned())
     }
@@ -102,7 +108,16 @@ impl<S: StorageBase> StorageBase for StorageRwLock<S> {
         out: OutBuf<'_, 'a>,
     ) -> Result<()> {
         check_out_buf(&out, self.shape(), index, self.dtype.itemsize() as usize)?;
-        let storage = self.read()?;
+        let guard;
+        let storage = match context.get_lock_read_guard(self.storage_id()) {
+            // SAFETY: the context holds the read lock until the read that took it ends, after
+            // this call
+            Some(storage) => unsafe { &*storage.cast::<S>() },
+            None => {
+                guard = self.read()?;
+                &*guard
+            }
+        };
         let layout_order = self.spec().read_layout_order();
         let out = out.materialize(context, index.size(), &self.dtype, layout_order);
         storage.read_data_push(index, context, &mut out.view_mut())
@@ -138,6 +153,18 @@ impl<S: StorageBase> StorageBase for StorageRwLock<S> {
         // SAFETY: the variant keeps the guard, and protect the compact/plain views into the inner storage
         let (storage, guard) = unsafe { self.read_unbound() }.ok()?;
         Some(storage.downcast_variant_ref()?.with_guard(guard))
+    }
+
+    fn lock(&self, context: &Context, token: LockToken) -> Result<()> {
+        let key = self.storage_id();
+        if context.get_lock_read_guard(key).is_some() {
+            return Ok(()); // already locked
+        }
+        // SAFETY: the context drops the guard when the read ends, before the storage can be
+        // dropped, and uses the storage only until then
+        let (storage, guard) = unsafe { self.read_unbound() }?;
+        unsafe { context.insert_lock_read_guard(key, (storage as *const S).cast(), guard) };
+        storage.lock(context, token)
     }
 
     type ElementTypeChange<NewET: ElementType> = StorageRwLock<S::ElementTypeChange<NewET>>;
@@ -178,10 +205,149 @@ macro_rules! impl_storage_mut_rw_lock {
 impl_storage_mut_rw_lock!(<S>, StorageRwLock<S>);
 impl_storage_mut_rw_lock!(<'s, S>, &'s StorageRwLock<S>);
 
-/// A type-erased value that keeps a borrow of a storage valid, e.g. a lock guard, dropped with
-/// the [`ArrayStorageInfo`] or [`StorageVariantRef`](crate::storage::StorageVariantRef) holding it.
+/// A token proving that the caller is allowed to take the locks of a storage with
+/// [`StorageBase::lock`].
 ///
-/// We use some tricks to keep this struct 8 bytes, instead of using Box<dyn Any> (which takes 16).
+/// Can only be created internally.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct LockToken(());
+impl LockToken {
+    /// A token to take the locks of a storage with [`StorageBase::lock`].
+    ///
+    /// The locks are kept in the context, as guards with their lifetime erased plus pointers into
+    /// the locked storages, until the lock scope of the context ends. They are valid as long as
+    /// the storages are: every lock is reached from the storage `lock` is called on, through
+    /// impls that only forward to the storages they own, and a storage behind another lock can't
+    /// be replaced while its read lock is held.
+    ///
+    /// # Safety
+    ///
+    /// Only call `lock` with it inside a [`LockScope`], on a storage that outlives the scope.
+    #[inline]
+    pub(crate) unsafe fn new() -> Self {
+        Self(())
+    }
+}
+
+/// The read locks a [`Context`] holds for the read in progress, see [`LockScope`].
+#[derive(Default)]
+pub(crate) struct LockedArrays {
+    /// The read guards of the open scope, by the key of the lock, with a pointer to the storage
+    /// each one guards. Empty outside a scope.
+    read: HashMap<usize, (*const (), StorageGuard<'static>), BuildHasherDefault<FxHasher>>,
+}
+// SAFETY: it holds guards only while a lock scope is open, which borrows the context and so keeps
+// it on the thread that took the locks (a `Context` is not `Sync`)
+unsafe impl Send for LockedArrays {}
+
+/// Holds the read locks of a storage in a [`Context`] for one read, released when dropped, so the
+/// many `read_data` calls of the read see the same data. See [`Context::lock_scope`].
+pub(crate) struct LockScope<'a> {
+    /// The context whose locks to release, `None` if this scope took none.
+    context: Option<&'a Context>,
+    storage_lifetime: PhantomData<&'a ()>,
+}
+impl<'a> LockScope<'a> {
+    fn new(
+        context: &'a Context,
+        #[allow(unused)] storage: &'a (impl StorageBase + ?Sized),
+    ) -> Self {
+        Self {
+            context: Some(context),
+            storage_lifetime: PhantomData,
+        }
+    }
+
+    fn new_empty() -> Self {
+        Self {
+            context: None,
+            storage_lifetime: PhantomData,
+        }
+    }
+}
+impl Drop for LockScope<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        if let Some(context) = self.context {
+            // SAFETY: no other borrow of the field is alive. Dropping a guard only releases its
+            // lock, it doesn't touch the context.
+            let locked = unsafe { &mut *context.locked_arrays.get() };
+            if let Some(locked) = locked {
+                locked.read.clear();
+            }
+        }
+    }
+}
+
+impl Context {
+    /// Take the read locks of `storage` (see [`StorageBase::lock`]) and hold them in the context
+    /// until the returned scope is dropped.
+    ///
+    /// Does nothing if `storage` has no locks, or inside the scope of an outer read on the same
+    /// context, which holds the locks.
+    ///
+    /// The scope borrows `storage` (the `'a` shared with the context), so it can't be dropped,
+    /// nor moved, while the scope holds its locks. Never leak the scope (e.g. with
+    /// [`std::mem::forget`]): the borrow would end while the context still holds the locks.
+    #[inline]
+    pub(crate) fn lock_scope<'a>(
+        &'a self,
+        storage: &'a (impl StorageBase + ?Sized),
+    ) -> Result<LockScope<'a>> {
+        if !self.needs_lock_scope(&storage.spec()) {
+            return Ok(LockScope::new_empty());
+        }
+        // Created first, so the locks taken are released on error
+        let scope = LockScope::new(self, storage);
+        // SAFETY: inside this scope, which borrows `storage` until it is dropped
+        storage.lock(self, unsafe { LockToken::new() })?;
+        Ok(scope)
+    }
+
+    /// Whether a read of a storage with `spec` needs a [`LockScope`]: it has locks, and no scope
+    /// of an outer read is open.
+    #[inline]
+    pub(crate) fn needs_lock_scope(&self, spec: &ArraySpec<'_>) -> bool {
+        let locked = unsafe { &*self.locked_arrays.get() };
+        spec.flags().may_lock() && locked.as_ref().is_none_or(|locked| locked.read.is_empty())
+    }
+
+    #[inline]
+    fn get_lock_read_guard(&self, lock_id: usize) -> Option<*const ()> {
+        let locked = unsafe { (*self.locked_arrays.get()).as_ref() }?;
+        locked.read.get(&lock_id).map(|(storage, _)| *storage)
+    }
+
+    /// Hold the read guard of the lock with the key `lock`, over `storage`, until the lock scope
+    /// ends.
+    ///
+    /// # Safety
+    ///
+    /// The guard and `storage` must stay valid until the lock scope ends: the lock must be one of
+    /// the storage the scope borrows.
+    unsafe fn insert_lock_read_guard(
+        &self,
+        lock: usize,
+        storage: *const (),
+        guard: StorageGuard<'_>,
+    ) {
+        // SAFETY: the caller keeps it valid until the scope drops it
+        let guard =
+            unsafe { std::mem::transmute::<StorageGuard<'_>, StorageGuard<'static>>(guard) };
+        let locked = unsafe { &mut *self.locked_arrays.get() };
+        let prev = locked
+            .get_or_insert_default()
+            .read
+            .insert(lock, (storage, guard));
+        debug_assert!(prev.is_none());
+    }
+}
+
+/// A type-erased value that keeps a borrow of a storage valid, e.g. a lock guard, dropped with
+/// the [`ArrayStorageInfo`] or [`StorageVariantRef`] holding it.
+///
+/// We use some tricks to keep this struct 8 bytes, instead of using `Box<dyn Any>` (which takes 16).
 pub(crate) struct StorageGuard<'a> {
     // Points to a `GuardBox<T>`, which starts with its drop function
     ptr: NonNull<u8>,
@@ -230,14 +396,15 @@ impl Drop for StorageGuard<'_> {
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, mpsc};
     use std::time::Duration;
 
-    use ndarray::{Ix2, array};
+    use ndarray::{Array1, Ix2, array};
 
     use super::{StorageGuard, StorageRwLock};
     use crate::storage::{ArchiveValidation, CompactParams, CompactStorageMethods};
-    use crate::{Array, StorageBase};
+    use crate::{Array, ArrayAny, StorageBase};
 
     #[test]
     fn rw_lock_shared_writes() {
@@ -301,6 +468,53 @@ mod tests {
             a.to_ndarray().unwrap(),
             ndarray::Array1::from_iter(0..64i64)
         );
+    }
+
+    #[test]
+    fn rw_lock_one_read_is_a_snapshot() {
+        // A write sent in the middle of one read waits until the read ends, even when the read
+        // runs in many pieces
+        fn read_during_write(read: impl FnOnce(ArrayAny<i32>) -> Array1<i32>) -> Array1<i32> {
+            let n = 1024;
+            let params = CompactParams::new().block_shape(&[64]).unwrap();
+            let mut c = Array::compact_ndarray_with(&Array1::<i32>::zeros(n), params).unwrap();
+            c.read_params_mut().set_read_size((16, 64));
+            let a = Array::from_storage(Arc::new(StorageRwLock::new(c.into_storage())));
+
+            let (tx, rx) = mpsc::channel();
+            let mut w = a.clone();
+            let writer = std::thread::spawn(move || {
+                rx.recv().unwrap();
+                w.assign_ndarray(&[0], &Array1::<i32>::ones(n)).unwrap();
+            });
+            let started = AtomicBool::new(false);
+            let view = a.clone().map(move |x: i32| {
+                if !started.swap(true, Ordering::Relaxed) {
+                    tx.send(()).unwrap();
+                    // time for the writer to write between two pieces, if it can
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                x
+            });
+            let got = read(view.into_any());
+            writer.join().unwrap();
+            assert_eq!(a.to_ndarray().unwrap(), Array1::<i32>::ones(n));
+            got
+        }
+        let zeros = Array1::<i32>::zeros(1024);
+
+        assert_eq!(read_during_write(|v| v.to_ndarray().unwrap()), zeros);
+        assert_eq!(
+            read_during_write(|v| v.compact().unwrap().to_ndarray().unwrap()),
+            zeros
+        );
+        let into_compact = |v: ArrayAny<i32>| {
+            let params = CompactParams::new().block_shape(&[64]).unwrap();
+            let mut b = Array::compact_ndarray_with(&Array1::<i32>::ones(1024), params).unwrap();
+            b.assign_array(&[0], &v, None).unwrap();
+            b.to_ndarray().unwrap()
+        };
+        assert_eq!(read_during_write(into_compact), zeros);
     }
 
     #[test]

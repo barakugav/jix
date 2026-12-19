@@ -224,7 +224,7 @@ impl CompactParams {
     /// without a new block shape, except along dims where an op makes the block length
     /// irrelevant, such as a broadcast dim.
     ///
-    /// Fails with `TooManyDimensions` if given more than [`NDIM_MAX`](crate::NDIM_MAX) entries.
+    /// Fails with `TooManyDimensions` if given more than [`NDIM_MAX`] entries.
     pub fn block_shape(mut self, block_shape: &[BlockSize]) -> Result<Self> {
         check_ndim(block_shape.len())?;
         self.block_shape = Some(DimArray::from_slice(block_shape).unwrap());
@@ -244,7 +244,7 @@ impl CompactParams {
     /// source's fixed dims, and an auto-computed one is all-non-fixed. An inherited block shape
     /// larger than the maximum block size has no fixed dim.
     ///
-    /// Fails with `TooManyDimensions` if given more than [`NDIM_MAX`](crate::NDIM_MAX) entries.
+    /// Fails with `TooManyDimensions` if given more than [`NDIM_MAX`] entries.
     #[allow(dead_code)]
     pub(crate) fn block_shape_fixed_dims(mut self, fixed: &[bool]) -> Result<Self> {
         check_ndim(fixed.len())?;
@@ -400,7 +400,7 @@ impl CompactParams {
     ///
     /// # Errors
     ///
-    /// - `TooManyDimensions` if `shape` has more than [`NDIM_MAX`](crate::NDIM_MAX) dims.
+    /// - `TooManyDimensions` if `shape` has more than [`NDIM_MAX`] dims.
     /// - `UnsupportedDtype` if `dtype` has itemsize 0.
     /// - `InvalidArgument` if `block_shape_fixed_dims` is set without `block_shape`, if either
     ///   does not have one entry per dim, if a block dim is 0, or if a block is larger than
@@ -669,7 +669,7 @@ pub(crate) struct ArraySpecDynamic {
     /// is the *minimum read shape that doesn't waste work*: the smallest per-dim read tile below
     /// which a read would redundantly re-read or recompute underlying data (e.g. a broadcast dim's
     /// whole length, so the single source element is read once rather than once per tile). It
-    /// seeds [`scale_read_shape`](crate::util::scale_read_shape), which scales the read region
+    /// seeds [`scale_read_shape`], which scales the read region
     /// down/up from it.
     pub(crate) block_shape: DimArray<BlockSize>,
 
@@ -699,7 +699,7 @@ pub(crate) struct ArraySpecDynamic {
     /// [`block_shape`](Self::block_shape).
     pub(crate) read_shape_scale_weight: DimArray<ScaleWeight>,
 
-    /// The order in which [`scale_read_shape`](crate::util::scale_read_shape) scales the dims: a
+    /// The order in which [`scale_read_shape`] scales the dims: a
     /// permutation of `0..ndim` in **ascending coverage priority** - `[0]` is the dim least worth
     /// covering, the last entry the one most worth covering.
     ///

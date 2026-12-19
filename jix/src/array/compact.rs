@@ -180,6 +180,7 @@ fn compact_into_builder_dyn<B: BlockTableBuilder, D: Dimension>(
 ) -> Result<B::Output> {
     let spec = storage.spec();
     let _cache_scope = context.cache_scope(&spec.dynamic().arrays_to_cache);
+    let _lock_scope = context.lock_scope(storage)?;
 
     let shape = storage.shape();
     let ndim = shape.len();

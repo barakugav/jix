@@ -207,6 +207,7 @@ impl<S: StorageMut> Array<S> {
             }
         };
 
+        let _lock_scope = context.lock_scope(&data.storage)?;
         unsafe {
             let itemsize = dtype.itemsize() as usize;
             self.storage.write_data_fn(
