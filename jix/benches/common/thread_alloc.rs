@@ -71,6 +71,12 @@ pub fn for_each_scenario(visitor: &mut impl ScenarioVisitor) {
     let plain = Array::plain_ndarray(nd.clone()).unwrap();
     visitor.visit("plain", &plain, &pos2);
 
+    // A lazy op on plain arrays: not zero-copy, so it takes the thread state, but it streams the
+    // inputs into the destination.
+    let plain_b = Array::plain_ndarray(nd.mapv(|x| x / 3 + 1)).unwrap();
+    let plain_add = plain.view() + plain_b.view();
+    visitor.visit("lazy plain + plain", &plain_add, &pos2);
+
     // Default params: the block shape is picked from the L1 data cache size, byte shuffle.
     let a = compact(&nd, CompactParams::new());
     visitor.visit(

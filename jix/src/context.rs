@@ -136,28 +136,31 @@ impl Context {
         Self::thread_ctx_with(ReadParams::default(), true)
     }
 
+    /// A read context with `read_params`, borrowing the decompressor and (EXPERIMENTAL) the
+    /// scratch buffers of the current thread until the returned handle is dropped.
+    ///
+    /// `needs_thread_state` is false for the zero-copy reads, which need neither: their context
+    /// then never touches the thread-local.
     #[inline]
     pub(crate) fn thread_ctx_with(
         read_params: ReadParams,
-        needs_decompressor: bool,
+        needs_thread_state: bool,
     ) -> impl AsRef<Context> + AsMut<Context> {
-        let decompressor = if needs_decompressor {
+        let (decompressor, buffer_pool) = if needs_thread_state {
             THREAD_CTX
-                .try_with(|state| state.decompressor.take())
-                .ok()
-                .flatten()
+                .try_with(|state| {
+                    // EXPERIMENTAL: start from the scratch buffers the previous thread context
+                    // left behind, see `set_thread_pool_retain_bytes`.
+                    let buffer_pool = if POOL_RETAIN_BYTES.load(Relaxed) > 0 {
+                        state.buffer_pool.take()
+                    } else {
+                        None
+                    };
+                    (state.decompressor.take(), buffer_pool)
+                })
+                .unwrap_or_default()
         } else {
-            None
-        };
-        // EXPERIMENTAL: start from the scratch buffers the previous thread context left behind,
-        // see `set_thread_pool_retain_bytes`.
-        let buffer_pool = if POOL_RETAIN_BYTES.load(Relaxed) > 0 {
-            THREAD_CTX
-                .try_with(|state| state.buffer_pool.take())
-                .ok()
-                .flatten()
-        } else {
-            None
+            (None, None)
         };
         ThreadCtx(Context {
             decompressor: UnsafeCell::new(decompressor),
@@ -256,6 +259,7 @@ static POOL_RETAIN_BYTES: AtomicUsize = AtomicUsize::new(0);
 /// `0`, the default, keeps none: every such read allocates its scratch buffers anew, as on main.
 /// Otherwise, when a thread context is dropped, its buffer pool is kept in the thread (its
 /// buffers trimmed to at most `bytes` in total), and the next thread context starts from it.
+/// Zero-copy reads, such as a `get` of a plain array, allocate nothing and are left as on main.
 pub fn set_thread_pool_retain_bytes(bytes: usize) {
     POOL_RETAIN_BYTES.store(bytes, Relaxed);
     if bytes == 0 {
@@ -279,26 +283,30 @@ impl AsMut<Context> for ThreadCtx {
 impl Drop for ThreadCtx {
     #[inline]
     fn drop(&mut self) {
-        if self.0.decompressor.get_mut().is_some() {
-            return_thread_decompressor(&mut self.0);
+        // EXPERIMENTAL: keep the scratch buffers for the next thread context. A read that
+        // allocated none, like a zero-copy one, leaves the pool empty and the thread-local alone.
+        let keep_buffer_pool =
+            POOL_RETAIN_BYTES.load(Relaxed) > 0 && !self.0.buffer_pool.is_empty();
+        if self.0.decompressor.get_mut().is_some() || keep_buffer_pool {
+            return_thread_state(&mut self.0, keep_buffer_pool);
 
             #[inline(never)]
-            fn return_thread_decompressor(context: &mut Context) {
+            fn return_thread_state(context: &mut Context, keep_buffer_pool: bool) {
                 let decompressor = context.decompressor.get_mut().take();
-                let _ = THREAD_CTX.try_with(|state| state.decompressor.replace(decompressor));
-            }
-        }
-
-        // EXPERIMENTAL: keep the scratch buffers for the next thread context.
-        let retain_bytes = POOL_RETAIN_BYTES.load(Relaxed);
-        if retain_bytes > 0 {
-            keep_thread_buffer_pool(&mut self.0, retain_bytes);
-
-            #[inline(never)]
-            fn keep_thread_buffer_pool(context: &mut Context, retain_bytes: usize) {
-                let buffer_pool = std::mem::replace(&mut context.buffer_pool, BufferPool::new());
-                buffer_pool.trim_to(retain_bytes);
-                let _ = THREAD_CTX.try_with(|state| state.buffer_pool.set(Some(buffer_pool)));
+                let buffer_pool = keep_buffer_pool.then(|| {
+                    let buffer_pool =
+                        std::mem::replace(&mut context.buffer_pool, BufferPool::new());
+                    buffer_pool.trim_to(POOL_RETAIN_BYTES.load(Relaxed));
+                    buffer_pool
+                });
+                let _ = THREAD_CTX.try_with(|state| {
+                    if decompressor.is_some() {
+                        state.decompressor.replace(decompressor);
+                    }
+                    if buffer_pool.is_some() {
+                        state.buffer_pool.replace(buffer_pool);
+                    }
+                });
             }
         }
     }

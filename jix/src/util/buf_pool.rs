@@ -53,6 +53,15 @@ impl BufferPool {
         pool.push(buf);
     }
 
+    /// EXPERIMENTAL: whether the pool holds no buffer.
+    pub(crate) fn is_empty(&self) -> bool {
+        let align_other = unsafe { &*self.align_other.get() };
+        unsafe { &*self.align_standard.get() }.is_empty()
+            && align_other
+                .as_ref()
+                .is_none_or(|lists| lists.iter().all(|(_align, pool)| pool.is_empty()))
+    }
+
     /// EXPERIMENTAL: frees buffers until the pooled ones hold at most `max_bytes` in total,
     /// keeping the most recently returned buffers of each free list first.
     pub(crate) fn trim_to(&self, max_bytes: usize) {

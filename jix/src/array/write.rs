@@ -118,9 +118,9 @@ impl<S: StorageMut> Array<S> {
             Some(context) => context,
             None => {
                 let spec = self.storage.spec();
-                let needs_decompressor = spec.flags().read_tiling() != ReadTiling::ZeroCopy;
+                let needs_thread_state = spec.flags().read_tiling() != ReadTiling::ZeroCopy;
                 thread_ctx =
-                    Context::thread_ctx_with(spec.read_params().clone(), needs_decompressor);
+                    Context::thread_ctx_with(spec.read_params().clone(), needs_thread_state);
                 thread_ctx.as_ref()
             }
         };
@@ -199,10 +199,10 @@ impl<S: StorageMut> Array<S> {
             Some(context) => context,
             None => {
                 let target_spec = self.storage.spec();
-                let needs_decompressor = target_spec.flags().read_tiling() != ReadTiling::ZeroCopy
+                let needs_thread_state = target_spec.flags().read_tiling() != ReadTiling::ZeroCopy
                     || spec.flags().read_tiling() != ReadTiling::ZeroCopy;
                 let read_params = target_spec.read_params().clone();
-                thread_ctx = Context::thread_ctx_with(read_params, needs_decompressor);
+                thread_ctx = Context::thread_ctx_with(read_params, needs_thread_state);
                 thread_ctx.as_ref()
             }
         };

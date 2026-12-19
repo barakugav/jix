@@ -155,8 +155,8 @@ fn compact_into_builder_dyn_dispatch<B: BlockTableBuilder>(
     ) -> Result<B>,
 ) -> Result<B::Output> {
     let spec = storage.spec();
-    let needs_decompressor = spec.flags().read_tiling() != ReadTiling::ZeroCopy;
-    let context = Context::thread_ctx_with(spec.read_params().clone(), needs_decompressor);
+    let needs_thread_state = spec.flags().read_tiling() != ReadTiling::ZeroCopy;
+    let context = Context::thread_ctx_with(spec.read_params().clone(), needs_thread_state);
     let compact_fn = match storage.shape().len() {
         1 => compact_into_builder_dyn::<_, Dim<1>>,
         2 => compact_into_builder_dyn::<_, Dim<2>>,
