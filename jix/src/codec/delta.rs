@@ -217,7 +217,10 @@ fn decode_row_by_row<W: Word, S: Simd>(
     lag: usize,
     simd: S,
 ) {
-    for (src, dst) in src.chunks_exact(chunk).zip(dst.chunks_exact_mut(chunk)) {
+    // A closure, which LLVM inlines only once it has simplified its loops on their own: written in
+    // the loop over the chunks (or in an `#[inline(always)]` function), they compile to code that
+    // spills registers in every row (0.6x as fast on rows of 3 u64)
+    let decode_chunk = |src: &[u8], dst: &mut [u8]| {
         dst[..lag].copy_from_slice(&src[..lag]);
         let (mut prev, mut rest) = dst.split_at_mut(lag);
         for src in src[lag..].chunks_exact(lag) {
@@ -225,6 +228,9 @@ fn decode_row_by_row<W: Word, S: Simd>(
             apply_op2::<W, ADD, S>(src, prev, row, simd);
             (prev, rest) = (row, next);
         }
+    };
+    for (src, dst) in src.chunks_exact(chunk).zip(dst.chunks_exact_mut(chunk)) {
+        decode_chunk(src, dst);
     }
 }
 
