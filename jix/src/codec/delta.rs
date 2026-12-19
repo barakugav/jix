@@ -1,6 +1,6 @@
 use fearless_simd::{
-    Bytes, Level as SimdLevel, Simd, SimdBase, u8x16, u8x32, u16x8, u16x16, u32x4, u32x8, u64x2,
-    u64x4,
+    Bytes, Level as SimdLevel, Simd, SimdBase, u8x16, u8x32, u8x64, u16x8, u16x16, u16x32, u32x4,
+    u32x8, u32x16, u64x2, u64x4, u64x8,
 };
 
 use crate::scalar::simd::emulates_swizzles;
@@ -131,10 +131,11 @@ fn decode_impl<W: Word>(
 ) {
     assert!(!src.is_empty() && src.len() == dst.len());
     let (chunk, inner_len_bytes) = (len * inner_len * size_of::<W>(), inner_len * size_of::<W>());
-    // A vector reads the vector stored at its place in the row before, as a load across two
-    // stores waits for them to reach the cache: row by row of `stride` bytes, or, for a stride of
-    // at most a 128-bit block, within each block, carrying the last one in a register rather than
-    // reloading it. Picked once for all the chunks, so that each loop holds only its own values
+    // A row of `stride` bytes is the row before plus its `src`: a row of at most a 128-bit block
+    // is decoded within each block, a row of at most two 512-bit vectors down its columns, both
+    // carrying the row before in registers, and a wider one row by row, loading the row before
+    // back (a load waits a few cycles for the stores it reads, hidden only by a wide row). Picked
+    // once for all the chunks, so that each loop holds only its own values
     if inner_len_bytes <= 16 && chunk >= 16 && !emulates_swizzles(simd_level) {
         decode_within_blocks_dispatch::<W>(src, dst, chunk, inner_len_bytes, simd_level);
 
@@ -148,7 +149,20 @@ fn decode_impl<W: Word>(
         ) {
             fearless_simd::dispatch!(simd_level, simd => decode_within_blocks::<W, _>(src, dst, chunk, lag, simd));
         }
-    } else if inner_len_bytes >= 16 {
+    } else if (16..=128).contains(&inner_len_bytes) {
+        decode_by_columns_dispatch::<W>(src, dst, chunk, inner_len_bytes, simd_level);
+
+        #[inline(never)]
+        fn decode_by_columns_dispatch<W: Word>(
+            src: &[u8],
+            dst: &mut [u8],
+            chunk: usize,
+            lag: usize,
+            simd_level: SimdLevel,
+        ) {
+            fearless_simd::dispatch!(simd_level, simd => decode_by_columns::<W, _>(src, dst, chunk, lag, simd));
+        }
+    } else if inner_len_bytes > 128 {
         decode_row_by_row_impl_dispatch::<W>(src, dst, chunk, inner_len_bytes, simd_level);
 
         #[inline(never)]
@@ -217,20 +231,55 @@ fn decode_row_by_row<W: Word, S: Simd>(
     lag: usize,
     simd: S,
 ) {
-    // A closure, which LLVM inlines only once it has simplified its loops on their own: written in
-    // the loop over the chunks (or in an `#[inline(always)]` function), they compile to code that
-    // spills registers in every row (0.6x as fast on rows of 3 u64)
-    let decode_chunk = |src: &[u8], dst: &mut [u8]| {
-        dst[..lag].copy_from_slice(&src[..lag]);
-        let (mut prev, mut rest) = dst.split_at_mut(lag);
-        for src in src[lag..].chunks_exact(lag) {
-            let (row, next) = rest.split_at_mut(lag);
-            apply_op2::<W, ADD, S>(src, prev, row, simd);
-            (prev, rest) = (row, next);
-        }
-    };
     for (src, dst) in src.chunks_exact(chunk).zip(dst.chunks_exact_mut(chunk)) {
-        decode_chunk(src, dst);
+        dst[..lag].copy_from_slice(&src[..lag]);
+        for k in (lag..chunk).step_by(lag) {
+            let (prev, row) = dst[k - lag..k + lag].split_at_mut(lag);
+            apply_op2::<W, ADD, S>(&src[k..k + lag], prev, row, simd);
+        }
+    }
+}
+
+/// Decodes each chunk of `chunk` bytes for a lag of one to two vectors of 128 bits, or else of 256
+/// or 512 bits: the running sums down two columns of one vector, the first and the last vector of
+/// each row, in registers. Where they overlap, both write the same sums to the bytes they share.
+#[inline(always)]
+fn decode_by_columns<W: Word, S: Simd>(
+    src: &[u8],
+    dst: &mut [u8],
+    chunk: usize,
+    lag: usize,
+    simd: S,
+) {
+    if lag <= 32 {
+        sum_two_columns::<W::Vec128<S>, S>(src, dst, chunk, lag, simd);
+    } else if lag <= 64 {
+        sum_two_columns::<W::Vec256<S>, S>(src, dst, chunk, lag, simd);
+    } else {
+        sum_two_columns::<W::Vec512<S>, S>(src, dst, chunk, lag, simd);
+    }
+}
+
+#[inline(always)]
+fn sum_two_columns<V: SimdBase<S>, S: Simd>(
+    src: &[u8],
+    dst: &mut [u8],
+    chunk: usize,
+    lag: usize,
+    simd: S,
+) {
+    let width = size_of::<V>();
+    assert!(width <= lag && lag <= 2 * width);
+    let last = lag - width; // where the last vector of a row starts
+    for (src, dst) in src.chunks_exact(chunk).zip(dst.chunks_exact_mut(chunk)) {
+        let zero = V::splat(simd, Default::default());
+        let (mut first_sum, mut last_sum) = (zero, zero);
+        for (src, dst) in src.chunks_exact(lag).zip(dst.chunks_exact_mut(lag)) {
+            first_sum += load::<V, S>(src, simd);
+            last_sum += load::<V, S>(&src[last..], simd);
+            store(first_sum, dst);
+            store(last_sum, &mut dst[last..]);
+        }
     }
 }
 
@@ -285,6 +334,7 @@ fn decode_within_blocks<W: Word, S: Simd>(
 }
 
 trait Word: Copy + Default {
+    type Vec512<S: Simd>: SimdBase<S, Element = Self>;
     type Vec256<S: Simd>: SimdBase<S, Element = Self>;
     type Vec128<S: Simd>: SimdBase<S, Element = Self, ByteVector = u8x16<S>>;
     fn load(bytes: &[u8]) -> Self;
@@ -293,8 +343,9 @@ trait Word: Copy + Default {
     fn wrapping_sub(self, other: Self) -> Self;
 }
 macro_rules! impl_word {
-    ($T:ty, $Vec256:ident, $Vec128:ident) => {
+    ($T:ty, $Vec512:ident, $Vec256:ident, $Vec128:ident) => {
         impl Word for $T {
+            type Vec512<S: Simd> = $Vec512<S>;
             type Vec256<S: Simd> = $Vec256<S>;
             type Vec128<S: Simd> = $Vec128<S>;
             #[inline(always)]
@@ -316,10 +367,10 @@ macro_rules! impl_word {
         }
     };
 }
-impl_word!(u8, u8x32, u8x16);
-impl_word!(u16, u16x16, u16x8);
-impl_word!(u32, u32x8, u32x4);
-impl_word!(u64, u64x4, u64x2);
+impl_word!(u8, u8x64, u8x32, u8x16);
+impl_word!(u16, u16x32, u16x16, u16x8);
+impl_word!(u32, u32x16, u32x8, u32x4);
+impl_word!(u64, u64x8, u64x4, u64x2);
 
 #[inline(always)]
 fn load<V: SimdBase<S>, S: Simd>(bytes: &[u8], simd: S) -> V {

@@ -222,7 +222,7 @@ REDUCTION_LOOPS = {
 # The Delta filter's kernels (in the core crate), and the block layouts they are analyzed on, as
 # their `(len, inner)` arguments: `None` is the rest of the block. Those of `jix/benches/filter.rs`.
 DELTA = re.compile(
-    r"jix::codec::delta::(?:encode::encode|decode_impl::(decode_within_blocks|decode_row_by_row|decode_generic)\w*)"
+    r"jix::codec::delta::(?:encode::encode|decode_impl::(decode_within_blocks|decode_by_columns|decode_row_by_row|decode_generic)\w*)"
     r"_dispatch::<(u8|u16|u32|u64)>"
 )
 DELTA_LAYOUTS = {"1d": (None, 1), "rows64": (64, 1), "rgb": (64, 3), "cols64": (None, 64), "cols100": (None, 100)}
@@ -297,8 +297,10 @@ def delta_decode_loop(layout: tuple[int | None, int], size: int, simd: str) -> s
     return (
         "decode_within_blocks"
         if lag <= 16 and simd != "Sse2"
+        else "decode_by_columns"
+        if 16 <= lag <= 128
         else "decode_row_by_row"
-        if lag >= 16
+        if lag > 128
         else "decode_generic"
     )
 
