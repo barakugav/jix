@@ -823,7 +823,8 @@ def ir_loops(ir: list[str], analyses: list[str]) -> list[Loop]:
     loops: list[tuple[int, Loop]] = []
     trips: dict[str, tuple[str, int | None]] = {}
     for line in analyses:
-        if m := re.match(r" *Loop at depth (\d+) containing: (.*)$", line):
+        # A loop annotated parallel (`llvm.loop.parallel_accesses`) prints as a `Parallel Loop`.
+        if m := re.match(r" *(?:Parallel )?Loop at depth (\d+) containing: (.*)$", line):
             header = next(re.sub(r"<[a-z]+>", "", b).lstrip("%") for b in m.group(2).split(",") if "<header>" in b)
             loops.append((int(m.group(1)), Loop(header)))
         elif m := re.match(r"Loop %(\S+): (?:<multiple exits> )?(symbolic max )?backedge-taken count is (.*)$", line):
