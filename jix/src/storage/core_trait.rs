@@ -142,19 +142,17 @@ pub trait StorageBase: crate::util::Sealed {
     fn downcast_variant_ref(&self) -> Option<StorageVariantRef<'_>> {
         None
     }
-
     /// Take the read lock of every storage and its dependencies, and keep it in `context` until
     /// the read that called this ends, so the many `read_data` calls of that read see the same
     /// data.
+    ///
+    /// If this storage does not hold any locks *itself*, this function does nothing and returns
+    /// `false`. This doesn't mean its dependencies shouldn't be locked.
     #[doc(hidden)]
-    fn lock(&self, context: &Context, token: LockToken) -> Result<()> {
-        if !self.spec().flags().may_lock() {
-            return Ok(());
-        }
-        for dep in self.info().dependencies() {
-            dep.lock(context, token)?;
-        }
-        Ok(())
+    #[inline]
+    fn lock(&self, context: &Context, token: &mut LockToken) -> Result<bool> {
+        let _ = (context, token);
+        Ok(false)
     }
 
     /// The concrete storage type after swapping the element type to `NewET`.

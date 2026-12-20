@@ -1,7 +1,10 @@
-use std::collections::HashMap;
+use std::cell::UnsafeCell;
+use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasherDefault;
 use std::marker::PhantomData;
+use std::num::NonZero;
 use std::ptr::NonNull;
+use std::sync::atomic::AtomicU64;
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::dtype::Dtype;
@@ -13,6 +16,8 @@ use crate::storage::{
 };
 use crate::util::hash::FxHasher;
 use crate::{Context, DimDyn, Dimension, ElementType, StorageBase};
+
+static STORAGE_ID: AtomicU64 = AtomicU64::new(1);
 
 /// A storage behind a read-write lock, so it can be shared and still be written in place.
 ///
@@ -35,6 +40,7 @@ pub struct StorageRwLock<S> {
     shape: DimDyn,
     dtype: Dtype,
     spec: ArraySpecOwned,
+    id: NonZero<u64>,
 }
 impl<S: StorageBase> StorageRwLock<S> {
     /// Wrap `storage` in a read-write lock.
@@ -52,6 +58,8 @@ impl<S: StorageBase> StorageRwLock<S> {
             dtype: storage.dtype().clone(),
             spec,
             storage: RwLock::new(storage),
+            id: NonZero::new(STORAGE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                .unwrap(),
         }
     }
 
@@ -63,8 +71,8 @@ impl<S: StorageBase> StorageRwLock<S> {
     }
 
     #[inline]
-    fn storage_id(&self) -> usize {
-        (&raw const self.storage).addr()
+    fn storage_id(&self) -> u64 {
+        self.id.get()
     }
 
     fn read(&self) -> Result<RwLockReadGuard<'_, S>> {
@@ -155,16 +163,17 @@ impl<S: StorageBase> StorageBase for StorageRwLock<S> {
         Some(storage.downcast_variant_ref()?.with_guard(guard))
     }
 
-    fn lock(&self, context: &Context, token: LockToken) -> Result<()> {
+    fn lock(&self, context: &Context, token: &mut LockToken) -> Result<bool> {
         let key = self.storage_id();
         if context.get_lock_read_guard(key).is_some() {
-            return Ok(()); // already locked
+            return Ok(true); // already locked
         }
         // SAFETY: the context drops the guard when the read ends, before the storage can be
         // dropped, and uses the storage only until then
         let (storage, guard) = unsafe { self.read_unbound() }?;
         unsafe { context.insert_lock_read_guard(key, (storage as *const S).cast(), guard) };
-        storage.lock(context, token)
+        lock_tree(storage, context, token)?;
+        Ok(true)
     }
 
     type ElementTypeChange<NewET: ElementType> = StorageRwLock<S::ElementTypeChange<NewET>>;
@@ -210,8 +219,12 @@ impl_storage_mut_rw_lock!(<'s, S>, &'s StorageRwLock<S>);
 ///
 /// Can only be created internally.
 #[doc(hidden)]
-#[derive(Clone, Copy)]
-pub struct LockToken(());
+pub struct LockToken {
+    /// The storages already walked, so a sub-expression used many times in a storage tree is
+    /// walked once, not once per path to it (exponential in the depth of a tree like
+    /// `x = x + x`, repeated).
+    visited: HashSet<*const dyn StorageBase, BuildHasherDefault<FxHasher>>,
+}
 impl LockToken {
     /// A token to take the locks of a storage with [`StorageBase::lock`].
     ///
@@ -226,20 +239,57 @@ impl LockToken {
     /// Only call `lock` with it inside a [`LockScope`], on a storage that outlives the scope.
     #[inline]
     pub(crate) unsafe fn new() -> Self {
-        Self(())
+        Self {
+            visited: HashSet::default(),
+        }
+    }
+
+    /// Mark `storage` as walked, and return whether it wasn't already.
+    fn visit(&mut self, storage: &dyn StorageBase) -> bool {
+        if size_of_val(storage) == 0 {
+            return true; // zero-sized storages may share an address
+        }
+        // The pointer and vtable tell apart a storage from its first field, at the same address.
+        // Only compared, never dereferenced, so its lifetime can be erased.
+        let ptr = unsafe {
+            std::mem::transmute::<*const (dyn StorageBase + '_), *const dyn StorageBase>(storage)
+        };
+        self.visited.insert(ptr)
     }
 }
 
-/// The read locks a [`Context`] holds for the read in progress, see [`LockScope`].
+/// The read locks a [`Context`] holds for the read in progress, see [`LockScope`]. Allocated by
+/// the first read that locks.
 #[derive(Default)]
-pub(crate) struct LockedArrays {
+pub(crate) struct LockedArrays(UnsafeCell<Option<Box<LockedArraysMap>>>);
+impl LockedArrays {
+    #[inline(always)]
+    pub(crate) fn get(&self) -> *mut Option<Box<LockedArraysMap>> {
+        self.0.get()
+    }
+}
+impl Drop for LockedArrays {
+    #[inline]
+    fn drop(&mut self) {
+        if let Some(map) = self.0.get_mut().take() {
+            do_drop(map);
+        }
+        #[inline(never)]
+        fn do_drop(map: Box<LockedArraysMap>) {
+            drop(map);
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct LockedArraysMap {
     /// The read guards of the open scope, by the key of the lock, with a pointer to the storage
     /// each one guards. Empty outside a scope.
-    read: HashMap<usize, (*const (), StorageGuard<'static>), BuildHasherDefault<FxHasher>>,
+    read: HashMap<u64, (*const (), StorageGuard<'static>), BuildHasherDefault<FxHasher>>,
 }
 // SAFETY: it holds guards only while a lock scope is open, which borrows the context and so keeps
 // it on the thread that took the locks (a `Context` is not `Sync`)
-unsafe impl Send for LockedArrays {}
+unsafe impl Send for LockedArraysMap {}
 
 /// Holds the read locks of a storage in a [`Context`] for one read, released when dropped, so the
 /// many `read_data` calls of the read see the same data. See [`Context::lock_scope`].
@@ -270,6 +320,11 @@ impl Drop for LockScope<'_> {
     #[inline]
     fn drop(&mut self) {
         if let Some(context) = self.context {
+            do_drop(context);
+        }
+
+        #[inline(never)]
+        fn do_drop(context: &Context) {
             // SAFETY: no other borrow of the field is alive. Dropping a guard only releases its
             // lock, it doesn't touch the context.
             let locked = unsafe { &mut *context.locked_arrays.get() };
@@ -296,12 +351,25 @@ impl Context {
         storage: &'a (impl StorageBase + ?Sized),
     ) -> Result<LockScope<'a>> {
         if !self.needs_lock_scope(&storage.spec()) {
-            return Ok(LockScope::new_empty());
+            Ok(LockScope::new_empty())
+        } else {
+            self.lock_scope_slow(storage)
         }
+    }
+    #[inline(never)]
+    fn lock_scope_slow<'a>(
+        &'a self,
+        storage: &'a (impl StorageBase + ?Sized),
+    ) -> Result<LockScope<'a>> {
         // Created first, so the locks taken are released on error
         let scope = LockScope::new(self, storage);
         // SAFETY: inside this scope, which borrows `storage` until it is dropped
-        storage.lock(self, unsafe { LockToken::new() })?;
+        let mut token = unsafe { LockToken::new() };
+        if !storage.lock(self, &mut token)? {
+            for dep in storage.info().dependencies() {
+                lock_tree(*dep, self, &mut token)?;
+            }
+        }
         Ok(scope)
     }
 
@@ -314,7 +382,7 @@ impl Context {
     }
 
     #[inline]
-    fn get_lock_read_guard(&self, lock_id: usize) -> Option<*const ()> {
+    fn get_lock_read_guard(&self, lock_id: u64) -> Option<*const ()> {
         let locked = unsafe { (*self.locked_arrays.get()).as_ref() }?;
         locked.read.get(&lock_id).map(|(storage, _)| *storage)
     }
@@ -328,7 +396,7 @@ impl Context {
     /// the storage the scope borrows.
     unsafe fn insert_lock_read_guard(
         &self,
-        lock: usize,
+        lock: u64,
         storage: *const (),
         guard: StorageGuard<'_>,
     ) {
@@ -342,6 +410,20 @@ impl Context {
             .insert(lock, (storage, guard));
         debug_assert!(prev.is_none());
     }
+}
+
+/// Take the read locks of `storage` and its dependencies, see [`StorageBase::lock`].
+fn lock_tree(storage: &dyn StorageBase, context: &Context, token: &mut LockToken) -> Result<()> {
+    if !storage.spec().flags().may_lock()
+        || !token.visit(storage)
+        || storage.lock(context, token)?
+    {
+        return Ok(());
+    }
+    for dep in storage.info().dependencies() {
+        lock_tree(*dep, context, token)?;
+    }
+    Ok(())
 }
 
 /// A type-erased value that keeps a borrow of a storage valid, e.g. a lock guard, dropped with

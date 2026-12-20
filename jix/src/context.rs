@@ -67,7 +67,7 @@ pub struct Context {
     pub(crate) compressor: UnsafeCell<Option<Box<(zstd::bulk::Compressor<'static>, i32)>>>,
     pub(crate) decompressor: UnsafeCell<Option<zstd::bulk::Decompressor<'static>>>,
 
-    pub(crate) locked_arrays: UnsafeCell<Option<Box<LockedArrays>>>,
+    pub(crate) locked_arrays: LockedArrays,
 
     read_cache: RefCell<Option<Box<ContextReadCacheFields>>>,
     /// Equals `read_cache.cache.is_some()`.
@@ -112,7 +112,7 @@ impl Context {
             decompressor: UnsafeCell::new(None),
             compressor: UnsafeCell::new(None),
 
-            locked_arrays: UnsafeCell::new(None),
+            locked_arrays: LockedArrays::default(),
 
             read_cache: RefCell::new(None),
             read_cache_enabled: Cell::new(false),

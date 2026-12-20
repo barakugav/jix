@@ -67,7 +67,7 @@ macro_rules! impl_array_storage_smart_ptr {
                 (**self).downcast_variant_ref()
             }
 
-            fn lock(&self, context: &Context, token: LockToken) -> Result<()> {
+            fn lock(&self, context: &Context, token: &mut LockToken) -> Result<bool> {
                 (**self).lock(context, token)
             }
 
