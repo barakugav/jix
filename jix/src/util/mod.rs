@@ -32,6 +32,8 @@ pub(crate) use bitmap::*;
 mod permutation;
 pub use permutation::*;
 
+pub(crate) mod hash;
+
 mod sealed {
     pub trait Sealed {}
 
@@ -745,7 +747,7 @@ impl<'a, T> PtrNoalias<'a, T> {
     ///
     /// # Safety
     ///
-    /// The result must be in bounds of the same allocation, as for [`pointer::add`].
+    /// The result must be in bounds of the same allocation, as for `pointer::add`
     #[inline(always)]
     pub(crate) unsafe fn bytes_offset(self, offset: usize) -> Self {
         unsafe { Self::new(self.0.as_ptr().add(offset)) }
@@ -797,7 +799,7 @@ impl<'a, T> PtrMutNoalias<'a, T> {
     ///
     /// # Safety
     ///
-    /// The result must be in bounds of the same allocation, as for [`pointer::add`].
+    /// The result must be in bounds of the same allocation, as for `pointer::add`
     #[inline(always)]
     pub(crate) unsafe fn bytes_offset(&mut self, offset: usize) -> PtrMutNoalias<'_, T> {
         unsafe { PtrMutNoalias::new(self.0.as_mut_ptr().add(offset)) }

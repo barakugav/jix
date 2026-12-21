@@ -2,8 +2,8 @@ use crate::dtype::{Dtype, Dtyped};
 use crate::error::{Result, check_dtype};
 use crate::ops::{ElementwisePipeline, OperandTyped};
 use crate::storage::{
-    ArraySpec, ArrayStorageInfo, CompactView, Index, OutBuf, PlainStorageMethods, PlainView,
-    StorageGuard, StridedBuf,
+    ArraySpec, ArrayStorageInfo, CompactView, Index, LockToken, OutBuf, PlainStorageMethods,
+    PlainView, StorageGuard, StridedBuf,
 };
 use crate::{Context, ElementType, TypeDyn};
 
@@ -51,10 +51,10 @@ pub trait StorageBase: crate::util::Sealed {
     /// The compile-time element type of arrays backed by this storage.
     ///
     /// Either the element type itself, e.g. `f32` (known at compile time), or
-    /// [`TypeDyn`](crate::TypeDyn) (only available at runtime via [`dtype()`](StorageBase::dtype)).
+    /// [`TypeDyn`] (only available at runtime via [`dtype()`](StorageBase::dtype)).
     ///
     /// Operations that require knowing the element type (arithmetic, comparisons, reductions,
-    /// cast) are bounded on [`Storage`](crate::Storage), a shorthand
+    /// cast) are bounded on [`Storage`], a shorthand
     /// for `StorageBase<ElementType = T>`. Arrays loaded from disk carry `TypeDyn`; call
     /// [`Array::into_typed::<T>()`](crate::Array::into_typed) to assert the expected element
     /// type and re-enable those operations.
@@ -62,7 +62,7 @@ pub trait StorageBase: crate::util::Sealed {
     where
         Self: Sized;
 
-    /// Read a sub-region of the array into `out`, as a [`StridedBuf`](crate::storage::StridedBuf).
+    /// Read a sub-region of the array into `out`, as a [`StridedBuf`].
     ///
     /// The single I/O method of a storage: all higher-level reads (`to_ndarray`,
     /// `to_ndarray_sub`, etc.) bottom out here.
@@ -141,6 +141,18 @@ pub trait StorageBase: crate::util::Sealed {
     #[inline(always)]
     fn downcast_variant_ref(&self) -> Option<StorageVariantRef<'_>> {
         None
+    }
+    /// Take the read lock of every storage and its dependencies, and keep it in `context` until
+    /// the read that called this ends, so the many `read_data` calls of that read see the same
+    /// data.
+    ///
+    /// If this storage does not hold any locks *itself*, this function does nothing and returns
+    /// `false`. This doesn't mean its dependencies shouldn't be locked.
+    #[doc(hidden)]
+    #[inline]
+    fn lock(&self, context: &Context, token: &mut LockToken) -> Result<bool> {
+        let _ = (context, token);
+        Ok(false)
     }
 
     /// The concrete storage type after swapping the element type to `NewET`.

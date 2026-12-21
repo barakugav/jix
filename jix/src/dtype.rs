@@ -912,6 +912,54 @@ impl Dtype {
         *self.shape_mut() = shape;
         Ok(())
     }
+
+    #[inline]
+    fn is_eq<const CHECK_ALIGNMENT: bool>(&self, other: &Dtype) -> bool {
+        if !(self.itemsize() == other.itemsize() && self.shape() == other.shape()) {
+            return false;
+        }
+        if CHECK_ALIGNMENT && self.alignment() != other.alignment() {
+            return false;
+        }
+        match (self.scalar_kind(), other.scalar_kind()) {
+            (Some(scalar1), Some(scalar2)) => scalar1 == scalar2,
+            (None, None) => {
+                #[inline(never)]
+                fn fields_eq<const CHECK_ALIGNMENT: bool>(a: &Dtype, b: &Dtype) -> bool {
+                    let (a_fields, b_fields) = (a.fields(), b.fields());
+                    let (Some(a_fields), Some(b_fields)) = (a_fields, b_fields) else {
+                        return a_fields.is_none() && b_fields.is_none();
+                    };
+                    if a_fields.len() != b_fields.len() {
+                        return false;
+                    }
+                    a_fields.iter().zip(b_fields).all(|(a, b)| {
+                        a.name == b.name
+                            && a.offset == b.offset
+                            && a.dtype.is_eq::<CHECK_ALIGNMENT>(&b.dtype)
+                    })
+                }
+                // Dtype::eq is a recursive function, because struct dtypes can contain other struct
+                // dtypes as fields. Recursive functions are not inlinable, so we add here an
+                // inline(never) function, making the eq inlinable.
+                // This is critical, as `eq` is in many places in which the arguments are known at
+                // compile time, inlining it make the equality check a compile-time constant, which
+                // enabled other optimizations.
+                fields_eq::<CHECK_ALIGNMENT>(self, other)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the two dtypes have the same itemsize, inner shape, scalar kind and fields (names,
+    /// offsets and equivalent dtypes), ignoring the alignment: e.g. a packed struct and the aligned
+    /// struct of the same fields, which NumPy considers equal. `==` compares the alignment too.
+    ///
+    /// The elements of one can be read as the other with
+    /// [`Array::transmute_elements_dyn`](crate::Array::transmute_elements_dyn).
+    pub fn is_equivalent(&self, other: &Dtype) -> bool {
+        self.is_eq::<false>(other)
+    }
 }
 impl std::fmt::Debug for Dtype {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -954,29 +1002,7 @@ impl std::fmt::Display for Dtype {
 impl PartialEq for Dtype {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
-        if !(self.itemsize() == other.itemsize()
-            && self.alignment() == other.alignment()
-            && self.shape() == other.shape())
-        {
-            return false;
-        }
-        match (self.scalar_kind(), other.scalar_kind()) {
-            (Some(scalar1), Some(scalar2)) => scalar1 == scalar2,
-            (None, None) => {
-                #[inline(never)]
-                fn fields_eq(a: &Dtype, b: &Dtype) -> bool {
-                    a.fields() == b.fields()
-                }
-                // Dtype::eq is a recursive function, because struct dtypes can contain other struct
-                // dtypes as fields. Recursive functions are not inlinable, so we add here an
-                // inline(never) function, making the eq inlinable.
-                // This is critical, as `eq` is in many places in which the arguments are known at
-                // compile time, inlining it make the equality check a compile-time constant, which
-                // enabled other optimizations.
-                fields_eq(self, other)
-            }
-            _ => false,
-        }
+        self.is_eq::<true>(other)
     }
 }
 
@@ -1516,6 +1542,31 @@ mod tests {
             ]);
             assert!(result.is_err());
         }
+    }
+
+    #[test]
+    fn packed_and_aligned_struct_are_equivalent() {
+        let fields = |inner: Dtype| {
+            vec![
+                ("a".to_string(), 0, i32::DTYPE),
+                ("b".to_string(), 4, inner),
+            ]
+        };
+        let align = |a| Alignment::new(a).unwrap();
+        let inner_packed = Dtype::new_struct(fields(f32::DTYPE), &[], 8, align(1)).unwrap();
+        let inner_aligned = Dtype::new_struct(fields(f32::DTYPE), &[], 8, align(4)).unwrap();
+        let packed = Dtype::new_struct(fields(inner_packed), &[], 12, align(1)).unwrap();
+        let aligned = Dtype::new_struct(fields(inner_aligned), &[], 12, align(4)).unwrap();
+        assert_ne!(packed, aligned);
+        assert!(packed.is_equivalent(&aligned));
+        assert!(i32::DTYPE.is_equivalent(&i32::DTYPE));
+        assert!(!i32::DTYPE.is_equivalent(&u32::DTYPE));
+        let renamed = Dtype::from_fields(vec![
+            ("a".to_string(), 0, i32::DTYPE),
+            ("c".to_string(), 4, f32::DTYPE),
+        ])
+        .unwrap();
+        assert!(!renamed.is_equivalent(&Dtype::from_fields(fields(f32::DTYPE)).unwrap()));
     }
 
     #[test]

@@ -462,6 +462,26 @@ impl Scalar {
     }
 }
 
+/// Whether the dims of `array` from `start` on are C-contiguous, ignoring the strides of
+/// length-1 dims, as NumPy does.
+pub(crate) fn trailing_dims_c_contiguous(array: &Bound<'_, PyUntypedArray>, start: usize) -> bool {
+    if array.is_c_contiguous() {
+        return true;
+    }
+    let mut expected_stride = array.dtype().itemsize();
+    let (shape, strides) = (&array.shape()[start..], &array.strides()[start..]);
+    for (&d_len, &stride) in shape.iter().zip(strides).rev() {
+        if d_len <= 1 {
+            continue;
+        }
+        if usize::try_from(stride) != Ok(expected_stride) {
+            return false;
+        }
+        expected_stride *= d_len;
+    }
+    true
+}
+
 pub(crate) fn plain_from_numpy(
     array: Bound<'_, PyUntypedArray>,
     dtype: Dtype,
@@ -488,21 +508,10 @@ pub(crate) fn plain_from_numpy(
                 dtype.shape()
             )));
         }
-        // make sure the trailing dims (corresponding to the dtype inner shape) of the array are C-contiguous
-        if !array.is_c_contiguous() {
-            let inner_strides = &array.strides()[ndim..];
-            let mut expected_stride = array.dtype().itemsize();
-            for (&stride, &d_len) in inner_strides.iter().rev().zip(inner_shape.iter().rev()) {
-                if d_len <= 1 {
-                    continue;
-                }
-                if usize::try_from(stride) != Ok(expected_stride) {
-                    return Err(PyValueError::new_err(
-                        "Array is not C-contiguous in the inner shape",
-                    ));
-                }
-                expected_stride *= d_len;
-            }
+        if !trailing_dims_c_contiguous(&array, ndim) {
+            return Err(PyValueError::new_err(
+                "Array is not C-contiguous in the inner shape",
+            ));
         }
     }
 

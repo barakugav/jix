@@ -22,7 +22,7 @@ use crate::ops::prelude::*;
 /// [N, M]    dim: [0, 1]  -> [1, 1, N, M]
 /// ```
 ///
-/// The dims can be given as any [`DimsArg`](crate::ops::DimsArg): a single `usize`, an array or
+/// The dims can be given as any [`DimsArg`]: a single `usize`, an array or
 /// tuple of `usize`, a slice or a `Vec`:
 ///
 /// ```
@@ -242,7 +242,7 @@ impl<S: StorageBase> Array<S> {
     /// # Panics
     ///
     /// Panics if any value in `dim` is out of bounds for the output ndim, is repeated, or the
-    /// resulting ndim exceeds [`NDIM_MAX`](crate::NDIM_MAX).
+    /// resulting ndim exceeds [`NDIM_MAX`].
     #[track_caller]
     pub fn insert_dim(self, dim: impl DimsArg) -> Array<InsertDim<S>> {
         InsertDim::new_array(self, dim).unwrap()

@@ -467,6 +467,7 @@ impl<S: StorageBase> Array<S> {
         context: Option<&Context>,
     ) -> Result<()> {
         let spec = self.storage.spec();
+
         let thread_ctx;
         let context = match context {
             Some(context) => context,
@@ -477,6 +478,7 @@ impl<S: StorageBase> Array<S> {
                 thread_ctx.as_ref()
             }
         };
+
         let single_read_tiling = if out.is_pull() {
             ReadTiling::PullSinglePass
         } else {
@@ -488,26 +490,40 @@ impl<S: StorageBase> Array<S> {
             let (min_nitems, _) = context.read_size().nitems(dtype.itemsize());
             nitems as u64 <= min_nitems
         };
+
+        let needs_cache_scope = context.needs_cache_scope(&spec.dynamic().arrays_to_cache);
+        let needs_lock_scope = context.needs_lock_scope(&spec);
+        let inline_read = single_read && !needs_cache_scope && !needs_lock_scope;
+
+        if inline_read {
+            // Fast path for non-tiled reads, with no caching/locking
+            self.storage.read_data(index, context, out)
+        } else {
+            self.to_buf_strided_out_of_line(index, context, out, single_read)
+        }
+    }
+
+    #[inline(never)]
+    fn to_buf_strided_out_of_line<'a>(
+        &'a self,
+        index: &Index<'_>,
+        context: &Context,
+        out: OutBuf<'_, 'a>,
+        single_read: bool,
+    ) -> Result<()> {
+        let spec = self.storage.spec();
         let _cache_scope = context.cache_scope(&spec.dynamic().arrays_to_cache);
+        let _lock_scope = context.lock_scope(&self.storage)?;
+
         if single_read {
             // Fast path for non-tiled reads
             self.storage.read_data(index, context, out)
         } else {
-            to_buf_strided_slow(&self.storage, index, context, out)
+            // Erase the storage so the body is monomorphized once
+            let storage: &dyn StorageBase = &self.storage;
+            storage_read_data_tiled(storage, index, context, out, context.read_size())
         }
     }
-}
-
-#[inline(never)]
-fn to_buf_strided_slow<'a, S: StorageBase>(
-    storage: &'a S,
-    index: &Index<'_>,
-    context: &Context,
-    out: OutBuf<'_, 'a>,
-) -> Result<()> {
-    // Erase the storage so the body is monomorphized once
-    let storage: &dyn StorageBase = storage;
-    storage_read_data_tiled(storage, index, context, out, context.read_size())
 }
 
 /// Read `index` of `storage` in pieces of about `read_size` bytes each.
@@ -626,6 +642,7 @@ impl<S: StorageBase> Array<S> {
         let context = Context::thread_ctx_with(spec.read_params().clone(), needs_decompressor);
         let context = context.as_ref();
         let _cache_scope = context.cache_scope(&spec.dynamic().arrays_to_cache);
+        let _lock_scope = context.lock_scope(&self.storage)?;
         self.storage
             .read_data(&index, context, OutBuf::push(&mut out))?;
         Ok(unsafe { value.assume_init() })

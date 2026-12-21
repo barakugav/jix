@@ -18,7 +18,7 @@ use crate::ops::prelude::*;
 /// [`Array::transmute_elements_dyn()`](crate::Array::transmute_elements_dyn).
 ///
 /// Reinterpreting is safe, as every bit pattern is a valid value of every dtype (see
-/// [`Dtyped`](crate::dtype::Dtyped)).
+/// [`Dtyped`]).
 ///
 /// # Examples
 /// ```

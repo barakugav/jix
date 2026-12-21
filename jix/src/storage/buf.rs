@@ -14,7 +14,7 @@ use crate::util::{
 use crate::{Context, DimDyn, StorageBase};
 
 /// A borrowed, strided view over a region of array bytes - the value produced and consumed by
-/// [`StorageBase::read_data`](crate::StorageBase::read_data).
+/// [`StorageBase::read_data`].
 ///
 /// A `StridedBuf` pairs a block of bytes with one byte stride per dimension. Element
 /// `(i0, i1, ..., in)` of the read region lives at byte offset
@@ -550,7 +550,7 @@ pub(crate) fn alloc_out_buf(
     unsafe { StridedBuf::from_pool(buf, strides) }
 }
 
-/// The destination of a [`StorageBase::read_data`](crate::StorageBase::read_data).
+/// The destination of a [`StorageBase::read_data`].
 pub struct OutBuf<'s, 'a>(pub(crate) OutBufInner<'s, 'a>);
 
 pub(crate) enum OutBufInner<'s, 'a> {

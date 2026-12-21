@@ -199,6 +199,27 @@ def test_setitem_python_int_out_of_range_raises(kind):
     np.testing.assert_array_equal(a.numpy(), [65504, 0])
 
 
+@pytest.mark.parametrize("kind", KINDS)
+def test_setitem_inner_shape_dtype(kind):
+    dt = np.dtype([("a", "<i4", (2,)), ("b", "<i4")])
+    x = jix.dtype_sub_field(jix.asarray(np.zeros(3, dt)), "a")
+    m = jix.compact(x, mutable=True) if kind == "compact" else x.plain(mutable=True)
+    m[1] = np.array([7, 8], np.int32)
+    m[2] = np.array([9, 10], np.uint16)
+    np.testing.assert_array_equal(m.numpy(), [[0, 0], [7, 8], [9, 10]])
+    m[0] = m[1]  # indexing reads a NumPy array
+    m[...] = m.numpy() * 2
+    np.testing.assert_array_equal(m.numpy(), [[14, 16], [14, 16], [18, 20]])
+    m[...] = np.array([1, 2], np.int16)  # broadcast, safe cast
+    np.testing.assert_array_equal(m.numpy(), [[1, 2]] * 3)
+    m[1:] = 5
+    np.testing.assert_array_equal(m.numpy(), [[1, 2], [5, 5], [5, 5]])
+    with pytest.raises(TypeError):
+        m[0] = 1.5
+    with pytest.raises(ValueError):
+        m[0] = np.array([1, 2, 3], np.int32)
+
+
 def test_shares_storage_visits_a_shared_sub_expression_once():
     a = jix.compact(np.full(4, 2.0), mutable=True)
     x = a + 0

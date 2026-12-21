@@ -302,7 +302,7 @@ impl<S: StorageBase> Array<S> {
         Array::from_storage(self.storage())
     }
 
-    /// Convert this array into a type-erased [`ArrayAny`](crate::ArrayAny).
+    /// Convert this array into a type-erased [`ArrayAny`].
     ///
     /// The storage is wrapped in an `Arc` and hidden behind [`StorageAny`], so the
     /// resulting array can be stored alongside arrays of other concrete storage types. The
@@ -317,7 +317,7 @@ impl<S: StorageBase> Array<S> {
         Array::from_storage(StorageAny::new(self.into_storage()))
     }
 
-    /// Convert this array into a type-erased [`ArrayAnyMut`](crate::ArrayAnyMut), which can be
+    /// Convert this array into a type-erased [`ArrayAnyMut`], which can be
     /// written in place.
     ///
     /// Like [`into_any`](Array::into_any), but the storage is owned like a `Box` instead of shared

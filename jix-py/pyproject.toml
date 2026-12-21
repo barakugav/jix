@@ -7,7 +7,12 @@ classifiers = [
     "Programming Language :: Python :: Implementation :: PyPy",
 ]
 dependencies = ["numpy~=2.0"]
-license-files = ["LICENSE-APACHE", "LICENSE-MIT", "NOTICE", "THIRD_PARTY_LICENSES*"]
+license-files = [
+    "LICENSE-APACHE",
+    "LICENSE-MIT",
+    "NOTICE",
+    "THIRD_PARTY_LICENSES*",
+]
 dynamic = [
     "version",
     "readme",
@@ -28,6 +33,10 @@ issues = "https://github.com/barakugav/jix/issues"
 
 [project.optional-dependencies]
 tests = ["pytest"]
+
+[tool.pytest.ini_options]
+timeout = 300
+timeout_method = "thread"
 
 [tool.maturin]
 python-source = "python"
