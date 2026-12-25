@@ -1,4 +1,6 @@
+import functools
 import json
+import operator
 import subprocess
 import sys
 
@@ -38,10 +40,13 @@ def test_loops_trip_counts_and_flattened_hot_loop():
     roots = a.asm_loops(lines, "x86", block_names)
     assert [lp.header for lp in roots] == [".LBB0_1"] and [lp.header for lp in roots[0].children] == [".LBB0_2"]
     assert a.attach_trip_counts(roots, a.ir_loops([], ANALYSES.splitlines()))
-    assert a.describe_tree(roots) == "?[4]"
-    [(hot, bytes_per_iter)] = a.hot_loops(roots, a.Kernel("foo", "foo", elem_size=4))
+    trip_count = operator.attrgetter("trip_count")
+    assert a.describe_tree(roots, trip_count) == "?[4]"
+    length = a.SCEV_EVAL_LEN
+    trips1, trips2 = (functools.partial(a.trips, env={"%len": n // 4}) for n in (length, 2 * length))
+    [(hot, bytes_per_iter)] = a.hot_loops(roots, trips1, trips2, length)
     assert hot is roots[0] and bytes_per_iter == 4
-    trace = a.flatten(lines, hot)
+    trace = a.flatten(lines, hot, trip_count, set())
     assert len(trace) == 1 + 3 * 4 + 3 and trace[-1] == "jne .LBB0_1"
 
 
