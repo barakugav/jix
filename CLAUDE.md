@@ -50,9 +50,11 @@ cd jix && cargo bench --bench valgrind           # Valgrind instruction counts (
 cd jix-py && cargo bench --bench valgrind        # Same for the Python bindings, calling them through PyO3; also needs an active venv with numpy
 
 # --- Static analysis of the hot loops (llvm-mca, every wheel platform; setup in the script's docstring) ---
-# Needs the llvm-mca of rustc's LLVM major version, from the LLVM release on GitHub
-# (github.com/llvm/llvm-project/releases). If downloading it is blocked, ask for access to GitHub:
-# never analyze with another llvm-mca version (e.g. the distro's), its numbers are meaningless.
+# Always LLVM >= 23: Rust >= 1.100 (RUSTUP_TOOLCHAIN=1.100) and an llvm-mca of rustc's LLVM major
+# version, from any source (e.g. Homebrew's llvm, a distro package). If none can be had, the LLVM
+# release on GitHub (github.com/llvm/llvm-project/releases) always has it: if downloading it is
+# blocked, ask for access to GitHub. Never analyze with an older LLVM or an llvm-mca of another major
+# version, its numbers are meaningless.
 python scripts/analyze_llvm_mca/analyze.py --out <dir> [--platform x86_64-v3] [--fn 'add_*']
 python scripts/analyze_llvm_mca/compare.py <new dir> <base dir>   # per-kernel speedups between two runs
 
