@@ -329,7 +329,12 @@ fn decode_within_blocks<W: Word, S: Simd>(
     for (src, dst) in src.chunks_exact(chunk).zip(dst.chunks_exact_mut(chunk)) {
         // The last decoded vector, zero before the first: the first row is `src`
         let mut prev = W::Vec128::<S>::splat(simd, W::default());
-        for (src, dst) in src.chunks_exact(V_SIZE).zip(dst.chunks_exact_mut(V_SIZE)) {
+        for (src, dst) in src
+            .as_chunks::<V_SIZE>()
+            .0
+            .iter()
+            .zip(dst.as_chunks_mut::<V_SIZE>().0.iter_mut())
+        {
             // A sum has at most `V_SIZE / lag` terms, and `lag` is a word or more, so
             // `log2(V_SIZE / word)` steps sum them all: 4 for u8 down to 1 for u64. A step can
             // still move all zeros in (e.g. u32 and a lag of 8), but skipping it would cost a
