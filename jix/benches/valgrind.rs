@@ -52,13 +52,17 @@ fn warm_up<T, R>(make: fn() -> T, op: fn(&T) -> R) -> &'static T {
     input
 }
 
+/// A leaked input the measured function mutates. Gungraun reborrows a bare `&'static mut` input in
+/// a closure, which fails to compile, but moves this one.
+struct LeakedMut<T: 'static>(&'static mut T);
+
 /// Like [`warm_up`], for an op that mutates its input.
-fn warm_up_mut<T, R>(make: fn() -> T, op: fn(&mut T) -> R) -> &'static mut T {
+fn warm_up_mut<T, R>(make: fn() -> T, op: fn(&mut T) -> R) -> LeakedMut<T> {
     let input = Box::leak(Box::new(make()));
     for _ in 0..WARMUP_CALLS {
         black_box(op(black_box(&mut *input)));
     }
-    input
+    LeakedMut(input)
 }
 
 fn read_compact_item_op(a: &CompactArray<i32>) -> i32 {
@@ -147,8 +151,8 @@ fn write_plain_item_op(a: &mut PlainArray<i32>) {
 
 #[library_benchmark]
 #[bench::default(args = (plain, write_plain_item_op), setup = warm_up_mut)]
-fn write_plain_item(input: &'static mut PlainArray<i32>) {
-    write_plain_item_op(black_box(input))
+fn write_plain_item(input: LeakedMut<PlainArray<i32>>) {
+    write_plain_item_op(black_box(input.0))
 }
 
 library_benchmark_group!(
