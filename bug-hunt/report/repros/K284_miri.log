@@ -1,0 +1,45 @@
+   Compiling jix v0.1.1 (/home/user/jix/jix)
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 0.14s
+     Running tests/repro_k284.rs (target/miri/x86_64-unknown-linux-gnu/debug/build/jix/63b5d7b94639634a/out/repro_k284-63b5d7b94639634a)
+
+running 1 test
+test write_data_fn_source_reading_past_its_sub_region_is_rejected ... error: Undefined Behavior: constructing invalid value of type &mut [u8]: encountered a dangling reference (going beyond the bounds of its allocation)
+   --> src/storage/compact/read.rs:134:17
+    |
+134 |                 std::slice::from_raw_parts_mut(out_buf, nitems * dtype.itemsize() as usize)
+    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ Undefined Behavior occurred here
+    |
+    = help: this indicates a bug in the program: it performed an invalid operation, and caused Undefined Behavior
+    = help: see https://doc.rust-lang.org/nightly/reference/behavior-considered-undefined.html for further information
+    = note: this is on thread `write_data_fn_s`
+    = note: stack backtrace:
+            0: jix::storage::compact::read::<impl jix::storage::compact::CompactBase<jix::storage::compact::Owned, i32>>::read_data_uncached
+                at src/storage/compact/read.rs:134:17: 134:92
+            1: jix::storage::compact::read::<impl jix::storage::compact::CompactBase<jix::storage::compact::Owned, i32>>::read_data::{closure#0}
+                at src/storage/compact/read.rs:26:13: 26:57
+            2: jix::Context::read_cached::<'_, {closure@jix::storage::compact::read::<impl jix::storage::compact::CompactBase<jix::storage::compact::Owned, i32>>::read_data::{closure#0}}>
+                at src/context.rs:317:20: 317:29
+            3: jix::storage::compact::read::<impl jix::storage::compact::CompactBase<jix::storage::compact::Owned, i32>>::read_data
+                at src/storage/compact/read.rs:25:9: 27:11
+            4: <jix::storage::Compact<i32> as jix::StorageBase>::read_data
+                at src/storage/compact/mod.rs:203:17: 203:54
+            5: write_data_fn_source_reading_past_its_sub_region_is_rejected::{closure#1}
+                at tests/repro_k284.rs:42:13: 42:86
+            6: jix::storage::compact::write::write_data_impl::<jix::dimension::Dim<2>>
+                at src/storage/compact/write.rs:233:9: 233:58
+            7: jix::storage::compact::write::<impl jix::storage::compact::CompactBase<jix::storage::compact::Owned, i32>>::write_data
+                at src/storage/compact/write.rs:33:13: 42:14
+            8: jix::storage::compact::write::<impl jix::StorageMut for jix::storage::Compact<i32>>::write_data_fn::<'_, {closure@tests/repro_k284.rs:38:51: 38:66}>
+                at src/storage/compact/write.rs:316:18: 316:68
+            9: write_data_fn_source_reading_past_its_sub_region_is_rejected
+                at tests/repro_k284.rs:38:9: 43:11
+            10: write_data_fn_source_reading_past_its_sub_region_is_rejected::{closure#0}
+                at tests/repro_k284.rs:21:66: 21:66
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+
+error: test failed, to rerun pass `--test repro_k284`
+
+Caused by:

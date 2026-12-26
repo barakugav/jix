@@ -1,0 +1,118 @@
+   Compiling jix v0.1.1 (/home/user/jix/jix)
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 0.07s
+     Running tests/repro_k268.rs (target/miri/x86_64-unknown-linux-gnu/debug/build/jix/0f9c2ccdd0ca5368/out/repro_k268-0f9c2ccdd0ca5368)
+
+running 1 test
+test nested_lock_guard_released_before_its_outer_guard ... error: Undefined Behavior: read access through <597568> at alloc126380[0x160] is forbidden
+   --> /root/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/sys/sync/rwlock/futex.rs:117:21
+    |
+117 |         let state = self.state.fetch_sub(READ_LOCKED, Release) - READ_LOCKED;
+    |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ Undefined Behavior occurred here
+    |
+    = help: the accessed tag <597568> is foreign to the function argument tag <593315> (i.e., it is not a child)
+    = help: this foreign read access would cause the function argument tag <593315> (currently Unique) to become Disabled
+    = help: function argument tags must not become Disabled before the function returns (they are protected)
+help: the accessed tag <597568> was created here
+   --> src/storage/lock.rs:449:13
+    |
+449 |             drop(unsafe { Box::from_raw(ptr.cast::<GuardBox<T>>().as_ptr()) });
+    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+help: the function argument tag <593315> was created here, in the initial state Reserved
+   --> src/storage/lock.rs:192:17
+    |
+192 |                 &mut self,
+    |                 ^^^^^^^^^
+...
+214 | impl_storage_mut_rw_lock!(<S>, StorageRwLock<S>);
+    | ------------------------------------------------ in this macro invocation
+help: the function argument tag <593315> later transitioned to Unique due to a child write access at offsets [0x160..0x164]
+   --> src/storage/lock.rs:83:9
+    |
+ 83 |         self.storage.write().map_err(|_| poisoned())
+    |         ^^^^^^^^^^^^^^^^^^^^
+    = help: this transition corresponds to the first write to a 2-phase borrowed mutable reference
+    = help: this indicates a potential bug in the program: it performed an invalid operation, but the Tree Borrows rules it violated are still experimental
+    = help: see https://github.com/rust-lang/unsafe-code-guidelines/blob/master/wip/tree-borrows.md for further information
+    = note: this is on thread `nested_lock_gua`
+    = note: stack backtrace:
+            0: std::sys::sync::rwlock::futex::RwLock::read_unlock
+                at /root/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/sys/sync/rwlock/futex.rs:117:21: 117:63
+            1: <std::sync::RwLockReadGuard<'_, jix::storage::PlainBase<jix::storage::PlainDataOwned, i32>> as std::ops::Drop>::drop
+                at /root/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/sync/poison/rwlock.rs:1134:13: 1134:42
+            2: std::ptr::drop_glue::<std::sync::RwLockReadGuard<'_, jix::storage::PlainBase<jix::storage::PlainDataOwned, i32>>> - shim(Some(std::sync::RwLockReadGuard<'_, jix::storage::PlainBase<jix::storage::PlainDataOwned, i32>>))
+                at /root/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/ptr/mod.rs:853:1: 855:25
+            3: std::ptr::drop_glue::<jix::storage::lock::GuardBox<std::sync::RwLockReadGuard<'_, jix::storage::PlainBase<jix::storage::PlainDataOwned, i32>>>> - shim(Some(jix::storage::lock::GuardBox<std::sync::RwLockReadGuard<'_, jix::storage::PlainBase<jix::storage::PlainDataOwned, i32>>>))
+                at /root/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/ptr/mod.rs:853:1: 855:25
+            4: std::ptr::drop_glue::<std::boxed::Box<jix::storage::lock::GuardBox<std::sync::RwLockReadGuard<'_, jix::storage::PlainBase<jix::storage::PlainDataOwned, i32>>>>> - shim(Some(std::boxed::Box<jix::storage::lock::GuardBox<std::sync::RwLockReadGuard<'_, jix::storage::PlainBase<jix::storage::PlainDataOwned, i32>>>>))
+                at /root/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/ptr/mod.rs:853:1: 855:25
+            5: std::mem::drop::<std::boxed::Box<jix::storage::lock::GuardBox<std::sync::RwLockReadGuard<'_, jix::storage::PlainBase<jix::storage::PlainDataOwned, i32>>>>>
+                at /root/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/mem/mod.rs:1052:1: 1052:2
+            6: jix::storage::lock::StorageGuard::<'a>::new::drop_guard_box::<std::sync::RwLockReadGuard<'_, jix::storage::PlainBase<jix::storage::PlainDataOwned, i32>>>
+                at src/storage/lock.rs:449:13: 449:79
+            7: <jix::storage::lock::StorageGuard<'_> as std::ops::Drop>::drop
+                at src/storage/lock.rs:474:18: 474:67
+            8: std::ptr::drop_glue::<jix::storage::lock::StorageGuard<'_>> - shim(Some(jix::storage::lock::StorageGuard<'_>))
+                at /root/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/ptr/mod.rs:853:1: 855:25
+            9: std::ptr::drop_glue::<(*const (), jix::storage::lock::StorageGuard<'_>)> - shim(Some((*const (), jix::storage::lock::StorageGuard<'_>)))
+                at /root/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/ptr/mod.rs:853:1: 855:25
+            10: std::ptr::drop_glue::<(u64, (*const (), jix::storage::lock::StorageGuard<'_>))> - shim(Some((u64, (*const (), jix::storage::lock::StorageGuard<'_>))))
+                at /root/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/ptr/mod.rs:853:1: 855:25
+            11: std::ptr::drop_in_place::<(u64, (*const (), jix::storage::lock::StorageGuard<'_>))>
+                at /root/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/ptr/mod.rs:848:14: 848:38
+            12: std::ptr::mut_ptr::<impl *mut (u64, (*const (), jix::storage::lock::StorageGuard<'_>))>::drop_in_place
+                at /root/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/ptr/mut_ptr.rs:1419:18: 1419:37
+            13: hashbrown::raw::Bucket::<(u64, (*const (), jix::storage::lock::StorageGuard<'_>))>::drop
+                at /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hashbrown-0.17.1/src/raw.rs:487:13: 487:42
+            14: hashbrown::raw::RawTableInner::drop_elements::<(u64, (*const (), jix::storage::lock::StorageGuard<'_>))>
+                at /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hashbrown-0.17.1/src/raw.rs:2220:21: 2220:32
+            15: hashbrown::raw::RawTable::<(u64, (*const (), jix::storage::lock::StorageGuard<'_>))>::clear
+                at /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hashbrown-0.17.1/src/raw.rs:844:13: 844:45
+            16: hashbrown::map::HashMap::<u64, (*const (), jix::storage::lock::StorageGuard<'_>), std::hash::BuildHasherDefault<jix::util::hash::FxHasher>>::clear
+                at /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hashbrown-0.17.1/src/map.rs:989:9: 989:27
+            17: std::collections::HashMap::<u64, (*const (), jix::storage::lock::StorageGuard<'_>), std::hash::BuildHasherDefault<jix::util::hash::FxHasher>>::clear
+                at /root/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/collections/hash/map.rs:867:9: 867:26
+            18: <jix::storage::lock::LockScope<'_> as std::ops::Drop>::drop::do_drop
+                at src/storage/lock.rs:332:17: 332:36
+            19: <jix::storage::lock::LockScope<'_> as std::ops::Drop>::drop
+                at src/storage/lock.rs:323:13: 323:29
+            20: std::ptr::drop_glue::<jix::storage::lock::LockScope<'_>> - shim(Some(jix::storage::lock::LockScope<'_>))
+                at /root/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/ptr/mod.rs:853:1: 855:25
+            21: jix::array::read::<impl jix::Array<jix::ops::Concatenate<(jix::Array<jix::ops::Map<std::sync::Arc<jix::storage::StorageRwLock<jix::storage::StorageRwLock<jix::storage::PlainBase<jix::storage::PlainDataOwned, i32>>>>, {closure@tests/repro_k268.rs:45:57: 45:70}>>, jix::Array<jix::ops::Concatenate<std::vec::Vec<jix::Array<std::sync::Arc<jix::storage::StorageRwLock<jix::storage::PlainBase<jix::storage::PlainDataOwned, i32>>>>>>>)>>>::to_buf_strided_out_of_line
+                at src/array/read.rs:526:5: 526:6
+            22: jix::array::read::<impl jix::Array<jix::ops::Concatenate<(jix::Array<jix::ops::Map<std::sync::Arc<jix::storage::StorageRwLock<jix::storage::StorageRwLock<jix::storage::PlainBase<jix::storage::PlainDataOwned, i32>>>>, {closure@tests/repro_k268.rs:45:57: 45:70}>>, jix::Array<jix::ops::Concatenate<std::vec::Vec<jix::Array<std::sync::Arc<jix::storage::StorageRwLock<jix::storage::PlainBase<jix::storage::PlainDataOwned, i32>>>>>>>)>>>::to_buf_strided_checked
+                at src/array/read.rs:502:13: 502:78
+            23: jix::array::read::<impl jix::Array<jix::ops::Concatenate<(jix::Array<jix::ops::Map<std::sync::Arc<jix::storage::StorageRwLock<jix::storage::StorageRwLock<jix::storage::PlainBase<jix::storage::PlainDataOwned, i32>>>>, {closure@tests/repro_k268.rs:45:57: 45:70}>>, jix::Array<jix::ops::Concatenate<std::vec::Vec<jix::Array<std::sync::Arc<jix::storage::StorageRwLock<jix::storage::PlainBase<jix::storage::PlainDataOwned, i32>>>>>>>)>>>::to_ndarray_sub::<ndarray::Dim<[usize; 1]>>
+                at src/array/read.rs:227:22: 227:87
+            24: jix::array::read::<impl jix::Array<jix::ops::Concatenate<(jix::Array<jix::ops::Map<std::sync::Arc<jix::storage::StorageRwLock<jix::storage::StorageRwLock<jix::storage::PlainBase<jix::storage::PlainDataOwned, i32>>>>, {closure@tests/repro_k268.rs:45:57: 45:70}>>, jix::Array<jix::ops::Concatenate<std::vec::Vec<jix::Array<std::sync::Arc<jix::storage::StorageRwLock<jix::storage::PlainBase<jix::storage::PlainDataOwned, i32>>>>>>>)>>>::to_ndarray::<ndarray::Dim<[usize; 1]>>
+                at src/array/read.rs:78:9: 78:49
+            25: nested_lock_guard_released_before_its_outer_guard
+                at tests/repro_k268.rs:60:15: 60:39
+            26: nested_lock_guard_released_before_its_outer_guard::{closure#0}
+                at tests/repro_k268.rs:34:55: 34:55
+    = note: this error originates in the macro `impl_storage_mut_rw_lock` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+
+error: test failed, to rerun pass `--test repro_k268`
+
+Caused by:
+  process didn't exit successfully: `/root/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu/bin/cargo-miri runner /home/user/jix/jix/target/miri/x86_64-unknown-linux-gnu/debug/build/jix/0f9c2ccdd0ca5368/out/repro_k268-0f9c2ccdd0ca5368` (exit status: 1)
+note: test exited abnormally; to see the full output pass --no-capture to the harness.
+Traceback (most recent call last):
+  File "/home/user/jix/jix/run_miri.py", line 15, in <module>
+    subprocess.check_call(
+    ~~~~~~~~~~~~~~~~~~~~~^
+        ["cargo", "+nightly", "miri", "test", *sys.argv[1:]],
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        env={**proptest_env, **os.environ, "MIRIFLAGS": " ".join(miri_flags).strip()},
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        cwd=Path(__file__).parent.resolve(),
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/usr/local/lib/python3.13/subprocess.py", line 420, in check_call
+    raise CalledProcessError(retcode, cmd)
+subprocess.CalledProcessError: Command '['cargo', '+nightly', 'miri', 'test', '--all-features', '--test', 'repro_k268']' returned non-zero exit status 1.
+exit=1

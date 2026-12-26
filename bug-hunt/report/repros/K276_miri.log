@@ -1,0 +1,64 @@
+   Compiling jix v0.1.1 (/home/user/jix/jix)
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 0.07s
+     Running tests/repro_k276.rs (target/miri/x86_64-unknown-linux-gnu/debug/build/jix/5c6e49cb390e2918/out/repro_k276-5c6e49cb390e2918)
+
+running 1 test
+test sub_field_of_unchecked_struct_dtype_stays_in_bounds ... error: Undefined Behavior: memory access failed: attempting to access 12 bytes, but got alloc39884+0x4 which is only 8 bytes from the end of the allocation
+   --> src/util/nd_copy.rs:255:21
+    |
+255 |                     ptr::copy_nonoverlapping::<T>(src, dst, len);
+    |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ Undefined Behavior occurred here
+    |
+    = help: this indicates a bug in the program: it performed an invalid operation, and caused Undefined Behavior
+    = help: see https://doc.rust-lang.org/nightly/reference/behavior-considered-undefined.html for further information
+help: alloc39884 was allocated here:
+   --> tests/repro_k276.rs:50:34
+    |
+ 50 |     let a = Array::plain_ndarray(ndarray::array![1u32, 2, 3]).unwrap();
+    |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    = note: this is on thread `sub_field_of_un`
+    = note: stack backtrace:
+            0: jix::util::nd_copy::NdCopier::inner_loop::<u32, true, true, true>
+                at src/util/nd_copy.rs:255:21: 255:65
+            1: jix::util::nd_copy::NdCopier::scalar_fn::<u32>
+                at src/util/nd_copy.rs:144:22: 144:74
+            2: jix::util::nd_copy::NdCopier::copy
+                at src/util/nd_copy.rs:102:18: 102:32
+            3: <jix::ops::SubDtype<jix::ops::Transmute<jix::storage::PlainBase<jix::storage::PlainDataOwned, u32>, jix::TypeDyn>, u32> as jix::StorageBase>::read_data
+                at src/ops/sub_dtype.rs:149:21: 156:22
+            4: jix::array::read::<impl jix::Array<jix::ops::SubDtype<jix::ops::Transmute<jix::storage::PlainBase<jix::storage::PlainDataOwned, u32>, jix::TypeDyn>, u32>>>::to_buf_strided_checked
+                at src/array/read.rs:500:13: 500:56
+            5: jix::array::read::<impl jix::Array<jix::ops::SubDtype<jix::ops::Transmute<jix::storage::PlainBase<jix::storage::PlainDataOwned, u32>, jix::TypeDyn>, u32>>>::to_ndarray_sub::<ndarray::Dim<[usize; 1]>>
+                at src/array/read.rs:227:22: 227:87
+            6: jix::array::read::<impl jix::Array<jix::ops::SubDtype<jix::ops::Transmute<jix::storage::PlainBase<jix::storage::PlainDataOwned, u32>, jix::TypeDyn>, u32>>>::to_ndarray::<ndarray::Dim<[usize; 1]>>
+                at src/array/read.rs:78:9: 78:49
+            7: sub_field_of_unchecked_struct_dtype_stays_in_bounds
+                at tests/repro_k276.rs:56:23: 56:81
+            8: sub_field_of_unchecked_struct_dtype_stays_in_bounds::{closure#0}
+                at tests/repro_k276.rs:48:57: 48:57
+    = note: this error originates in the macro `vec` which comes from the expansion of the macro `ndarray::array` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+note: some details are omitted, run with `MIRIFLAGS=-Zmiri-backtrace=full` for a verbose backtrace
+
+error: aborting due to 1 previous error
+
+error: test failed, to rerun pass `--test repro_k276`
+
+Caused by:
+  process didn't exit successfully: `/root/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu/bin/cargo-miri runner /home/user/jix/jix/target/miri/x86_64-unknown-linux-gnu/debug/build/jix/5c6e49cb390e2918/out/repro_k276-5c6e49cb390e2918 sub_field_of_unchecked_struct_dtype_stays_in_bounds` (exit status: 1)
+note: test exited abnormally; to see the full output pass --no-capture to the harness.
+Traceback (most recent call last):
+  File "/home/user/jix/jix/run_miri.py", line 15, in <module>
+    subprocess.check_call(
+    ~~~~~~~~~~~~~~~~~~~~~^
+        ["cargo", "+nightly", "miri", "test", *sys.argv[1:]],
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        env={**proptest_env, **os.environ, "MIRIFLAGS": " ".join(miri_flags).strip()},
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        cwd=Path(__file__).parent.resolve(),
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/usr/local/lib/python3.13/subprocess.py", line 420, in check_call
+    raise CalledProcessError(retcode, cmd)
+subprocess.CalledProcessError: Command '['cargo', '+nightly', 'miri', 'test', '--all-features', '--test', 'repro_k276', '--', 'sub_field_of_unchecked_struct_dtype_stays_in_bounds']' returned non-zero exit status 1.
